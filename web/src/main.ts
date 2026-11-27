@@ -23,6 +23,8 @@ type Back = { at: { a: number; top: number } | null; y: number | null; away: { y
 const DESK = matchMedia("(hover: hover)");
 // the kind of pointer that pressed last
 let POINTER = "mouse";
+// Chrome's VirtualKeyboard API (#226)
+const KEYS = (navigator as Navigator & { virtualKeyboard?: EventTarget & { overlaysContent: boolean; boundingRect: DOMRect } }).virtualKeyboard;
 
 const ME_WAIT = 4000;
 // "on" or "off": notifications as the user last had them on this device
@@ -384,6 +386,13 @@ function tapped(): boolean {
   return !DESK.matches || POINTER !== "mouse";
 }
 
+// a tap that keeps the composer's focus keeps a phone's keyboard up only
+// where that focus goes with the keyboard: where the browser says when it
+// goes down, or on a screen that hovers, with a keyboard of its own (#226)
+function typing(): boolean {
+  return tapped() && Box.box_focused() && (KEYS !== undefined || DESK.matches);
+}
+
 function chat(): void {
   const file = $("input[type=file]", HTMLInputElement);
   Box.box_new(BOX, { input: typed, files: attach });
@@ -407,7 +416,7 @@ function chat(): void {
   // (#221): the tap that lands takes no focus, its click still acts
   document.addEventListener("mousedown", (ev) => {
     const field = ev.target instanceof Element && ev.target.closest("input, textarea, select, [contenteditable]") !== null;
-    if (tapped() && Box.box_focused() && !$("#log").hidden && !field) {
+    if (typing() && !$("#log").hidden && !field) {
       ev.preventDefault();
     }
   });
@@ -428,7 +437,7 @@ function chat(): void {
   $("#pick").addEventListener("beforetoggle", (ev) => {
     const menu = ev.target as HTMLElement;
     const here = menu.querySelector("[autofocus]");
-    if (here !== null && ev.newState === "open" && tapped() && Box.box_focused()) {
+    if (here !== null && ev.newState === "open" && typing()) {
       here.removeAttribute("autofocus");
       menu.addEventListener("toggle", () => here.setAttribute("autofocus", ""), { once: true });
     }
@@ -458,12 +467,21 @@ function chat(): void {
     }
   };
   document.onclick = click;
-  must(visualViewport, "visualViewport").onresize = () => {
+  const fit = () => {
     if (Box.box_focused() && Box.box_caret()[0] === Box.box_text().length) {
       BOX.scrollTop = BOX.scrollHeight;
     }
     draw(true);
   };
+  must(visualViewport, "visualViewport").onresize = fit;
+  // the keyboard put down, by Back, a swipe or an app switch, takes the
+  // composer's focus with it: no tap but one on the composer brings it back
+  KEYS?.addEventListener("geometrychange", () => {
+    if (KEYS.boundingRect.height === 0 && Box.box_focused()) {
+      BOX.blur();
+    }
+    fit();
+  });
   document.onscroll = () => {
     if (at_end()) {
       SCROLL.end = true;
@@ -1804,6 +1822,11 @@ function route(): void {
   // leaving the chat puts a phone's keyboard down (#221)
   if (tapped() && was !== (chat ? shown_key() : null)) {
     BOX.blur();
+  }
+  // the keyboard goes over the chat, its footer rising above it; on a page
+  // of fields it shrinks the page, as without the API (#226)
+  if (KEYS !== undefined) {
+    KEYS.overlaysContent = chat;
   }
   document.body.classList.toggle("account", page);
   document.body.classList.toggle("tree", tree);
