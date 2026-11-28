@@ -25,6 +25,11 @@ const DESK = matchMedia("(hover: hover)");
 let POINTER = "mouse";
 // Chrome's VirtualKeyboard API (#226)
 const KEYS = (navigator as Navigator & { virtualKeyboard?: EventTarget & { overlaysContent: boolean; boundingRect: DOMRect } }).virtualKeyboard;
+// the keyboard as Ki keeps it (#226): its height over the chat, as the API
+// last told it, and whether it is up. Without the API it is up while the
+// screen is more than a toolbar shorter than the tallest seen at this width
+const KEYBOARD = { up: false, over: 0, tall: 0, wide: 0 };
+const TOOLBAR = 120;
 
 const ME_WAIT = 4000;
 // "on" or "off": notifications as the user last had them on this device
@@ -116,6 +121,7 @@ const SCROLL = {
   away  : null as Back["away"],
   at    : null as Spot | null,
   wide  : innerWidth,
+  under : 0,
 };
 
 const RENEW = {
@@ -387,10 +393,21 @@ function tapped(): boolean {
 }
 
 // a tap that keeps the composer's focus keeps a phone's keyboard up only
-// where that focus goes with the keyboard: where the browser says when it
-// goes down, or on a screen that hovers, with a keyboard of its own (#226)
+// while it is up, or on a screen that hovers, with a keyboard of its own
+// (#226)
 function typing(): boolean {
-  return tapped() && Box.box_focused() && (KEYS !== undefined || DESK.matches);
+  return tapped() && Box.box_focused() && (DESK.matches || KEYBOARD.up);
+}
+
+function keyboard(): void {
+  const vv = must(visualViewport, "visualViewport");
+  if (KEYBOARD.wide !== innerWidth) {
+    KEYBOARD.wide = innerWidth;
+    KEYBOARD.tall = 0;
+  }
+  KEYBOARD.tall = Math.max(KEYBOARD.tall, innerHeight);
+  KEYBOARD.up = KEYS === undefined ? KEYBOARD.tall - vv.height * vv.scale > TOOLBAR : KEYBOARD.over > 0;
+  document.body.style.setProperty("--keys", KEYBOARD.over + "px");
 }
 
 function chat(): void {
@@ -468,25 +485,34 @@ function chat(): void {
   };
   document.onclick = click;
   const fit = () => {
-    if (Box.box_focused() && Box.box_caret()[0] === Box.box_text().length) {
-      BOX.scrollTop = BOX.scrollHeight;
+    keyboard();
+    under();
+    if (Box.box_focused()) {
+      Box.box_reveal();
     }
     draw(true);
   };
   must(visualViewport, "visualViewport").onresize = fit;
+  must(visualViewport, "visualViewport").onscroll = under;
   // the keyboard put down, by Back, a swipe or an app switch, takes the
   // composer's focus with it: no tap but one on the composer brings it back
   KEYS?.addEventListener("geometrychange", () => {
-    if (KEYS.boundingRect.height === 0 && Box.box_focused()) {
+    KEYBOARD.over = KEYS.overlaysContent ? KEYS.boundingRect.height : 0;
+    fit();
+    if (!KEYBOARD.up && Box.box_focused()) {
       BOX.blur();
     }
-    fit();
   });
   document.onscroll = () => {
     if (at_end()) {
       SCROLL.end = true;
     } else if (scrollY < SCROLL.y) {
       SCROLL.end = false;
+    } else if (SCROLL.end && !$("#log").hidden) {
+      // short of the end Ki went to, the reader not moving up: Firefox
+      // stopped it short before under() could tell, which going again lets
+      // it do
+      to_end();
     }
     SCROLL.y = scrollY;
     SCROLL.at = SCROLL.end || $("#log").hidden ? null : spot();
@@ -502,7 +528,7 @@ function chat(): void {
     if (SCROLL.still) {
       SCROLL.still = false;
     } else if (SCROLL.end && !$("#log").hidden && !at_end()) {
-      scrollTo(0, document.documentElement.scrollHeight);
+      to_end();
     }
   });
   keep.observe($("#log .rows"));
@@ -537,6 +563,11 @@ function chat(): void {
 // copy's or not (#185); above the end, what is read stays put instead
 function foot(): void {
   document.documentElement.style.setProperty("--foot", $("footer").getBoundingClientRect().height + "px");
+  // an open menu goes with its knob, as the keyboard or a turn moves it
+  const menu = document.querySelector<HTMLElement>("#pick .choices:popover-open");
+  if (menu !== null) {
+    place(menu.previousElementSibling as HTMLElement);
+  }
   const log = $("#log");
   if (!log.hidden && SCROLL.end) {
     // within a layout unit (1/64 px) of whole is whole: at a fractional
@@ -1494,7 +1525,6 @@ function paint(): void {
     bars();
     return;
   }
-  const doc = document.documentElement;
   const follow = SCROLL.stick && SCROLL.end;
   const at = P.rows && !follow ? anchor() : null;
   const shown = shown_key();
@@ -1536,11 +1566,11 @@ function paint(): void {
   if (shown !== P.shown) {
     P.shown = shown;
     SCROLL.end = true;
-    scrollTo(0, doc.scrollHeight);
+    to_end();
     return;
   }
   if (follow) {
-    scrollTo(0, doc.scrollHeight);
+    to_end();
     return;
   }
   if (at === null) {
@@ -1559,7 +1589,31 @@ function shown_key(): string {
 }
 
 function at_end(): boolean {
-  return innerHeight + scrollY >= document.documentElement.scrollHeight - 1;
+  return innerHeight + scrollY + SCROLL.under >= document.documentElement.scrollHeight - 1;
+}
+
+function to_end(): void {
+  scrollTo(0, document.documentElement.scrollHeight - innerHeight - SCROLL.under);
+}
+
+// Firefox for Android shows a page no further than its toolbar's height
+// short of its end while that toolbar is up: scrolled further, its visual
+// viewport stops above the layout's, the sticky header out of sight. The
+// chat leaves that much more room below, and its end is that much higher
+function under(): void {
+  const vv = must(visualViewport, "visualViewport");
+  const doc = document.documentElement;
+  if ($("#log").hidden || vv.offsetTop >= 0 || innerHeight + scrollY < doc.scrollHeight - 1) {
+    return;
+  }
+  const hid = Math.max(0, Math.ceil(doc.scrollHeight - vv.pageTop - vv.height));
+  if (hid !== SCROLL.under) {
+    SCROLL.under = hid;
+    $("#log").style.setProperty("--under", hid + "px");
+    if (SCROLL.end) {
+      to_end();
+    }
+  }
 }
 
 function bars(): void {
@@ -1621,11 +1675,11 @@ function mine(): void {
 function mine_show(): void {
   const first = document.querySelector<HTMLElement>("#log .msg.user");
   $(".mine").hidden = first === null || !mine_above(first);
-  $(".down").hidden = SCROLL.end || innerHeight + scrollY >= document.documentElement.scrollHeight - 1;
+  $(".down").hidden = SCROLL.end || at_end();
 }
 
 function down(): void {
-  scrollTo(0, document.documentElement.scrollHeight);
+  to_end();
   SCROLL.end = true;
   mine_show();
 }
@@ -1824,10 +1878,14 @@ function route(): void {
     BOX.blur();
   }
   // the keyboard goes over the chat, its footer rising above it; on a page
-  // of fields it shrinks the page, as without the API (#226)
-  if (KEYS !== undefined) {
+  // of fields it shrinks the page, as without the API; Chrome tells its
+  // height only while it goes over the page, and reads the last one told
+  // until it tells it again (#226)
+  if (KEYS !== undefined && KEYS.overlaysContent !== chat) {
     KEYS.overlaysContent = chat;
+    KEYBOARD.over = 0;
   }
+  keyboard();
   document.body.classList.toggle("account", page);
   document.body.classList.toggle("tree", tree);
   $("#account").hidden = !page;
@@ -1852,7 +1910,11 @@ function route(): void {
     SCROLL.end = SCROLL.away.end;
     P.rows = true;
     paint();
-    scrollTo(0, SCROLL.end ? document.documentElement.scrollHeight : SCROLL.away.y);
+    if (SCROLL.end) {
+      to_end();
+    } else {
+      scrollTo(0, SCROLL.away.y);
+    }
     SCROLL.y = scrollY;
     SCROLL.away = null;
   }

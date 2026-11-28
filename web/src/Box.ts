@@ -278,6 +278,44 @@ function put(node: Node): void {
   range.collapse(true);
   select(range);
   changed();
+  box_reveal();
+}
+
+// the caret in sight in the box, as the browser keeps it for its own edits
+// but not for these
+export function box_reveal(): void {
+  const sel = getSelection();
+  const range = sel !== null && sel.rangeCount > 0 && BOX.contains(sel.getRangeAt(0).startContainer) ? sel.getRangeAt(0) : null;
+  if (range === null || box_caret()[0] === box_text().length) {
+    BOX.scrollTop = BOX.scrollHeight;
+    return;
+  }
+  const line = caret_box(range.startContainer, range.startOffset);
+  if (line === null) {
+    return;
+  }
+  const box = BOX.getBoundingClientRect();
+  if (line.top < box.top) {
+    BOX.scrollTop -= box.top - line.top;
+  } else if (line.bottom > box.bottom) {
+    BOX.scrollTop += line.bottom - box.bottom;
+  }
+}
+
+// a collapsed range's own box is empty where a line starts: the next
+// character's, or the item's, is on the caret's line
+function caret_box(node: Node, off: number): DOMRect | null {
+  if (node.nodeType !== Node.TEXT_NODE) {
+    const kid = node.childNodes[off];
+    return kid?.nodeType === Node.TEXT_NODE ? caret_box(kid, 0) : kid instanceof Element ? kid.getBoundingClientRect() : null;
+  }
+  if (off < (node.textContent ?? "").length) {
+    const next = document.createRange();
+    next.setStart(node, off);
+    next.setEnd(node, off + 1);
+    return next.getClientRects()[0] ?? null;
+  }
+  return node.nextSibling instanceof Element ? node.nextSibling.getBoundingClientRect() : null;
 }
 
 function end_range(): Range {
