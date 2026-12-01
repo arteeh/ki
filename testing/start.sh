@@ -2,11 +2,12 @@
 set -eu
 R=/rig
 B=http://127.0.0.1:8788
-HOSTS="api.anthropic.com claude.com platform.claude.com console.anthropic.com claude.ai api.openai.com auth.openai.com chatgpt.com openrouter.ai"
+HOSTS="api.anthropic.com claude.com platform.claude.com console.anthropic.com claude.ai api.openai.com auth.openai.com chatgpt.com openrouter.ai downloads.claude.ai github.com"
 mkdir -p $R/logs
 up() { for _ in $(seq 300); do grep -q "$2" "$R/logs/$1" 2> /dev/null && return; sleep 0.2; done; echo "$1: no \"$2\" in 60 s"; tail -20 "$R/logs/$1"; exit 1; }
 
 cmp -s /src/bun.lock /deps/bun.lock || { echo "bun.lock changed since the image was built: build it again"; exit 1; }
+cmp -s /src/harnesses.json /deps/harnesses.json || { echo "harnesses.json changed since the image was built: build it again"; exit 1; }
 rm -rf /app && mkdir /app
 tar -C /src --exclude=./node_modules --exclude=./.git -cf - . | tar -C /app -xf -
 ln -s /deps/node_modules /app/node_modules
@@ -26,10 +27,10 @@ setsid bun /app/testing/fake/server.ts $R/certs > $R/logs/fake.log 2>&1 &
 up fake.log "fake up"
 
 if [ ! -f ~/.ki/config.json ]; then
-  mkdir -p ~/.ki/claude-sub
+  mkdir -p ~/.ki/harnesses/claude/home
   echo '{ "owner": "tester@example.com", "vendors": "claude-sub,claude-api,openai-sub,openai-api,openrouter-api", "models": "fable-5.2,opus-5.5,sonnet-5.5,haiku-5.5,gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-terra,gpt-6-luna", "pick": "claude-sub:sonnet-5.5:low:slow", "compactor": "claude-sub:haiku-5.5:low:slow", "agents": "claude-sub:sonnet-5.5:low:slow" }' > ~/.ki/config.json
   echo '{ "anthropic": "sk-ant-api03-rig-fake-key", "openai": "sk-proj-rig-fake-key", "openrouter": "sk-or-v1-rig-fake-key" }' > ~/.ki/keys.json
-  echo '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-fake","refreshToken":"sk-ant-ort01-rig-fake","expiresAt":4102444800000,"scopes":["user:inference","user:profile","user:sessions:claude_code"],"subscriptionType":"max"}}' > ~/.ki/claude-sub/.credentials.json
+  echo '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-fake","refreshToken":"sk-ant-ort01-rig-fake","expiresAt":4102444800000,"scopes":["user:inference","user:profile","user:sessions:claude_code"],"subscriptionType":"max"}}' > ~/.ki/harnesses/claude/home/.credentials.json
   ki serve chatgpt login > $R/logs/chatgpt-login.log
 fi
 

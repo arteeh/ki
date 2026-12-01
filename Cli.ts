@@ -177,10 +177,10 @@ function not_by_sudo(cmd: string): void {
   }
 }
 
-function plan(name: "claude" | "chatgpt", about: string): Cmd {
+// a plan vendor's sign-in, by its program (its harness, Harness.ts)
+function plan(name: string, about: string, vendor: () => Promise<{ cli: (args: string[]) => Promise<void> }>): Cmd {
   const cli = async (word: string) => {
-    const mod = name === "claude" ? (await import("./ClaudeSub.ts")).ClaudeSub : (await import("./ChatGPT.ts")).ChatGPT;
-    await mod.cli([word]).catch((err: unknown) => fail(err_why(err)));
+    await (await vendor()).cli([word]).catch((err: unknown) => fail(err_why(err)));
   };
   return { use: name, about, kids: [
     { use: "login", about: "sign in", run: () => cli("login") },
@@ -208,8 +208,8 @@ const TREE: Cmd = { use: "ki", about: "Ki: open your server's address in a brows
     { use: "sessions", about: "the browsers and devices signed in", run: async () => (await import("./Owner.ts")).Owner.sessions(), kids: [
       { use: "revoke <n>|--all", about: "sign one out, or all", arg: /^(\d+|--all)$/, need: true, run: async (n) => (await import("./Owner.ts")).Owner.sessions(n).catch((err: unknown) => fail(err_why(err))) },
     ] },
-    plan("claude", "your Claude plan (claude-sub)"),
-    plan("chatgpt", "your ChatGPT plan (openai-sub)"),
+    plan("claude", "your Claude plan (claude-sub)", async () => (await import("./ClaudeSub.ts")).ClaudeSub),
+    plan("chatgpt", "your ChatGPT plan (openai-sub)", async () => (await import("./ChatGPT.ts")).ChatGPT),
   ] },
   { use: "update", about: "install the newest release", run: update },
   { use: "version", about: "this ki's version", run: () => console.log("ki " + Update.VERSION) },

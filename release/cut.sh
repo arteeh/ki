@@ -82,7 +82,7 @@ else
 echo "== build"
 [ ! -e "$B" ] || { echo "$B exists: remove it first"; exit 1; }
 mkdir -p "$B/dist"
-R=(flock $DEV/heavy.lock $PODMAN run --rm --memory 8g -e BUN_INSTALL_CACHE_DIR=/out/cache -e npm_config_cache=/out/npmcache -v "$REL:/src:z" -v "$B:/out:z" -w /src localhost/uniidev:latest bash -lc)
+R=(flock $DEV/heavy.lock $PODMAN run --rm --memory 8g -e BUN_INSTALL_CACHE_DIR=/out/cache -v "$REL:/src:z" -v "$B:/out:z" -w /src localhost/uniidev:latest bash -lc)
 for t in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
   "${R[@]}" "bun Build.ts bun-$t /out/$t/ki 2>&1 | tail -1 && tar -czf /out/dist/ki-$VER-$t.tar.gz -C /out/$t ki"
 done
@@ -90,7 +90,7 @@ for a in x64 arm64; do
   "${R[@]}" "bun Build.ts bun-windows-$a /out/windows-$a/ki.exe 2>&1 | tail -1"
 done
 SAYS=$("${R[@]}" "/out/linux-x64/ki version")
-$PODMAN unshare rm -rf "$B/cache" "$B/npmcache"; $PODMAN unshare chown -R 0:0 "$B"
+$PODMAN unshare rm -rf "$B/cache"; $PODMAN unshare chown -R 0:0 "$B"
 [ "$SAYS" = "ki $VER" ] || { echo "the build says '$SAYS', not 'ki $VER'"; exit 1; }
 echo "built: $SAYS"
 for a in x64 arm64; do

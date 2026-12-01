@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import * as path from "node:path";
 import { get, list, rec, str } from "../../Json.ts";
 import { CASES, type Kind, type Vendor } from "./cases.ts";
 
@@ -23,6 +24,8 @@ type Used = { input: number; read: number; write: number };
 type Sent = { blocks: Array<{ text: string } | { id: string; name: string; json: string } | { think: string } | { search: Record<string, unknown> } | { server: { id: string; name: string; json: string } } | { result: object }>; stall: number; cut: boolean; pace: number; minds: boolean; sources: boolean };
 
 export const CONTROL = 9999;
+
+const MIRROR = "/mirror";
 
 // the compactor's task, as Memory.ts words it, past its view
 const TASK = /^Compaction: (?:compress message \d+ |merge lines \d+(?:\+\d+)? and \d+(?:\+\d+)?, )/m;
@@ -494,6 +497,12 @@ async function control(req: Request): Promise<Response> {
   return json(200, { queue: QUEUE, log: url.pathname === "/last" ? seen.slice(-1) : seen.map(brief) });
 }
 
+// the harnesses' downloads (mirror.ts), as their vendors serve them
+async function mirrored(url: URL): Promise<Response | null> {
+  const file = Bun.file(path.join(MIRROR, url.hostname, url.pathname));
+  return url.pathname.includes("..") || !(await file.exists()) ? null : new Response(file);
+}
+
 if (import.meta.main) {
   const dir = process.argv[2] ?? "/rig/certs";
   Bun.serve({
@@ -504,7 +513,7 @@ if (import.meta.main) {
       if (vendor !== null && req.method === "POST") {
         return model(req, vendor, url);
       }
-      const listed = req.method === "GET" ? lists(url) : null;
+      const listed = req.method === "GET" ? lists(url) ?? (await mirrored(url)) : null;
       if (listed !== null) {
         return listed;
       }

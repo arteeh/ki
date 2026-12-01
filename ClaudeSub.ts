@@ -1,23 +1,20 @@
 import * as child from "node:child_process";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ModelInfo, Options, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage, SpawnOptions, SyncHookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import * as Prompts from "./Prompts.ts";
 import { AskAI, type Ask, type Cap, type End, type Event, type Img, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
 import { Anthropic } from "./Anthropic.ts";
+import { Harness } from "./Harness.ts";
 import { LIMIT, Limit, type Off } from "./Limit.ts";
-import { Machine } from "./Machine.ts";
 import { live_push, type Live } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_why } from "./Err.ts";
 import { get, text_of } from "./Json.ts";
 
-const DIR = config.CLAUDE_SUB;
+const DIR = path.join(config.HARNESSES, "claude", "home");
 
 export const SUMS = 4;
-
-const FRESH = 60e3;
 
 // not WebFetch: except on a few docs sites, it hands Claude a second
 // model's answer about the page (fetched by this computer), not the page
@@ -34,6 +31,7 @@ const ENV = {
   CLAUDE_CODE_PROMPT_CACHE_TTL             : "1h",
   CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL    : "1h", // its side requests too
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC : "1", // updates, telemetry, error reports
+  DISABLE_AUTOUPDATER                      : "1", // Ki's release pins its version (Harness.ts)
   CLAUDE_CODE_DISABLE_AUTO_MEMORY          : "1",
   CLAUDE_CODE_DISABLE_ATTACHMENTS          : "1", // "@path" in a message stays text
   CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS     : "1",
@@ -63,8 +61,6 @@ const OFF = ["server_error", "overloaded", "billing_error", "account_on_hold", "
 
 const BUSY_ERRORS = ["server_error", "overloaded"];
 
-const NO_BIN = "claude-sub needs Claude Code: `bun install` in ki's folder, or set `claude` to a Claude Code executable";
-
 const DIED = "Claude Code ended early";
 
 const OVERAGE = "usage limit: extra usage";
@@ -91,88 +87,15 @@ type Wait = { imp: boolean; n: number; go: () => void };
 
 class Died extends Error {}
 
-const LOADED = { bin: null as Promise<string> | null, sdk: null as Promise<Sdk> | null };
+const LOADED = { sdk: null as Promise<Sdk> | null };
 
 const SLOTS = { busy: 0, waits: [] as Wait[], n: 0 };
 
 export namespace ClaudeSub {
 
-  export function bin(): Promise<string> {
-    LOADED.bin ??= ClaudeSub.find().catch((err: unknown) => {
-      LOADED.bin = null;
-      throw err;
-    });
-    return LOADED.bin;
-  }
-
-  export async function find(): Promise<string> {
-    return config.CLAUDE || (await ClaudeSub.carried()) || ClaudeSub.installed();
-  }
-
-  export async function carried(): Promise<string | null> {
-    const inside = Bun.embeddedFiles.map((f) => (f as Blob & { name: string }).name).find((name) => /^claude(-|\.|$)/.test(name));
-    return inside === undefined ? null : ClaudeSub.extract_under_ki_dir((process.platform === "win32" ? "B:\\~BUN\\root\\" : "/$bunfs/root/") + inside);
-  }
-
-  export function installed(): string {
-    try {
-      return Bun.fileURLToPath(import.meta.resolve("@anthropic-ai/claude-agent-sdk-" + ClaudeSub.platform() + (process.platform === "win32" ? "/claude.exe" : "/claude")));
-    } catch {
-      throw new Error(NO_BIN);
-    }
-  }
-
-  export function platform(): string {
-    const musl = process.platform === "linux" && fs.existsSync("/lib") && fs.readdirSync("/lib").some((f) => f.startsWith("ld-musl-"));
-    return process.platform + "-" + process.arch + (musl ? "-musl" : "");
-  }
-
-  export async function extract_under_ki_dir(inside: string): Promise<string> {
-    const { extractFromBunfs } = await import("@anthropic-ai/claude-agent-sdk/extract");
-    const out = ClaudeSub.with_tmpdir(config.DIR, () => extractFromBunfs(inside));
-    ClaudeSub.claim(path.dirname(out));
-    ClaudeSub.prune(path.dirname(path.dirname(out)), path.basename(path.dirname(out)));
-    return out;
-  }
-
-  export function with_tmpdir<T>(dir: string, run: () => T): T {
-    const was = process.env.CLAUDE_CODE_TMPDIR;
-    process.env.CLAUDE_CODE_TMPDIR = dir;
-    try {
-      return run();
-    } finally {
-      if (was === undefined) {
-        delete process.env.CLAUDE_CODE_TMPDIR;
-      } else {
-        process.env.CLAUDE_CODE_TMPDIR = was;
-      }
-    }
-  }
-
-  export function claim(dir: string): void {
-    const mine = path.join(dir, "users", String(process.pid));
-    fs.mkdirSync(path.dirname(mine), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(mine, "");
-    process.once("exit", () => fs.rmSync(mine, { force: true }));
-  }
-
-  export function prune(home: string, keep: string): void {
-    for (const old of fs.readdirSync(home)) {
-      const dir = path.join(home, old);
-      if (old.startsWith("claude-agent-sdk-") && old !== keep && !ClaudeSub.used(dir)) {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
-    }
-  }
-
-  export function used(dir: string): boolean {
-    const users = path.join(dir, "users");
-    const times = [dir, users].map((p) => fs.statSync(p, { throwIfNoEntry: false })?.mtimeMs ?? 0);
-    if (Date.now() - Math.max(...times) < FRESH) {
-      return true;
-    }
-    const pids = fs.existsSync(users) ? fs.readdirSync(users).map(Number) : [];
-    return pids.some((pid) => pid > 0 && Machine.alive(pid));
+  // the user's own Claude Code (config claude), else Ki's
+  export async function bin(say?: (text: string) => void): Promise<string> {
+    return config.CLAUDE || Harness.bin("claude", say);
   }
 
   export function sdk(): Promise<Sdk> {
@@ -184,16 +107,16 @@ export namespace ClaudeSub {
   }
 
   export function env(): Record<string, string | undefined> {
-    fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
-    fs.chmodSync(DIR, 0o700);
+    Harness.home("claude");
     const ours = Object.entries(process.env).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_|FORCE_PROMPT_CACHING)/.test(k));
     return { ...Object.fromEntries(ours), ...ENV, CLAUDE_CONFIG_DIR: DIR };
   }
 
 
   export async function cli(args: string[]): Promise<void> {
+    const bin = await ClaudeSub.bin((text) => console.log(text.charAt(0).toUpperCase() + text.slice(1)));
     if (args.includes("status")) {
-      const run = Bun.spawn([await ClaudeSub.bin(), "auth", "status"], { env: ClaudeSub.env(), stdio: ["ignore", "pipe", "inherit"] });
+      const run = Bun.spawn([bin, "auth", "status"], { env: ClaudeSub.env(), stdio: ["ignore", "pipe", "inherit"] });
       const out = await new Response(run.stdout).text();
       await run.exited;
       let st: unknown = null;
@@ -211,7 +134,7 @@ export namespace ClaudeSub {
       return;
     }
     const cmd = args.includes("logout") ? ["logout"] : ["login", "--claudeai"];
-    const run = Bun.spawn([await ClaudeSub.bin(), "auth", ...cmd], { env: ClaudeSub.env(), stdio: ["inherit", "inherit", "inherit"] });
+    const run = Bun.spawn([bin, "auth", ...cmd], { env: ClaudeSub.env(), stdio: ["inherit", "inherit", "inherit"] });
     process.exitCode = await run.exited;
   }
 
@@ -401,7 +324,7 @@ export namespace ClaudeSub {
   }
 
   export async function run(ask: Ask, on: (ev: Event) => void, signal: AbortSignal, limit: Limit): Promise<Partial<End>> {
-    const bin = await ClaudeSub.bin_on_disk();
+    const bin = await ClaudeSub.bin();
     const sdk = await ClaudeSub.sdk();
     let seen: Live[] = [];
     let said = false;
@@ -483,15 +406,6 @@ export namespace ClaudeSub {
         Agent.fail("stopped", seen).entries.forEach((e) => on({ $: "Entry", ...e }));
       }
     }
-  }
-
-  export async function bin_on_disk(): Promise<string> {
-    const bin = await ClaudeSub.bin();
-    if (fs.existsSync(bin)) {
-      return bin;
-    }
-    LOADED.bin = null;
-    return ClaudeSub.bin();
   }
 
   // a new Claude Code's message: the call's blocks, the turn's progress

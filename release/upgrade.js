@@ -27,8 +27,12 @@
 // new ones.
 //
 // 52: the models Ki 51 offered when config.json named none are named there
-// (#229): Ki 52 knows no models of its own, only its vendors' lists.
+// (#229): Ki 52 knows no models of its own, only its vendors' lists. Claude
+// Code's sign-in and state move from claude-sub to harnesses/claude/home,
+// where Ki keeps the Claude Code it downloads (#215); one config.json's
+// claude_sub put elsewhere stays there, unread, and the key goes.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Database } from "bun:sqlite";
 const args = process.argv.slice(2);
@@ -229,18 +233,36 @@ if (layout < 47) {
   if (changed.length > 0) say("gpt-6-astra and gpt-6.1-sol are gpt-6.2-astra and gpt-6.2-sol now, in " + changed.join(", ") + ".");
 }
 
-// 52: Ki 51's models, where config.json named none
+// 52: Ki 51's models, where config.json named none; Claude Code's sign-in
 if (layout < 52) {
   const file = path.join(dir, "config.json");
   const text = read(file);
   let conf = null;
   try { conf = text === null ? {} : JSON.parse(text); } catch {}
-  if (conf !== null && typeof conf === "object" && !Array.isArray(conf) && conf.models === undefined) {
+  const object = conf !== null && typeof conf === "object" && !Array.isArray(conf);
+  const said = [];
+  const write = object && (conf.models === undefined || typeof conf.claude_sub === "string");
+  if (object && conf.models === undefined) {
     conf.models = "fable-5.2,opus-5.5,sonnet-5.5,haiku-5.5,gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-terra,gpt-6-luna";
+    said.push("config.json names the models Ki 51 offered, to keep them on: Ki now reads its vendors' lists of models.");
+  }
+  const home = path.join(dir, "harnesses", "claude", "home");
+  const old = path.join(dir, "claude-sub");
+  const own = object && typeof conf.claude_sub === "string" ? path.resolve(conf.claude_sub.replace(/^~(?=[\\/]|$)/, os.homedir())) : null;
+  if (own !== null) {
+    if (own !== path.resolve(old)) said.push("config.json's claude_sub (" + conf.claude_sub + ") is no longer read, and is left as it is: Claude Code's sign-in is in " + home + ". Sign in there with ki serve claude login.");
+    delete conf.claude_sub;
+  }
+  if (write) {
     fs.writeFileSync(file + ".new", JSON.stringify(conf, null, 2) + "\n", { mode: text === null ? 0o600 : fs.statSync(file).mode & 0o777 });
     fs.renameSync(file + ".new", file);
-    say("config.json names the models Ki 51 offered, to keep them on: Ki now reads its vendors' lists of models.");
   }
+  if ((own === null || own === path.resolve(old)) && there(old) && !there(home)) {
+    fs.mkdirSync(path.dirname(home), { recursive: true });
+    fs.renameSync(old, home);
+    said.push("Your Claude plan's sign-in moved, with Claude Code's state, to " + home + ".");
+  }
+  said.forEach(say);
 }
 
 fs.writeFileSync(path.join(dir, "layout.new"), LAYOUT + "\n");

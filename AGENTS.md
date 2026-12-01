@@ -12,7 +12,7 @@
 The test rig is a container with Ki on your checkout, a device named `box`, and fake models of all four vendors (claude-api, claude-sub, openai-api, openai-sub) with fake sign-ins: no accounts, no network, no paid calls. From the repository's folder (Podman or Docker):
 
 ```sh
-podman build -t ki-test -f testing/Containerfile .   # again when bun.lock changes
+podman build -t ki-test -f testing/Containerfile .   # again when bun.lock or harnesses.json changes
 podman run -d --name rig --network none -v "$PWD:/src:ro,z" ki-test
 podman logs -f rig                                          # until "rig up"
 ```

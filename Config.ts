@@ -84,7 +84,9 @@ const FILE: Record<string, unknown> = config_file();
 
 export const CHATGPT    = config_path(config_get("chatgpt", DIR + "/chatgpt.json"));
 
-export const CLAUDE_SUB = config_path(config_get("claude_sub", DIR + "/claude-sub"));
+// the plan vendors' programs and their sign-ins (Harness.ts); claude: a
+// Claude Code of the user's own to run instead of the one there
+export const HARNESSES  = DIR + "/harnesses";
 export const CLAUDE     = config_path(config_get("claude", ""));
 
 const ENV_KEYS: Record<string, string> = Object.fromEntries(Object.entries(VARS).map(([name, v]) => [name, config_key(v)]));
@@ -227,7 +229,8 @@ export function config_usable(): Vendor[] {
     }
     return at;
   };
-  const claude = field(CLAUDE_SUB + "/.credentials.json", "claudeAiOauth") != null || field(CLAUDE_SUB + "/.claude.json", "oauthAccount") != null;
+  const home = HARNESSES + "/claude/home";
+  const claude = field(home + "/.credentials.json", "claudeAiOauth") != null || field(home + "/.claude.json", "oauthAccount") != null;
   const chatgpt = typeof field(CHATGPT, "tokens", "refresh_token") === "string";
   const has: Record<Vendor, boolean> = { "claude-sub": claude, "openai-sub": chatgpt, "claude-api": KEYS.anthropic !== "", "openai-api": KEYS.openai !== "", "openrouter-api": KEYS.openrouter !== "" };
   return (Object.keys(USABLE) as Vendor[]).filter((v) => has[v]);
