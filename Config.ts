@@ -5,7 +5,7 @@ import * as path from "node:path";
 import type { Vendor } from "./AskAI.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
-import { LABELS, VENDORS, Pick, type Fall, type Offer } from "./Pick.ts";
+import { VENDORS, Pick, type Fall, type Lists, type Offer } from "./Pick.ts";
 import { install_cmd } from "./Update.ts";
 import { write_whole } from "./Write.ts";
 
@@ -17,6 +17,7 @@ export type From = "env" | "file" | "default";
 
 type Made = {
   offer     : Offer;
+  zdr       : boolean;
   pick      : Pick;
   compactor : Pick;
   context   : number;
@@ -44,7 +45,7 @@ export const FILE_PATH = DIR + "/config.json";
 
 // the data's layout, as release/upgrade.js writes it
 export const LAYOUT     = DIR + "/layout";
-export const LAYOUT_NOW = 47;
+export const LAYOUT_NOW = 52;
 
 // the fixed prompts' files, which the installer writes
 export const SHARE = process.platform === "win32" ? (process.env.LOCALAPPDATA ?? os.homedir() + "\\AppData\\Local") + "\\ki" : (process.env.XDG_DATA_HOME || os.homedir() + "/.local/share") + "/ki";
@@ -52,9 +53,10 @@ export const KEYS_PATH = DIR + "/keys.json";
 
 export const SETTINGS: Setting[] = [
   { key: "vendors",   def: "claude-api",                        server_only: null },
-  { key: "models",    def: LABELS.join(),                       server_only: null },
-  { key: "pick",      def: "claude-api:sonnet-5.5:medium:slow", server_only: null },
-  { key: "compactor", def: "claude-api:sonnet-5.5:medium:slow", server_only: null },
+  { key: "models",    def: "",                                  server_only: null },
+  { key: "zdr",       def: "on",                                server_only: null },
+  { key: "pick",      def: "",                                  server_only: null },
+  { key: "compactor", def: "",                                  server_only: null },
   { key: "compactor_context", def: "4",                         server_only: null },
   { key: "hops",      def: "4",                                 server_only: null },
   { key: "thinking",  def: "off",                               server_only: null },
@@ -62,16 +64,11 @@ export const SETTINGS: Setting[] = [
 ];
 
 const USABLE: Record<Vendor, string> = {
-  "claude-sub" : "signed in to Claude",
-  "openai-sub" : "signed in to ChatGPT",
-  "claude-api" : "Anthropic key set",
-  "openai-api" : "OpenAI key set",
-};
-const DEFAULT_MODEL: Record<Vendor, string> = {
-  "claude-sub" : "sonnet-5.5",
-  "openai-sub" : "gpt-6.2-sol",
-  "claude-api" : "sonnet-5.5",
-  "openai-api" : "gpt-6.2-sol",
+  "claude-sub"     : "signed in to Claude",
+  "openai-sub"     : "signed in to ChatGPT",
+  "claude-api"     : "Anthropic key set",
+  "openai-api"     : "OpenAI key set",
+  "openrouter-api" : "OpenRouter key set",
 };
 
 const NONE     = "Not signed in and no API key: sign in with `ki serve claude login` (or `ki serve chatgpt login`) on the server, or set a key in Settings";
@@ -80,6 +77,7 @@ const NONE_WHY = "not signed in, no key";
 export const VARS: Record<string, string> = {
   anthropic       : "ANTHROPIC_API_KEY",
   openai          : "OPENAI_API_KEY",
+  openrouter      : "OPENROUTER_API_KEY",
 };
 
 const FILE: Record<string, unknown> = config_file();
@@ -94,6 +92,13 @@ export const KEYS: Record<string, string> = config_keys(keys_read());
 
 let FOLLOWED = config_usable().join();
 
+// the vendors' lists of models as last read (Catalog.ts), and the effort
+// last used with each model (#229)
+const LISTS_PATH = DIR + "/models.json";
+export const LISTS: Lists = config_lists_read();
+export const EFFORTS_PATH = DIR + "/efforts.json";
+export const EFFORTS: Record<string, string> = config_efforts_read();
+
 let KEPT: string[] = [];
 
 export const RELOADED = new Set<() => void>();
@@ -102,6 +107,7 @@ const MADE = config_start();
 
 export const OFFER: Offer = MADE.offer;
 
+export let   ZDR        = MADE.zdr;
 export let   AFTER      = MADE.after;
 export let   HOPS       = MADE.hops;
 export let   THINKING   = MADE.thinking;
@@ -135,6 +141,9 @@ export function config_value(file: Record<string, unknown>, key: string): string
 
 export function config_default(file: Record<string, unknown>, key: string): { value: string; why: string } {
   const def = SETTINGS.find((s) => s.key === key)?.def ?? "";
+  if (key === "models") {
+    return { value: config_default_models(), why: "" };
+  }
   if (key !== "vendors" && key !== "pick" && key !== "compactor") {
     return { value: def, why: "" };
   }
@@ -147,17 +156,31 @@ function config_default_vendors(file: Record<string, unknown>, def: string, usab
   return usable.length + named.length === 0 ? { value: def, why: NONE_WHY } : { value: [...usable, ...named].join(), why: whys.join(", ") };
 }
 
+// the first model the first vendor that can be asked here offers, at
+// its default effort
 function config_default_pick(file: Record<string, unknown>, def: string, usable: Vendor[]): { value: string; why: string } {
-  const offered = config_value(file, "vendors").split(",").map((v) => v.trim());
-  const models = config_value(file, "models").split(",").map((m) => m.trim());
-  const model = (v: Vendor) => (models.includes(DEFAULT_MODEL[v]) ? DEFAULT_MODEL[v] : Pick.models([v], models)[0]?.[1].label);
+  const offered = config_vendors(config_value(file, "vendors"));
+  const models = config_models(config_value(file, "models"));
+  const catalog = Pick.build(LISTS, models, offered, config_value(file, "zdr") !== "off");
   const order = [...usable, ...VENDORS.filter((v) => !usable.includes(v))].filter((v) => offered.includes(v));
-  const vendor = order.find((v) => model(v) !== undefined);
-  if (vendor === undefined) {
+  const vendor = order.find((v) => (catalog[v] ?? []).length > 0);
+  const model = vendor === undefined ? undefined : catalog[vendor]?.[0];
+  if (vendor === undefined || model === undefined) {
     return { value: def, why: "" };
   }
   const why = usable.includes(vendor) ? USABLE[vendor] : usable.length === 0 ? NONE_WHY : vendor + " has no sign-in or key here";
-  return { value: vendor + ":" + model(vendor) + ":medium:slow", why };
+  return { value: [vendor, model.label, model.effort, "slow"].join(":"), why };
+}
+
+// the models of the lists of the plans signed in to here and of the APIs
+// with a key set, till the user picks their own
+function config_default_models(): string {
+  const usable = config_usable();
+  return [...new Set(VENDORS.filter((v) => usable.includes(v)).flatMap((v) => LISTS.own[v] ?? []).map((m) => m.label))].join();
+}
+
+function config_models(text: string): string[] {
+  return text.split(",").map((m) => m.trim()).filter((m) => m !== "");
 }
 
 function config_named(file: Record<string, unknown>): Vendor[] {
@@ -191,7 +214,7 @@ export function config_keep(vendors: string[]): void {
 // openai-api with a key. Claude Code keeps its sign-in in its config dir:
 // .credentials.json, or (macOS, in the keychain) only its account in
 // .claude.json
-function config_usable(): Vendor[] {
+export function config_usable(): Vendor[] {
   const field = (file: string, ...keys: string[]): unknown => {
     let at: unknown;
     try {
@@ -206,7 +229,7 @@ function config_usable(): Vendor[] {
   };
   const claude = field(CLAUDE_SUB + "/.credentials.json", "claudeAiOauth") != null || field(CLAUDE_SUB + "/.claude.json", "oauthAccount") != null;
   const chatgpt = typeof field(CHATGPT, "tokens", "refresh_token") === "string";
-  const has: Record<Vendor, boolean> = { "claude-sub": claude, "openai-sub": chatgpt, "claude-api": KEYS.anthropic !== "", "openai-api": KEYS.openai !== "" };
+  const has: Record<Vendor, boolean> = { "claude-sub": claude, "openai-sub": chatgpt, "claude-api": KEYS.anthropic !== "", "openai-api": KEYS.openai !== "", "openrouter-api": KEYS.openrouter !== "" };
   return (Object.keys(USABLE) as Vendor[]).filter((v) => has[v]);
 }
 
@@ -307,14 +330,14 @@ export function config_older(): string | null {
 }
 
 export function config_make(file: Record<string, unknown>): Made {
-  const offer: Offer = {
-    vendors : config_vendors(config_value(file, "vendors")),
-    models  : config_value(file, "models").split(",").map((m) => m.trim()),
-  };
-  offer.models.forEach((m) => config_replaced("models", m));
+  const vendors = config_vendors(config_value(file, "vendors"));
+  const models = config_models(config_value(file, "models"));
+  const zdr = config_value(file, "zdr") !== "off";
+  const offer: Offer = { vendors, models, catalog: Pick.build(LISTS, models, vendors, zdr), efforts: EFFORTS };
   offer.profiles = config_profiles(file, offer);
   return {
     offer,
+    zdr,
     pick      : config_run("pick", config_value(file, "pick"), offer),
     compactor : config_run("compactor", config_value(file, "compactor"), offer),
     context   : config_context(config_value(file, "compactor_context")),
@@ -353,7 +376,11 @@ function config_context(text: string): number {
   return kb * 1000;
 }
 
+// none, with no model offered anywhere: the turn says so (AskAI.ask)
 function config_run(key: string, text: string, offer: Offer): Pick {
+  if (text === "") {
+    return { vendor: offer.vendors[0] ?? VENDORS[0], model: "", effort: "", speed: "slow" };
+  }
   const profile = Pick.profile(text, offer, "medium", "slow");
   if (profile !== null) {
     return profile;
@@ -361,7 +388,6 @@ function config_run(key: string, text: string, offer: Offer): Pick {
   const [vendor, model, effort, speed] = text.split(":");
   const pick = Pick.read({ vendor, model, effort, speed }, offer);
   if (pick === null) {
-    config_replaced(key, model ?? "");
     const why = Pick.refused({ vendor, model, effort }, offer);
     throw new Error("config: " + key + (why === null ? " is no vendor:model:effort:speed or profile offered here: " + text : ": " + why));
   }
@@ -375,7 +401,7 @@ function config_profiles(file: Record<string, unknown>, offer: Offer): Record<st
     throw new Error("config: profiles is no object of names, each a list of models");
   }
   return Object.fromEntries(Object.entries(all).map(([name, list]) => {
-    if (name.trim() === "" || name.includes(":") || LABELS.includes(name) || !Array.isArray(list) || list.length === 0) {
+    if (name.trim() === "" || name.includes(":") || offer.models.includes(name) || !Array.isArray(list) || list.length === 0) {
       throw new Error("config: profile " + JSON.stringify(name) + " is no name (none of a model, no \":\") with a list of models");
     }
     return [name, items(list).map((f) => config_fall(name, String(f).trim(), offer))];
@@ -385,27 +411,15 @@ function config_profiles(file: Record<string, unknown>, offer: Offer): Record<st
 function config_fall(name: string, f: string, offer: Offer): Fall {
   const parts = f.split(":");
   const [vendor, label, effort, speed] = parts as [Vendor, string, string?, string?];
-  const model = offer.vendors.includes(vendor) && offer.models.includes(label) ? Pick.model(vendor, label) : undefined;
+  const model = offer.vendors.includes(vendor) && offer.models.includes(label) ? Pick.model(offer.catalog, vendor, label) : undefined;
   const bad = parts.length > 4 || (speed !== undefined && !model?.speeds.includes(speed));
   if (model === undefined || bad) {
-    config_replaced("profiles", label, "profile " + JSON.stringify(name));
     throw new Error("config: profile " + JSON.stringify(name) + " has no vendor:model[:effort[:speed]] offered here: " + f);
   }
   if (effort !== undefined && !Pick.offers(model, effort)) {
     throw new Error("config: profile " + JSON.stringify(name) + ": " + Pick.no_effort(model, effort));
   }
   return { vendor, model, effort, speed };
-}
-
-// a model Ki replaced, named where an environment variable or config.json
-// sets key: refused, with the model to name there instead
-function config_replaced(key: string, label: string, what = key): void {
-  const now = Pick.replaced(label);
-  if (now !== undefined) {
-    const env = "KI_" + key.toUpperCase();
-    const where = process.env[env] === undefined ? path.basename(FILE_PATH) + "'s " + what : what === key ? env : env + "'s " + what;
-    throw new Error("config: " + where + " names " + label + ", which " + now + " replaced: name " + now + " there instead");
-  }
 }
 
 function config_vendors(text: string): Vendor[] {
@@ -509,6 +523,8 @@ export function config_reload(): void {
   OFFER.vendors = made.offer.vendors;
   OFFER.models = made.offer.models;
   OFFER.profiles = made.offer.profiles;
+  OFFER.catalog = made.offer.catalog;
+  ZDR = made.zdr;
   PICK = made.pick;
   COMPACTOR = made.compactor;
   COMPACTOR_CONTEXT = made.context;
@@ -518,6 +534,51 @@ export function config_reload(): void {
   MCP_OFF = made.off;
   Object.assign(KEYS, keys);
   RELOADED.forEach((f) => f());
+}
+
+// the lists read now (Catalog.ts), kept for a start with no network; the
+// models gone from them off the user's models, picks and profiles
+export function config_lists(now: Lists, gone: string[]): void {
+  Object.assign(LISTS, now);
+  write_whole(LISTS_PATH, JSON.stringify(LISTS) + "\n");
+  if (gone.length > 0) {
+    const next = { ...config_file() };
+    const left = (text: string) => !gone.includes(text.split(":")[1] ?? "");
+    if (next.models !== undefined) {
+      next.models = config_models(config_str(next.models) ?? "").filter((m) => !gone.includes(m)).join();
+    }
+    for (const key of ["pick", "compactor"]) {
+      if (typeof next[key] === "string" && !left(next[key])) {
+        delete next[key];
+      }
+    }
+    if (rec(next.profiles)) {
+      next.profiles = Object.fromEntries(Object.entries(next.profiles).map(([name, list]) => [name, items(list).map(String).filter(left)]).filter(([, list]) => list.length > 0));
+    }
+    write_whole(FILE_PATH, JSON.stringify(next, null, 2) + "\n", fs.existsSync(FILE_PATH) ? fs.statSync(FILE_PATH).mode & 0o777 : 0o600);
+  }
+  try {
+    config_reload();
+  } catch (err) {
+    console.error("ki: the lists of models changed, but " + err_why(err));
+  }
+}
+
+function config_lists_read(): Lists {
+  let got: unknown = null;
+  try {
+    got = JSON.parse(fs.readFileSync(LISTS_PATH, "utf8"));
+  } catch {}
+  return rec(got) && rec(got.own) && Array.isArray(got.router) ? got as Lists : { own: {}, router: [] };
+}
+
+function config_efforts_read(): Record<string, string> {
+  try {
+    const got: unknown = JSON.parse(fs.readFileSync(EFFORTS_PATH, "utf8"));
+    return rec(got) ? Object.fromEntries(Object.entries(got).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
+  } catch {
+    return {};
+  }
 }
 
 export type Snapshot = { file: string | null; keys: string | null; version: string };

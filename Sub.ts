@@ -58,7 +58,7 @@ export namespace Sub {
 
   // the models a task may name: those offered now
   export function models(): string[] {
-    return [...new Set(Pick.models(config.OFFER.vendors, config.OFFER.models).map(([, m]) => m.label))];
+    return [...new Set(Pick.models(config.OFFER.catalog, config.OFFER.vendors, config.OFFER.models).map(([, m]) => m.label))];
   }
 
   export function spawns(args: Record<string, unknown>): Spawn[] | string {
@@ -88,7 +88,7 @@ export namespace Sub {
   // each offered model's efforts, for spawn's description
   export function efforts(): string {
     const by = new Map<string, string[]>();
-    for (const [, m] of Pick.models(config.OFFER.vendors, config.OFFER.models)) {
+    for (const [, m] of Pick.models(config.OFFER.catalog, config.OFFER.vendors, config.OFFER.models)) {
       const levels = m.efforts.length === 0 ? "none to set" : m.efforts.join(", ");
       by.set(levels, [...new Set([...by.get(levels) ?? [], m.label])]);
     }
@@ -97,8 +97,8 @@ export namespace Sub {
 
   // why the spawner can't start a task at its effort
   export function no_effort(base: Pick, role: Role): string | null {
-    const given = role.model === null ? base : Pick.to_model(base, role.model, config.OFFER.vendors, config.OFFER);
-    const model = given === null ? undefined : Pick.model(given.vendor, given.model);
+    const given = role.model === null ? base : Pick.to_model(base, role.model, config.OFFER);
+    const model = given === null ? undefined : Pick.model(config.OFFER.catalog, given.vendor, given.model);
     return role.effort === null || model === undefined || Pick.offers(model, role.effort) ? null : Pick.no_effort(model, role.effort);
   }
 
@@ -121,11 +121,11 @@ export namespace Sub {
   // model no longer has, its model's default; a model the task names runs
   // alone, without the spawner's profile and its fallbacks
   export function pick(base: Pick, role: Role, name: string): Pick {
-    const given = role.model === null ? base : Pick.to_model(Sub.alone(base), role.model, config.OFFER.vendors, config.OFFER);
+    const given = role.model === null ? base : Pick.to_model(Sub.alone(base), role.model, config.OFFER);
     if (given === null) {
       throw new Error(name + "'s model " + role.model + " is no longer offered; spawn another subagent.");
     }
-    const model = Pick.model(given.vendor, given.model);
+    const model = Pick.model(config.OFFER.catalog, given.vendor, given.model);
     return role.effort === null || model === undefined ? given : Pick.on({ ...given, effort: role.effort }, given.vendor, model);
   }
 

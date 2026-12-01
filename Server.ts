@@ -14,6 +14,7 @@ import * as Md from "./Md.ts";
 import { JOBS, Memory, type Msg as Log, type Pair, type Room, type Root, type Share } from "./Memory.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Owner } from "./Owner.ts";
+import { Catalog } from "./Catalog.ts";
 import { Pick } from "./Pick.ts";
 import { ACTIVE_MS, Push } from "./Push.ts";
 import { Reap } from "./Reap.ts";
@@ -133,6 +134,12 @@ const SEQ        = { n: 0 };
 // last line, then dropped on each device, looked for about this often (#147)
 const SCRATCH_KEPT  = 30 * 24 * 3600e3;
 const SCRATCH_SWEEP = 24 * 3600e3;
+
+// the vendors' lists of models (#229): looked at this often, read again
+// when an hour old; Settings waits this long for them
+const LISTS_EVERY = 10 * 60e3;
+const LISTS_WAIT  = 3000;
+
 const AGENTS     = config.DIR + "/agents";
 const TALK_FULL  = "Conversation mode switched itself off: it was full.";
 const TALK_SMALL = "Conversation mode switched itself off: too long for {model}.";
@@ -324,7 +331,7 @@ export namespace Chat {
   }
 
   export function share(chat: Chat, system: { system: string; own?: string }): Share {
-    return { ...Pick.ask(chat.pick), ...system, searches: 0, server: "" };
+    return { ...Pick.ask(chat.pick, config.OFFER.catalog), ...system, searches: 0, server: "" };
   }
 
   // in the order they came, a message whose skill is read from its device
@@ -884,7 +891,7 @@ export namespace Chat {
     if (mem.talk === null) {
       return null;
     }
-    const input = Pick.input(chat.pick);
+    const input = Pick.input(chat.pick, config.OFFER.catalog);
     const tokens = mem.used === null ? Chat.guess(chat) : mem.used + Math.ceil(Memory.talk_size(mem, mem.count, mem.used_at) / TOKEN);
     return { from: mem.talk, used: Math.min(1, tokens / input), tokens, input, model: Chat.model_name(chat), guess: mem.used === null };
   }
@@ -897,7 +904,7 @@ export namespace Chat {
   }
 
   export function room(chat: Chat): number {
-    return Memory.talk_room(Pick.input(chat.pick));
+    return Memory.talk_room(Pick.input(chat.pick, config.OFFER.catalog));
   }
 
   export function model_name(chat: Chat): string {
@@ -1203,7 +1210,7 @@ export namespace Chat {
     if (pick === null) {
       return null;
     }
-    const input = Pick.input(asks ?? pick);
+    const input = Pick.input(asks ?? pick, config.OFFER.catalog);
     const start = Memory.bytes(Prompts.prompt("sub")) + sub.view.reduce((n, b) => n + Memory.bytes(b.text), 0);
     const tokens = sub.used === null ? Math.ceil((start + sub.bytes) / TOKEN) : sub.used + Math.ceil((sub.bytes - sub.used_at) / TOKEN);
     return { from: 0, used: Math.min(1, tokens / input), tokens, input, model: (asks ?? pick).model, guess: sub.used === null };
@@ -1236,7 +1243,7 @@ export namespace Chat {
     const pick = Chat.sub_pick(chat, sub);
     Chat.sub_picked(chat, sub, pick);
     const fresh = !log.some((root) => root.kind === "tool" || root.kind === "reply");
-    return { ...Pick.ask(pick), system: Prompts.prompt("sub"), own, blocks, searches: SEARCHES, server: Tools.at(chat.tools, sub.name), agent: true, who: sub.name, used, minds: config.THINKING, fresh };
+    return { ...Pick.ask(pick, config.OFFER.catalog), system: Prompts.prompt("sub"), own, blocks, searches: SEARCHES, server: Tools.at(chat.tools, sub.name), agent: true, who: sub.name, used, minds: config.THINKING, fresh };
   }
 
   export function sub_put(chat: Chat, run: Talk, msg: Log, sent: boolean): Msg {
@@ -1983,6 +1990,7 @@ export namespace Chat {
           chat.mem.used = null;
         }
         chat.pick = chat.mem.pick = pick;
+        Catalog.used(pick);
         chat.main.fell = null;
         Memory.save(chat.mem);
         Main.keep_picks();
@@ -2746,6 +2754,10 @@ export namespace Main {
     Chat.copies();
     Main.watch();
     setInterval(() => void Main.scratch_sweep(null), SCRATCH_SWEEP).unref();
+    Catalog.on_gone((text) => Chat.note(Main.first(), text));
+    const lists = () => void Catalog.fresh().then(Main.offer, (err: unknown) => console.error("ki: the lists of models: " + err_why(err)));
+    lists();
+    setInterval(lists, LISTS_EVERY).unref();
     process.on("unhandledRejection", Main.unowned);
     Main.server = Bun.serve<Sock["data"]>({
       port               : port,
@@ -2836,6 +2848,8 @@ export namespace Main {
     const fresh = { "cache-control": "no-store" };
     if (req.method === "GET") {
       Main.follow();
+      // the vendors' lists, read again when an hour old (#229)
+      await Promise.race([Catalog.fresh().then(Main.offer), Bun.sleep(LISTS_WAIT)]);
       return Response.json(Settings.page(), { headers: fresh });
     }
     if (req.method !== "POST") {

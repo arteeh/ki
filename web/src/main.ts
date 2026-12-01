@@ -2,6 +2,8 @@ import { err_why } from "../../Err.ts";
 import * as Import from "../../Import.ts";
 import { name_face } from "../../Names.ts";
 import { get, text_of } from "../../Json.ts";
+import type { Vendor } from "../../AskAI.ts";
+import { Pick, type Company } from "../../Pick.ts";
 import type { Page, Row } from "../../Settings.ts";
 import { theme_css } from "../../Theme.ts";
 import * as View from "../../View.ts";
@@ -2305,11 +2307,11 @@ async function notify_off(reg: ServiceWorkerRegistration): Promise<Record<string
 // the form as it is then (#125)
 // a setting the server refused stays out of the saves after it, its
 // error under it, till it's changed again
-const SET = { page: null as Page | null, queued: 0, chain: Promise.resolve(), run: null as (() => Promise<void>) | null, bad: new Map<string, string>() };
+const SET = { page: null as Page | null, queued: 0, chain: Promise.resolve(), run: null as (() => Promise<void>) | null, bad: new Map<string, string>(), blocks: null as Map<Company, string[]> | null };
 
 // the fields the user may have changed and not saved yet, and a profile
 // still being made, kept over a redraw
-type Keep = { fields: Map<string, string>; profs: Array<[string, string[]]> | null };
+type Keep = { fields: Map<string, string>; profs: Array<[string, string[]]> | null; blocks?: Map<Company, string[]> };
 
 function settings_soon(): void {
   SET.queued++;
@@ -2324,7 +2326,7 @@ function settings_soon(): void {
 function settings_fields(form: HTMLFormElement): Map<string, string> {
   const out = new Map<string, string>();
   for (const f of form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("input[name], textarea[name], select[name]")) {
-    if (f.closest(".four") !== null || f.closest(".profiles") !== null) {
+    if (f.closest(".four, .profiles, .madd") !== null) {
       continue;
     }
     const box = f instanceof HTMLInputElement && ["checkbox", "radio"].includes(f.type);
@@ -2386,21 +2388,27 @@ function settings_draw(page: Page, keep: Keep | null = null): void {
   const rows = new Map<string, Row>(page.settings.map((r) => [r.key, r]));
   const unset = new Set<string>();
   const profs = keep?.profs ?? Object.entries(page.profiles ?? {}).map(([name, list]): [string, string[]] => [name, [...list]]);
+  // each company's models, in the order the picker shows them (#229)
+  const blocks = keep?.blocks ?? new Map(Html.COMPANIES.map((c) => [c.company, Html.list(rows.get("models")?.value ?? "").filter((m) => Pick.company(m, page.lists) === c.company)]));
   const box = form.querySelector<HTMLElement>(".profiles .field");
   const names = () => profs.map(([name]) => name.trim()).filter((name) => name !== "");
+  const zdr = () => form.querySelector<HTMLInputElement>(`input[name="zdr"]`)?.checked ?? rows.get("zdr")?.value !== "off";
   const listed = (key: string) => {
+    if (key === "models") {
+      return Html.COMPANIES.flatMap((c) => blocks.get(c.company) ?? []);
+    }
     const boxes = [...form.querySelectorAll<HTMLInputElement>(`input[name="${key}"]`)];
     return boxes.length === 0 ? Html.list(rows.get(key)?.value ?? "") : boxes.filter((b) => b.checked).map((b) => b.value);
   };
+  const catalog = () => Pick.build(page.lists, listed("models"), listed("vendors") as Vendor[], zdr());
   const picks = () => {
     const vendors = listed("vendors");
-    form.querySelectorAll<HTMLElement>(".opt[data-vendor]").forEach((o) => o.classList.toggle("off", !(o.dataset.vendor ?? "").split(" ").some((v) => vendors.includes(v))));
     for (const key of Html.PICKS) {
       const value = form.querySelector<HTMLInputElement>(`input[name="${key}"]`);
       const four = value?.parentElement?.querySelector<HTMLElement>(".four");
       if (value && four) {
         const focus = (document.activeElement as HTMLSelectElement | null)?.name;
-        four.innerHTML = Html.picks_html(key, vendors, listed("models"), value.value, null, names());
+        four.innerHTML = Html.picks_html(key, catalog(), vendors, listed("models"), value.value, null, names());
         four.querySelector<HTMLSelectElement>(`select[name="${focus}"]`)?.focus();
       }
     }
@@ -2415,7 +2423,23 @@ function settings_draw(page: Page, keep: Keep | null = null): void {
       warn.textContent = keyless.length === 0 ? "" : keyless.join(" and ") + (keyless.length === 1 ? " has" : " have") + " no key set: its calls will fail till one is.";
     }
   };
+  // a block's models, OpenRouter's without a Zero Data Retention endpoint
+  // greyed out while it is on (#229)
+  const blocks_draw = (focus?: string) => {
+    for (const c of Html.COMPANIES) {
+      const wrap = form.querySelector<HTMLElement>(`.mwrap[data-l="m:${c.company}"]`);
+      const models = blocks.get(c.company) ?? [];
+      const off = (m: string) => c.company === "openrouter" && zdr() && page.lists.router.find((r) => r.label === m)?.zdr === false;
+      if (wrap !== null) {
+        wrap.innerHTML = Html.mlist_html("m:" + c.company, models.map((m) => ({ value: m, text: m, off: off(m) })), Html.block_add(page.lists, c.company, zdr(), models));
+      }
+    }
+    (focus === undefined ? null : form.querySelector<HTMLElement>(focus))?.focus();
+  };
   form.oninput = (ev) => {
+    if ((ev.target as HTMLElement).closest(".madd") !== null) {
+      return;
+    }
     const el = (ev.target as HTMLElement).closest<HTMLElement>(".set");
     if (el === null) {
       return;
@@ -2431,11 +2455,14 @@ function settings_draw(page: Page, keep: Keep | null = null): void {
     const value = el.querySelector<HTMLInputElement>("input[type=hidden]");
     if (value !== null) {
       const part = (name: string) => el.querySelector<HTMLSelectElement>(`select[name$=".${name}"]`)?.value ?? "";
-      value.value = Html.pick_mend(["vendor", "model", "effort", "speed"].map(part), listed("models"), names());
+      value.value = Html.pick_mend(["vendor", "model", "effort", "speed"].map(part), catalog(), listed("models"), names());
     }
     picks();
     if (keys.includes("vendors") || keys.includes("models")) {
       profs_draw();
+    }
+    if (keys.includes("zdr")) {
+      blocks_draw();
     }
     // a model picker is drawn again on its input, so its change never
     // reaches the form: it saves now
@@ -2444,25 +2471,9 @@ function settings_draw(page: Page, keep: Keep | null = null): void {
     }
   };
   form.onchange = (ev) => {
-    if (!(ev.target instanceof HTMLSelectElement && ev.target.closest(".four") !== null)) {
+    if (!(ev.target instanceof HTMLSelectElement && ev.target.closest(".four") !== null) && (ev.target as HTMLElement).closest(".madd") === null) {
       settings_soon();
     }
-  };
-  form.onclick = (ev) => {
-    const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>(".reset");
-    if (btn === null) {
-      return;
-    }
-    const el = must(btn.closest<HTMLElement>(".set"), "the reset's setting");
-    for (const key of (el.dataset.key ?? "").split(" ")) {
-      const def = rows.get(key)?.def ?? "";
-      el.querySelectorAll<HTMLInputElement>(`input[type=checkbox][name="${key}"]`).forEach((b) => (b.checked = Html.list(def).includes(b.value)));
-      el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(`:is(input:not([type=checkbox]), textarea)[name="${key}"]`).forEach((i) => (i.value = def));
-      unset.add(key);
-    }
-    picks();
-    btn.hidden = true;
-    settings_soon();
   };
   form.onsubmit = (ev) => {
     ev.preventDefault();
@@ -2471,17 +2482,29 @@ function settings_draw(page: Page, keep: Keep | null = null): void {
   SET.run = () => settings_save(form, unset, listed, profs);
   const profs_draw = (focus?: string) => {
     if (box !== null) {
-      box.innerHTML = Html.profiles_html(profs, Html.offered(listed("vendors"), listed("models")));
+      box.innerHTML = Html.profiles_html(profs, Html.offered(catalog(), listed("vendors"), listed("models")));
       (focus === undefined ? null : box.querySelector<HTMLElement>(focus) ?? box.querySelector<HTMLElement>(".pnew"))?.focus();
     }
   };
-  const profs_changed = (focus: string) => {
-    profs_draw(focus);
-    must(box?.closest(".set")?.querySelector(".err"), "the profiles' err").textContent = "";
+  // a list changed, a block's or a profile's: drawn again, saved
+  const changed = (key: string, focus: string) => {
+    const err = form.querySelector(key.startsWith("m:") ? `.block[data-company="${key.slice(2)}"] > .err` : ".profiles .err");
+    if (err !== null) {
+      err.textContent = "";
+    }
+    if (key.startsWith("m:")) {
+      SET.bad.delete("models");
+      blocks_draw(focus);
+      profs_draw();
+    } else {
+      profs_draw(focus);
+    }
     picks();
     RENEW.dirty.add(form);
     settings_soon();
   };
+  const list_of = (key: string): string[] => (key.startsWith("m:") ? blocks.get(key.slice(2) as Company) ?? [] : profs[Number(key.slice(2))]?.[1] ?? []);
+  const at = (key: string, j: number) => `[data-l="${CSS.escape(key)}"]` + (j < 0 ? "" : `[data-j="${j}"]`);
   const renamed = (was: string, now: string) => {
     for (const key of Html.PICKS) {
       const value = form.querySelector<HTMLInputElement>(`input[name="${key}"]`);
@@ -2490,29 +2513,75 @@ function settings_draw(page: Page, keep: Keep | null = null): void {
       }
     }
   };
-  box?.addEventListener("click", (ev) => {
+  form.onclick = (ev) => {
     const b = (ev.target as HTMLElement).closest<HTMLButtonElement>("button");
-    const [i, j] = [Number(b?.dataset.i), Number(b?.dataset.j)];
+    const [i, j, key] = [Number(b?.dataset.i), Number(b?.dataset.j), b?.dataset.l ?? ""];
     if (b?.classList.contains("pnew")) {
       profs.push(["", []]);
-      profs_changed(`.pname[data-i="${profs.length - 1}"]`);
+      changed("p:" + (profs.length - 1), `.pname[data-i="${profs.length - 1}"]`);
     } else if (b?.classList.contains("pdel")) {
       profs.splice(i, 1);
-      profs_changed(".pnew");
+      changed("p:" + i, ".pnew");
     } else if (b?.classList.contains("out")) {
-      profs[i][1].splice(j, 1);
-      profs_changed(`.add[data-i="${i}"]`);
+      list_of(key).splice(j, 1);
+      changed(key, ".madd" + at(key, -1));
+    } else if (b?.classList.contains("reset")) {
+      const el = must(b.closest<HTMLElement>(".set"), "the reset's setting");
+      for (const k of (el.dataset.key ?? "").split(" ")) {
+        el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(`:is(input:not([type=checkbox]), textarea)[name="${k}"]`).forEach((f) => (f.value = rows.get(k)?.def ?? ""));
+        unset.add(k);
+      }
+      picks();
+      b.hidden = true;
+      settings_soon();
+    }
+  };
+  // an Add model field takes a model it offers, on Enter or once picked
+  const add = (field: HTMLInputElement, typed: boolean) => {
+    const key = field.dataset.l ?? "";
+    const offers = [...(field.list?.options ?? [])].map((o) => o.value);
+    const value = field.value.trim();
+    if (value === "") {
+      return;
+    }
+    if (!offers.includes(value)) {
+      if (typed) {
+        const err = form.querySelector(key.startsWith("m:") ? `.block[data-company="${key.slice(2)}"] > .err` : ".profiles .err");
+        if (err !== null) {
+          err.textContent = value + " isn't a model this list offers: pick one it suggests.";
+        }
+      }
+      return;
+    }
+    list_of(key).push(value);
+    changed(key, ".madd" + at(key, -1));
+  };
+  form.addEventListener("keydown", (ev) => {
+    const field = (ev.target as HTMLElement).closest<HTMLInputElement>("input.madd");
+    if (field !== null && ev.key === "Enter") {
+      ev.preventDefault();
+      add(field, true);
+      return;
+    }
+    const grip = (ev.target as HTMLElement).closest<HTMLButtonElement>(".grip");
+    if (grip === null || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) {
+      return;
+    }
+    ev.preventDefault();
+    const [key, j] = [grip.dataset.l ?? "", Number(grip.dataset.j)];
+    const k = j + (ev.key === "ArrowUp" ? -1 : 1);
+    const list = list_of(key);
+    if (k >= 0 && k < list.length) {
+      [list[j], list[k]] = [list[k], list[j]];
+      changed(key, ".grip" + at(key, k));
     }
   });
-  box?.addEventListener("change", (ev) => {
-    const add = (ev.target as HTMLElement).closest<HTMLSelectElement>("select.add");
-    if (add !== null && add.value !== "") {
-      const i = Number(add.dataset.i);
-      profs[i][1].push(add.value);
-      profs_changed(`.add[data-i="${i}"]`);
+  form.addEventListener("input", (ev) => {
+    const field = (ev.target as HTMLElement).closest<HTMLInputElement>("input.madd");
+    // a datalist's pick comes as an input of its whole value
+    if (field !== null && (!(ev instanceof InputEvent) || ev.inputType === "insertReplacementText")) {
+      add(field, false);
     }
-  });
-  box?.addEventListener("input", (ev) => {
     const name = (ev.target as HTMLElement).closest<HTMLInputElement>("input.pname");
     if (name !== null) {
       const i = Number(name.dataset.i);
@@ -2520,21 +2589,7 @@ function settings_draw(page: Page, keep: Keep | null = null): void {
       profs[i][0] = name.value;
     }
   });
-  box?.addEventListener("keydown", (ev) => {
-    const grip = (ev.target as HTMLElement).closest<HTMLButtonElement>(".grip");
-    if (grip === null || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) {
-      return;
-    }
-    ev.preventDefault();
-    const [i, j] = [Number(grip.dataset.i), Number(grip.dataset.j)];
-    const k = j + (ev.key === "ArrowUp" ? -1 : 1);
-    const list = profs[i][1];
-    if (k >= 0 && k < list.length) {
-      [list[j], list[k]] = [list[k], list[j]];
-      profs_changed(`.grip[data-i="${i}"][data-j="${k}"]`);
-    }
-  });
-  box?.addEventListener("pointerdown", (ev) => {
+  form.addEventListener("pointerdown", (ev) => {
     const grip = (ev.target as HTMLElement).closest<HTMLButtonElement>(".grip");
     if (grip === null || ev.button !== 0) {
       return;
@@ -2542,7 +2597,7 @@ function settings_draw(page: Page, keep: Keep | null = null): void {
     ev.preventDefault();
     const li = must(grip.closest("li"), "the grip's row");
     const ol = must(li.parentElement, "the grip's list");
-    const [i, from] = [Number(grip.dataset.i), Number(grip.dataset.j)];
+    const [key, from] = [grip.dataset.l ?? "", Number(grip.dataset.j)];
     li.classList.add("drag");
     const move = (e: PointerEvent) => {
       const below = [...ol.children].find((c) => c !== li && e.clientY < c.getBoundingClientRect().top + c.getBoundingClientRect().height / 2);
@@ -2555,14 +2610,16 @@ function settings_draw(page: Page, keep: Keep | null = null): void {
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
       const to = [...ol.children].indexOf(li);
-      const list = profs[i][1];
+      const list = list_of(key);
       list.splice(to, 0, ...list.splice(from, 1));
-      profs_changed(`.grip[data-i="${i}"][data-j="${to}"]`);
+      changed(key, ".grip" + at(key, to));
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
   });
+  SET.blocks = blocks;
+  blocks_draw();
   profs_draw();
   picks();
 }
@@ -2576,15 +2633,15 @@ async function settings_save(form: HTMLFormElement, unset: Set<string>, listed: 
   const keys: Record<string, string | null> = {};
   const sent = settings_fields(form);
   for (const r of page.settings) {
-    if (form.querySelector(`[name="${r.key}"]`) === null || SET.bad.has(r.key)) {
+    if ((r.key !== "models" && form.querySelector(`[name="${r.key}"]`) === null) || SET.bad.has(r.key)) {
       continue;
     }
     const field = form.querySelector<HTMLInputElement | HTMLTextAreaElement>(`:is(input, textarea)[name="${r.key}"]`);
     const flag = field instanceof HTMLInputElement && field.type === "checkbox" ? (field.checked ? "on" : "off") : null;
-    const now = r.key === "vendors" || r.key === "models" ? Html.list_changed(Html.list(r.value), listed(r.key))?.join(",") ?? r.value : flag ?? field?.value.trim() ?? r.value;
+    const now = r.key === "models" ? listed(r.key).join(",") : r.key === "vendors" ? Html.list_changed(Html.list(r.value), listed(r.key))?.join(",") ?? r.value : flag ?? field?.value.trim() ?? r.value;
     if (unset.has(r.key)) {
       set[r.key] = null;
-    } else if (now !== r.value) {
+    } else if (now !== (r.key === "models" ? Html.list(r.value).join(",") : r.value)) {
       set[r.key] = now;
     }
   }
@@ -2659,7 +2716,7 @@ async function settings_save(form: HTMLFormElement, unset: Set<string>, listed: 
     if (SET.bad.size === 0 && !held) {
       RENEW.dirty.delete(form);
     }
-    settings_redraw(done, { fields, profs: held ? profs : null });
+    settings_redraw(done, { fields, profs: held ? profs : null, blocks: SET.blocks ?? undefined });
   }
   draw(false);
 }

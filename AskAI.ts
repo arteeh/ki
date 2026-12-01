@@ -13,7 +13,7 @@ import type { At } from "./View.ts";
 
 export type Kind = "user" | "work" | "mind" | "reply" | "tool" | "echo" | "note" | "team";
 
-export type Vendor = "claude-api" | "openai-api" | "openai-sub" | "claude-sub";
+export type Vendor = "claude-api" | "openai-api" | "openai-sub" | "claude-sub" | "openrouter-api";
 
 export type Img = { type: string; data: string };
 
@@ -122,6 +122,7 @@ const TTL: Record<Vendor, number> = {
   "openai-api" : 1800e3,
   "openai-sub" : 1800e3,
   "claude-sub" : 3600e3,
+  "openrouter-api" : 3600e3,
 };
 
 const PREFIXES = new Map<string, Prefix>();
@@ -209,7 +210,7 @@ export namespace AskAI {
         }
         if (!heard && (ev.$ === "Delta" || (ev.$ === "Entry" && ev.kind !== "mind"))) {
           heard = true;
-          on({ $: "Run", run: Pick.named(run), from: from && Pick.named(from), why, cap: caps.get(k - 1) ?? null });
+          on({ $: "Run", run: Pick.named(run, config.OFFER.catalog), from: from && Pick.named(from, config.OFFER.catalog), why, cap: caps.get(k - 1) ?? null });
         }
         on(ev);
       };
@@ -247,7 +248,7 @@ export namespace AskAI {
         if (wait) {
           const ms = Math.min(WEEK, Math.max(AGAIN, (held?.until ?? 0) - Date.now()));
           const by = held?.pick ?? left;
-          const why = by.vendor + ":" + Pick.named(by).model + ": " + (held !== undefined ? "usage limit" : end.why ?? end.text);
+          const why = by.vendor + ":" + Pick.named(by, config.OFFER.catalog).model + ": " + (held !== undefined ? "usage limit" : end.why ?? end.text);
           on({ $: "Again", again: { why, until: Date.now() + ms, limit: held !== undefined } });
           await AskAI.nap_till_woken(ask, picks, held?.vendor ?? null, ms, halt.signal);
           const now = ask.repick === undefined || halt.signal.aborted ? picks : AskAI.falls(ask.repick());
@@ -261,7 +262,7 @@ export namespace AskAI {
           }
         }
         if (halt.signal.aborted || (!next && !wait)) {
-          const all = whys.flatMap((why, i) => (why === null ? [] : [picks[i].vendor + ":" + Pick.named(picks[i]).model + ": " + why]));
+          const all = whys.flatMap((why, i) => (why === null ? [] : [picks[i].vendor + ":" + Pick.named(picks[i], config.OFFER.catalog).model + ": " + why]));
           const limit = failed && held !== undefined ? { until: held.until, vendor: held.vendor, why: held.why, limits: held.limits } : {};
           return failed && all.length > 1 ? { ...end, ...limit, text: "no model answered; " + all.join("; ") } : { ...end, ...limit };
         }
@@ -331,7 +332,7 @@ export namespace AskAI {
   }
 
   export function falls(pick: Pick): Pick[] {
-    return Pick.falls(pick, pick.profile === undefined ? [] : config.OFFER.profiles?.[pick.profile] ?? []);
+    return Pick.falls(pick, pick.profile === undefined ? [] : config.OFFER.profiles?.[pick.profile] ?? [], config.OFFER.catalog);
   }
 
   export function same(a: Pick[], b: Pick[]): boolean {
@@ -361,6 +362,9 @@ export namespace AskAI {
 
   export function start(ask: Ask, on: (ev: Event) => void): Try {
     try {
+      if (ask.model === "") {
+        throw new Error("No model is offered here: add one in Settings, under Models");
+      }
       return ask.vendor === "claude-sub" ? ClaudeSub.ask(ask, on) : Agent.ask(ask, on);
     } catch (err) {
       return { wake: () => {}, stop: () => {}, done: Promise.resolve(AskAI.end(err_why(err))) };
@@ -383,7 +387,7 @@ export namespace AskAI {
   export function down(run: Pick, off: Down | null): void {
     const key = AskAI.down_key(run);
     if ((off !== null) !== DOWN.has(key)) {
-      console.error(Pick.label(Pick.named(run)) + (off !== null ? ": failed; calls go on with their fallbacks" : ": answers again"));
+      console.error(Pick.label(Pick.named(run, config.OFFER.catalog)) + (off !== null ? ": failed; calls go on with their fallbacks" : ": answers again"));
     }
     if (off !== null) {
       DOWN.set(key, { ...off, until: Math.min(Date.now() + COOL, off.reset?.until ?? Infinity) });

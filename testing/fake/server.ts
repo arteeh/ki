@@ -76,7 +76,8 @@ function said(vendor: Vendor, body: unknown): { system: string; said: Said[]; se
     return { system: text_of(system), said: out, segs, marks };
   }
   const items = list(get(body, "input"));
-  const explicit = items.some((i) => list(get(i, "content")).some((p) => get(p, "prompt_cache_breakpoint") !== undefined));
+  // OpenRouter's one mark, at the top, caches all of it
+  const explicit = get(body, "cache_control") === undefined && items.some((i) => list(get(i, "content")).some((p) => get(p, "prompt_cache_breakpoint") !== undefined));
   add([get(body, "instructions") ?? "", get(body, "tools") ?? []], !explicit);
   for (const i of items) {
     const marked = list(get(i, "content")).some((p) => get(p, "prompt_cache_breakpoint") !== undefined);
@@ -166,7 +167,8 @@ function limits(vendor: Vendor): Record<string, string> {
       return {
         "x-codex-primary-used-percent": "12", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-after-seconds": String(3 * 3600),
         "x-codex-secondary-used-percent": "31", "x-codex-secondary-window-minutes": "10080", "x-codex-secondary-reset-after-seconds": String(4 * 86400),
-      };
+      };    case "openrouter-api":
+      return {};
   }
 }
 
@@ -211,7 +213,7 @@ function anthropic(vendor: Vendor, model: string, sent: Sent, used: Used): Respo
 }
 
 function failure(vendor: Vendor, model: string, kind: Kind, reset: number): Response {
-  const c = CASES[kind][vendor];
+  const c = CASES[kind][vendor === "openrouter-api" ? "openai-api" : vendor];
   const at = { model, reset };
   const claude = vendor.startsWith("claude");
   const request = claude ? id("req_011C") : id("req_", 32, "0123456789abcdef");
@@ -308,7 +310,7 @@ function openai(vendor: Vendor, model: string, sent: Sent, used: Used): Response
       events.push(["pause", { ms: sent.pace }]);
     }
   });
-  const details = vendor === "openai-api" ? { cached_tokens: used.read, cache_write_tokens: used.write } : { cached_tokens: used.read };
+  const details = vendor === "openai-sub" ? { cached_tokens: used.read } : { cached_tokens: used.read, cache_write_tokens: used.write };
   const input = used.input + used.read + used.write;
   const usage = { input_tokens: input, input_tokens_details: details, output_tokens: out, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: input + out };
   const output = vendor === "openai-sub" ? [] : done;
@@ -340,7 +342,47 @@ function vendor_of(req: Request, url: URL): Vendor | null {
   if (url.hostname === "api.openai.com" && url.pathname === "/v1/responses") {
     return "openai-api";
   }
+  if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/responses") {
+    return "openrouter-api";
+  }
   return url.hostname === "chatgpt.com" && url.pathname === "/backend-api/codex/responses" ? "openai-sub" : null;
+}
+
+// the vendors' lists of models (#229), as their APIs give them: Anthropic's
+// (with an older Claude besides the current ones), OpenRouter's public one
+// (a model without tools, a :free variant, and models with and without a
+// Zero Data Retention endpoint among them) and its ZDR endpoints
+const CLAUDES = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-1-20250805"];
+const ROUTED: Array<[string, number, string[], boolean]> = [
+  ["anthropic/claude-fable-5.2", 1e6, ["low", "medium", "high", "xhigh", "max"], true],
+  ["anthropic/claude-opus-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true],
+  ["anthropic/claude-sonnet-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true],
+  ["anthropic/claude-haiku-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true],
+  ["anthropic/claude-opus-4.1", 2e5, ["low", "medium", "high"], true],
+  ["openai/gpt-6.2-astra", 1.05e6, ["low", "medium", "high", "xhigh", "max"], true],
+  ["openai/gpt-6.2-sol", 1.05e6, ["low", "medium", "high", "xhigh", "max"], true],
+  ["openai/gpt-6.1-terra", 1.05e6, ["none", "low", "medium", "high", "xhigh", "max"], true],
+  ["openai/gpt-6-luna", 1.05e6, ["none", "low", "medium", "high", "xhigh", "max"], true],
+  ["google/gemini-4-argon", 1048576, ["low", "medium", "high"], true],
+  ["deepseek/deepseek-v4", 163840, [], true],
+  ["x-ai/grok-5", 2e6, ["low", "high"], false],
+  ["qwen/qwen4-coder:free", 262144, [], true],
+];
+
+function lists(url: URL): Response | null {
+  if (url.hostname === "api.anthropic.com" && url.pathname === "/v1/models") {
+    const effort = { supported: true, low: { supported: true }, medium: { supported: true }, high: { supported: true }, xhigh: { supported: true }, max: { supported: true } };
+    const data = CLAUDES.map((id) => ({ type: "model", id, display_name: id, created_at: "2026-09-21T00:00:00Z", max_input_tokens: id.includes("4-1") ? 2e5 : 1e6, max_tokens: 128000, capabilities: { effort: id.includes("4-1") ? { ...effort, xhigh: { supported: false }, max: { supported: false } } : effort } }));
+    return json(200, { data, has_more: false, first_id: CLAUDES[0], last_id: CLAUDES.at(-1) });
+  }
+  if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/models") {
+    const data = [...ROUTED.map(([id, context_length, efforts]) => ({ id, name: id, context_length, supported_parameters: ["tools", "tool_choice", ...(efforts.length > 0 ? ["reasoning"] : [])], ...(efforts.length > 0 ? { reasoning: { supported_efforts: [...efforts].reverse(), default_effort: efforts.includes("medium") ? "medium" : efforts[0] } } : {}) })), { id: "mistralai/no-tools-7b", name: "no tools", context_length: 32768, supported_parameters: ["temperature"] }];
+    return json(200, { data });
+  }
+  if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/endpoints/zdr") {
+    return json(200, { data: ROUTED.filter(([, , , zdr]) => zdr).map(([id]) => ({ model_id: id, provider_name: "Fake", name: "Fake | " + id })) });
+  }
+  return null;
 }
 
 function jwt(claims: object): string {
@@ -461,6 +503,10 @@ if (import.meta.main) {
       const vendor = vendor_of(req, url);
       if (vendor !== null && req.method === "POST") {
         return model(req, vendor, url);
+      }
+      const listed = req.method === "GET" ? lists(url) : null;
+      if (listed !== null) {
+        return listed;
       }
       if (url.pathname === "/v1/messages/count_tokens") {
         return json(200, { input_tokens: tokens(await req.text()) });

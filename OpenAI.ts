@@ -239,6 +239,28 @@ export namespace OpenAI {
     return { text: str(get(out, "text")) };
   }
 
+  // OpenRouter's Responses API (#229): no speeds, no search; its cache an
+  // hour where the model's provider keeps one that long; with Zero Data
+  // Retention on, only endpoints that keep nothing
+  export function router_body(ask: Ask, items: Item[], tools: Tool[], max: number) {
+    const { service_tier: _, prompt_cache_options: __, include: ___, max_tool_calls: ____, reasoning: _____, input, ...rest } = OpenAI.body({ ...ask, speed: "slow", searches: 0 }, items, tools, max);
+    const unmarked = JSON.parse(JSON.stringify(input, (k, v: unknown) => (k === "prompt_cache_breakpoint" ? undefined : v))) as unknown[];
+    const reasoning = ask.effort === "" && ask.minds !== true ? undefined : { effort: ask.effort === "" ? undefined : ask.effort, summary: ask.minds === true ? "auto" : undefined };
+    return { ...rest, input: unmarked, reasoning, cache_control: { type: "ephemeral", ttl: "1h" }, provider: config.ZDR ? { zdr: true } : undefined };
+  }
+
+  export const router: Wire<State, Event> = {
+    key     : "openrouter",
+    idle    : 1200e3,
+    url     : "https://openrouter.ai/api/v1/responses",
+    headers : (key) => ({ authorization: "Bearer " + key, "content-type": "application/json", "x-title": "Ki" }),
+    body    : OpenAI.router_body,
+    start   : () => ({ res: null, error: null }),
+    read    : OpenAI.read,
+    begun   : (ev) => ev.type === "response.output_item.added",
+    step    : OpenAI.step,
+  };
+
   export const wire: Wire<State, Event> = {
     key     : "openai",
     idle    : 1200e3,

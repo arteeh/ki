@@ -1,7 +1,7 @@
 import type { Vendor } from "../../AskAI.ts";
 import * as Call from "../../Call.ts";
 import * as Md from "../../Md.ts";
-import { LABELS, Pick, VENDORS } from "../../Pick.ts";
+import { Pick, VENDORS, type Catalog, type Company, type Lists } from "../../Pick.ts";
 import type { Key, Page, Row } from "../../Settings.ts";
 import * as Theme from "../../Theme.ts";
 import * as Timer from "../../Timer.ts";
@@ -390,7 +390,6 @@ function notify_html(notify: Notify): string {
 }
 
 const SETTING: Record<string, [string, string]> = {
-  vendors   : ["Models", ""],
   pick      : ["Default model", "For chats that haven't picked one."],
   compactor : ["Compactor model", "Writes the memory's summaries."],
   thinking  : ["Show thinking", ""],
@@ -398,19 +397,30 @@ const SETTING: Record<string, [string, string]> = {
   compactor_context : ["Compactor context", "KB of chat each summary sees (1–128)."],
 };
 
+// Models: a block per company (#229), its routes each on or off with its
+// sign-in or key, its models in the order the chat picker shows them
+export const COMPANIES: Array<{ company: Company; title: string; routes: Array<[Vendor, string]> }> = [
+  { company: "anthropic", title: "Anthropic", routes: [["claude-sub", "Claude plan"], ["claude-api", "API"]] },
+  { company: "openai", title: "OpenAI", routes: [["openai-sub", "ChatGPT plan"], ["openai-api", "API"]] },
+  { company: "openrouter", title: "OpenRouter", routes: [["openrouter-api", "API"]] },
+];
+
+const SIGN_IN: Partial<Record<Vendor, string>> = { "claude-sub": "ki serve claude login", "openai-sub": "ki serve chatgpt login" };
+
 const KEY: Record<string, [string, string]> = {
-  anthropic : ["Anthropic key", "For claude-api."],
-  openai    : ["OpenAI key", "For openai-api and dictation."],
+  anthropic  : ["Anthropic key", "For claude-api."],
+  openai     : ["OpenAI key", "For openai-api and dictation."],
+  openrouter : ["OpenRouter key", "For openrouter-api."],
 };
 
-export const VENDOR_KEY: Record<string, string> = { "claude-api": "anthropic", "openai-api": "openai" };
+export const VENDOR_KEY: Record<string, string> = { "claude-api": "anthropic", "openai-api": "openai", "openrouter-api": "openrouter" };
 
 export const PICKS = ["pick", "compactor"];
 
 const GROUPS: Array<[string, string[]]> = [
   ["Chat", ["thinking"]],
   ["Agents", ["hops"]],
-  ["Models", ["vendors", "pick", "compactor", "compactor_context"]],
+  ["Models", ["pick", "compactor", "compactor_context"]],
 ];
 
 // the server's settings, each saved as it's changed (#125)
@@ -418,9 +428,11 @@ export function settings_html(page: Page): string {
   const rows = new Map(page.settings.filter((r) => r.web && r.from !== "env").map((r) => [r.key, r]));
   const group = ([title, keys]: [string, string[]]) => {
     const shown = keys.flatMap((k) => rows.get(k) ?? []);
-    return shown.length === 0 ? "" : section_html(title, shown.map((r) => setting_html(r, rows.get("models") ?? null)).join(""));
+    const blocks = title === "Models" && rows.has("vendors") && rows.has("models") ? `<div class="blocks">${COMPANIES.map((b) => company_html(b, page, rows.get("vendors")?.value ?? "", rows.get("zdr") ?? null)).join("")}</div><p class="warn"></p>` : "";
+    return shown.length === 0 && blocks === "" ? "" : section_html(title, blocks + shown.map(setting_html).join(""));
   };
-  const shown = page.keys.filter((k) => k.from !== "env");
+  const placed = Object.values(VENDOR_KEY);
+  const shown = page.keys.filter((k) => k.from !== "env" && !placed.includes(k.name));
   const keys = shown.length === 0 ? "" : section_html("Keys", shown.map(key_html).join(""));
   const error = page.error === null ? "" : `<p class="why bad">${esc(page.error)}</p>`;
   const none = page.none === null ? "" : `<p class="why bad">${esc(page.none).replace(/`([^`]+)`/g, "<code>$1</code>")}.</p>`;
@@ -428,60 +440,57 @@ export function settings_html(page: Page): string {
   return error + none + `<form class="settings" autocomplete="off">` + GROUPS.map(group).join("") + profiles + keys + `</form><p class="sub">Ki version ${esc(page.ki)}</p>`;
 }
 
-export function offered(vendors: string[], models: string[]): string[] {
-  return Pick.models(VENDORS.filter((v) => vendors.includes(v)), models).map(([v, m]) => v + ":" + m.label);
+// a company's block: each route's box, a plan's sign-in, an API's key;
+// OpenRouter's Zero Data Retention; its list of models (main.ts fills it)
+function company_html(b: (typeof COMPANIES)[number], page: Page, vendors: string, zdr: Row | null): string {
+  const on = list(vendors);
+  const route = ([v, name]: [Vendor, string]) => {
+    const box = `<label class="opt" title="${v}"><input type="checkbox" name="vendors" value="${v}"${on.includes(v) ? " checked" : ""}> ${esc(name)}</label>`;
+    const key = page.keys.find((k) => k.name === VENDOR_KEY[v]);
+    const login = SIGN_IN[v];
+    const how = key !== undefined ? (key.from === "env" ? `<p class="from">Set by ${esc(key.env)} on the server</p>` : key_html(key)) : login === undefined ? "" : `<p class="from">${page.usable.includes(v) ? "Signed in" : "Sign in: <code>" + esc(login) + "</code> on the server"}</p>`;
+    return `<div class="route">${box}${how}</div>`;
+  };
+  const zdr_box = b.company !== "openrouter" || zdr === null ? "" : `<div class="set zdr" data-key="zdr"><label class="opt"><input type="checkbox" name="zdr" value="on"${zdr.value === "off" ? "" : " checked"}> Zero Data Retention</label><p class="from">Only providers that keep nothing of a request; models with none are greyed out.</p><p class="err"></p></div>`;
+  return `<div class="set block" data-key="vendors models" data-company="${b.company}"><p class="label">${esc(b.title)}</p>${b.routes.map(route).join("")}${zdr_box}<div class="mwrap" data-l="m:${b.company}"></div><p class="err"></p></div>`;
+}
+
+// one list of models, a block's or a profile's: a grip to drag each (or
+// its arrow keys), × to remove it, and Add model, a field that offers
+// the models add names as it is typed in; off: greyed out, not offered
+export function mlist_html(key: string, items: Array<{ value: string; text: string; small?: string; off?: boolean }>, add: Array<{ value: string; text: string }>): string {
+  const one = (m: (typeof items)[number], j: number) => `<li data-j="${j}"${m.off === true ? ` class="off" title="Not offered: it has no Zero Data Retention endpoint"` : ""}><button type="button" class="grip" data-l="${esc(key)}" data-j="${j}" aria-label="Move ${esc(m.text)}">⠿</button><span>${esc(m.text)}${m.small === undefined ? "" : ` <small>${esc(m.small)}</small>`}</span><button type="button" class="out" data-l="${esc(key)}" data-j="${j}" aria-label="Remove ${esc(m.text)}">×</button></li>`;
+  const id = "add-" + key.replace(/[^a-z0-9]/gi, "-");
+  const options = add.map((a) => `<option value="${esc(a.value)}">${esc(a.text)}</option>`).join("");
+  return `<ol class="mlist">${items.map(one).join("")}</ol><input class="madd" data-l="${esc(key)}" list="${id}" placeholder="Add model" aria-label="Add model" spellcheck="false" autocapitalize="off" autocomplete="off"><datalist id="${id}">${options}</datalist>`;
+}
+
+// what a block offers to add: its company's models the lists name, not in
+// it already; OpenRouter's with a Zero Data Retention endpoint, zdr on
+export function block_add(lists: Lists, company: Company, zdr: boolean, models: string[]): Array<{ value: string; text: string }> {
+  return Pick.known(lists, company, zdr).filter((m) => !models.includes(m.label)).map((m) => ({ value: m.label, text: m.label }));
+}
+
+export function offered(catalog: Catalog, vendors: string[], models: string[]): string[] {
+  return Pick.models(catalog, VENDORS.filter((v) => vendors.includes(v)), models).map(([v, m]) => v + ":" + m.label);
 }
 
 export function profiles_html(profiles: Array<[string, string[]]>, offered: string[]): string {
-  const model = (m: string, i: number, j: number) => {
+  const model = (m: string) => {
     const [vendor = "", label = m, ...rest] = m.split(":");
-    const more = rest.length === 0 ? "" : ` <small>${esc(rest.join(" · "))}</small>`;
-    return `<li data-j="${j}"><button type="button" class="grip" data-i="${i}" data-j="${j}" aria-label="Move ${esc(label)}">⠿</button><span>${esc(label)}${more} <small>${esc(vendor)}</small></span><button type="button" class="out" data-i="${i}" data-j="${j}" aria-label="Remove ${esc(label)}">×</button></li>`;
+    return { value: m, text: label, small: [...rest, vendor].join(" · ") };
   };
-  const add = (list: string[], i: number) => {
-    const left = offered.filter((m) => !list.some((x) => x.split(":").slice(0, 2).join(":") === m));
-    const groups = [...new Set(left.map((m) => m.split(":")[0]))].map((v) => `<optgroup label="${esc(v)}">${left.filter((m) => m.startsWith(v + ":")).map((m) => `<option value="${esc(m)}">${esc(m.split(":")[1])}</option>`).join("")}</optgroup>`);
-    return left.length === 0 ? "" : `<select class="add" data-i="${i}" aria-label="Add model"><option value="">Add model</option>${groups.join("")}</select>`;
-  };
+  const add = (list: string[]) => offered.filter((m) => !list.some((x) => x.split(":").slice(0, 2).join(":") === m)).map((m) => ({ value: m, text: m.split(":").reverse().join(" · ") }));
   const one = ([name, list]: [string, string[]], i: number) =>
-    `<div class="prof" data-i="${i}"><div class="name"><input class="pname" data-i="${i}" value="${esc(name)}" aria-label="Name" placeholder="Enter the profile name here" maxlength="60" spellcheck="false" autocapitalize="off"><button type="button" class="chip red pdel" data-i="${i}">Delete</button></div><ol>${list.map((m, j) => model(m, i, j)).join("")}</ol>${add(list, i)}</div>`;
+    `<div class="prof" data-i="${i}"><div class="name"><input class="pname" data-i="${i}" value="${esc(name)}" aria-label="Name" placeholder="Enter the profile name here" maxlength="60" spellcheck="false" autocapitalize="off"><button type="button" class="chip red pdel" data-i="${i}">Delete</button></div>${mlist_html("p:" + i, list.map(model), add(list))}</div>`;
   return profiles.map(one).join("") + `<button type="button" class="chip pnew">Add profile</button>`;
 }
 
-// vendors and models are one table, keyed as both
-function setting_html(r: Row, models: Row | null): string {
+function setting_html(r: Row): string {
   const [name, about] = SETTING[r.key] ?? [r.key, ""];
-  const both = r.key === "vendors" && models !== null;
-  const key = both ? "vendors models" : r.key;
   const id = "set-" + r.key + (PICKS.includes(r.key) ? "-vendor" : "");
-  const label = both ? `<p class="label">${esc(name)}</p>` : `<label for="${id}">${esc(name)}${about === "" ? "" : `<small>${esc(about)}</small>`}</label>`;
-  const control = both ? models_html(list(r.value), list(models.value)) + `<p class="warn"></p>` : control_html(r);
-  const from = both && models.from === "file" ? { ...r, from: models.from } : r;
-  return `<div class="set" data-key="${esc(key)}">${label}<div class="field">${control}</div>${from_html(from)}<p class="err"></p></div>`;
-}
-
-// one column per family of models, its vendors' boxes in the head and
-// its models under it, large to small (#123); a model none of whose
-// vendors is on is grey, and keeps its own box
-function models_html(vendors: string[], models: string[]): string {
-  const fams: Array<{ vendors: Vendor[]; labels: string[] }> = [];
-  for (const v of VENDORS) {
-    const labels = Pick.models([v], LABELS).map(([, m]) => m.label);
-    const fam = fams.find((f) => f.labels.some((l) => labels.includes(l)));
-    if (fam === undefined) {
-      fams.push({ vendors: [v], labels });
-    } else {
-      fam.vendors.push(v);
-      fam.labels.push(...labels.filter((l) => !fam.labels.includes(l)));
-    }
-  }
-  const box = (name: string, x: string, on: boolean, of: string) => `<label class="opt"${of === "" ? "" : ` data-vendor="${esc(of)}"`}><input type="checkbox" name="${name}" value="${esc(x)}"${on ? " checked" : ""}> ${esc(x)}</label>`;
-  const model = (l: string | undefined) => (l === undefined ? "<td></td>" : `<td>${box("models", l, models.includes(l), Pick.models(VENDORS, [l]).map(([v]) => v).join(" "))}</td>`);
-  const head = `<tr>${fams.map((f) => `<th>${f.vendors.map((v) => box("vendors", v, vendors.includes(v), "")).join("")}</th>`).join("")}</tr>`;
-  const n = Math.max(...fams.map((f) => f.labels.length));
-  const body = Array.from({ length: n }, (_, k) => `<tr>${fams.map((f) => model(f.labels[k])).join("")}</tr>`).join("");
-  const odd = models.filter((x) => !LABELS.includes(x));
-  return `<table class="models"><thead>${head}</thead><tbody>${body}</tbody></table>` + (odd.length === 0 ? "" : `<div class="opts">${odd.map((x) => box("models", x, true, "")).join("")}</div>`);
+  const label = `<label for="${id}">${esc(name)}${about === "" ? "" : `<small>${esc(about)}</small>`}</label>`;
+  return `<div class="set" data-key="${esc(r.key)}">${label}<div class="field">${control_html(r)}</div>${from_html(r)}<p class="err"></p></div>`;
 }
 
 function control_html(r: Row): string {
@@ -528,13 +537,13 @@ function key_html(k: Key): string {
   return `<div class="set key" data-key="key.${esc(k.name)}">${label}<div class="field">${field}</div><p class="from">${from}${reset}</p><p class="err"></p></div>`;
 }
 
-export function picks_html(key: string, vendors: string[], models: string[], value: string, none: string | null, profiles: string[] = []): string {
+export function picks_html(key: string, catalog: Catalog, vendors: string[], models: string[], value: string, none: string | null, profiles: string[] = []): string {
   const [vendor = "", model = "", effort = "", speed = ""] = value === "" ? [] : value.split(":");
   const known = (VENDORS as string[]).includes(vendor);
   const offered = (VENDORS as string[]).filter((v) => vendors.includes(v));
-  const labels = known ? Pick.models([vendor as Vendor], models).map(([, m]) => m.label) : [];
-  const speeds = known ? Pick.model(vendor as Vendor, model)?.speeds ?? [] : [];
-  const efforts = known ? Pick.model(vendor as Vendor, model)?.efforts ?? [] : [];
+  const labels = known ? Pick.models(catalog, [vendor as Vendor], models).map(([, m]) => m.label) : [];
+  const speeds = known ? Pick.model(catalog, vendor as Vendor, model)?.speeds ?? [] : [];
+  const efforts = known ? Pick.model(catalog, vendor as Vendor, model)?.efforts ?? [] : [];
   const select = (part: string, name: string, all: string[], on: string, first: string | null) => {
     const opts: Array<[string, string]> = [...(first === null ? [] : [["", first] as [string, string]]), ...(all.includes(on) || (on === "" && first !== null) ? [] : [[on, on + " (not offered)"] as [string, string]]), ...all.map((x): [string, string] => [x, x])];
     const items = opts.map(([v, text]) => `<option value="${esc(v)}"${v === on ? " selected" : ""}>${esc(text)}</option>`).join("");
@@ -544,7 +553,7 @@ export function picks_html(key: string, vendors: string[], models: string[], val
   return vendor === "" || profiles.includes(vendor) ? head : head + select("model", "Model", labels, model, null) + (efforts.length === 0 ? "" : select("effort", "Effort", efforts, effort, null)) + select("speed", "Speed", speeds, speed, null);
 }
 
-export function pick_mend(parts: string[], models: string[], profiles: string[] = []): string {
+export function pick_mend(parts: string[], catalog: Catalog, models: string[], profiles: string[] = []): string {
   const [vendor = "", model = "", effort = "", speed = ""] = parts;
   if (profiles.includes(vendor)) {
     return vendor;
@@ -552,7 +561,7 @@ export function pick_mend(parts: string[], models: string[], profiles: string[] 
   if (!(VENDORS as string[]).includes(vendor)) {
     return vendor === "" ? "" : parts.join(":");
   }
-  const m = Pick.model(vendor as Vendor, model) ?? Pick.models([vendor as Vendor], models)[0]?.[1];
+  const m = Pick.model(catalog, vendor as Vendor, model) ?? Pick.models(catalog, [vendor as Vendor], models)[0]?.[1];
   if (m === undefined) {
     return parts.join(":");
   }

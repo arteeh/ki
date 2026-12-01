@@ -573,19 +573,26 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .set .field textarea { display: block; height: auto; padding: 9px 10px; line-height: 20px; resize: vertical; }
 .set .field :where(input, select, textarea):focus { outline: 2px solid var(--ink); outline-offset: -1px; }
 .set .four { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-.set .opts { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .set .opt { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; }
 .set .opt[hidden] { display: none; }
-.set .opt.off { color: var(--soft); }
 .set > .label { margin: 0; font-weight: 500; }
-#account table.models { width: auto; font-size: 15px; }
-#account .models :is(th, td) { padding: 6px 18px; border: 0; text-align: left; font-weight: 400; font-size: 15px; color: var(--ink); vertical-align: top; }
-#account .models :is(th, td):first-child { padding-left: 0; }
-#account .models :is(th, td) + :is(th, td) { border-left: 1px solid var(--hair); }
-#account .models th { padding-bottom: 10px; border-bottom: 1px solid var(--hair); }
-#account .models tbody tr:first-child td { padding-top: 10px; }
-#account .models th .opt { display: flex; }
-#account .models th .opt + .opt { margin-top: 6px; }
+/* a company's block of models (#229): its routes, each with its sign-in
+   or key, then its list */
+.blocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 20px; }
+.blocks > .set.block { border-top: 0; padding-top: 8px; }
+@media (width < 640px) { .blocks > .set.block + .set.block { border-top: 1px solid var(--hair); } }
+.set.block > .label { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--mid); }
+.set.block .route { margin-top: 6px; }
+.set.block .route > .from, .set.block .set .from { margin-top: 2px; }
+.set.block .set { padding: 2px 0 0; border: 0; }
+.set.block .set.key label { display: none; }
+.set.block .set .field { margin-top: 2px; }
+.set.block .set .field input { height: 32px; font-size: 14px; }
+.set.block .zdr { margin-top: 6px; }
+.set.block .mlist { margin: 6px 0; }
+.set.block .mlist li { min-height: 30px; font-size: 14.5px; }
+.set.block .mlist :is(.grip, .out) { width: 28px; height: 28px; font-size: 15px; }
+.set.block .madd { height: 32px; font-size: 14px; }
 .set .from { margin: 6px 0 0; font-size: 13px; color: var(--mid); }
 .set .reset { margin-left: 4px; padding: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; cursor: pointer; }
 .set :is(.err, .warn) { margin: 6px 0 0; font-size: 13.5px; }
@@ -603,17 +610,20 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .profiles .prof + .prof { border-top: 1px solid var(--hair); }
 .profiles .name { display: flex; gap: 8px; }
 .profiles .name input { flex: 1; min-width: 0; }
-.profiles ol { margin: 8px 0; padding: 0; list-style: none; }
-.profiles li { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px; background: var(--paper); }
-.profiles li + li { border-top: 1px solid var(--hair); }
-.profiles li.drag { border-radius: 9px; background: var(--hover); }
-.profiles li > span { flex: 1; overflow-wrap: anywhere; }
-.profiles li small { color: var(--mid); font-size: 13px; }
-.profiles :is(.grip, .out) { flex: none; width: 36px; height: 36px; border-radius: 8px; color: var(--mid); font-size: 18px; }
-.profiles .grip { cursor: grab; touch-action: none; }
-@media (hover: hover) { .profiles :is(.grip, .out):is(:hover, :focus-visible) { background: var(--hover); color: var(--ink); } } @media (hover: none) { .profiles :is(.grip, .out):is(:active, :focus-visible) { background: var(--hover); color: var(--ink); } }
+/* a list of models, a block's or a profile's: dragged by its grip */
+.mlist { margin: 8px 0; padding: 0; list-style: none; }
+.mlist li { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px; background: var(--paper); }
+.mlist li + li { border-top: 1px solid var(--hair); }
+.mlist li.drag { border-radius: 9px; background: var(--hover); }
+.mlist li.off > span { color: var(--soft); text-decoration: line-through; }
+.mlist li > span { flex: 1; overflow-wrap: anywhere; }
+.mlist li small { color: var(--mid); font-size: 13px; }
+.mlist :is(.grip, .out) { flex: none; width: 36px; height: 36px; border-radius: 8px; color: var(--mid); font-size: 18px; }
+.mlist .grip { cursor: grab; touch-action: none; }
+@media (hover: hover) { .mlist :is(.grip, .out):is(:hover, :focus-visible) { background: var(--hover); color: var(--ink); } } @media (hover: none) { .mlist :is(.grip, .out):is(:active, :focus-visible) { background: var(--hover); color: var(--ink); } }
+.set .field .madd, .set .madd { box-sizing: border-box; width: 100%; height: 40px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 9px; background: var(--paper); color: var(--ink); font: 16px var(--sans); }
 .profiles .pnew { margin-top: 6px; }
-@media (pointer: coarse) { .profiles :is(.grip, .out) { width: 44px; height: 44px; } }
+@media (pointer: coarse) { .mlist :is(.grip, .out) { width: 44px; height: 44px; } }
 
 body.tree { height: 100dvh; } html:has(> body.tree) { overscroll-behavior-y: contain; }
 #tree { flex: 1; min-height: 0; display: flex; flex-direction: column; }

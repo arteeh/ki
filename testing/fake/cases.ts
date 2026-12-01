@@ -1,4 +1,8 @@
-export type Vendor = "claude-api" | "claude-sub" | "openai-api" | "openai-sub";
+export type Vendor = "claude-api" | "claude-sub" | "openai-api" | "openai-sub" | "openrouter-api";
+
+// OpenRouter's failures aren't seen live yet: the fake answers them as
+// openai-api's (server.ts failure)
+type Seen = Exclude<Vendor, "openrouter-api">;
 
 export type Kind = "prompt-too-long" | "overloaded" | "rate-limit" | "usage-limit" | "auth-expired";
 
@@ -25,7 +29,7 @@ const openai = (type: string | null, code: string | null, message: string) => ({
 
 const failed = (code: string, message: string) => (at: At) => ({ code, message, model: at.model });
 
-export const CASES: Record<Kind, Record<Vendor, Case>> = {
+export const CASES: Record<Kind, Record<Seen, Case>> = {
   "prompt-too-long": {
     "claude-api": { status: 400, body: () => anthropic("invalid_request_error", "prompt is too long: 1048123 tokens > 1000000 maximum"), source: CODE + "Agent.ts TOO_LONG); claude-sub's \"invalid_request: Prompt is too long\" in " + LOG + ", 2026-10-31, is Claude Code's word for it" },
     "claude-sub": { status: 400, body: () => anthropic("invalid_request_error", "prompt is too long: 1048123 tokens > 1000000 maximum"), source: "the same as claude-api; Claude Code turns it into \"invalid_request: Prompt is too long\", seen 13 times in " + LOG + ", 2026-10-31" },

@@ -123,6 +123,8 @@ export namespace Agent {
           await Agent.loop(Anthropic.wire, run);
         } else if (ask.vendor === "openai-sub") {
           await Agent.loop(ChatGPT.wire, run);
+        } else if (ask.vendor === "openrouter-api") {
+          await Agent.loop(OpenAI.router, run);
         } else {
           await Agent.loop(OpenAI.wire, run);
         }

@@ -1,7 +1,7 @@
 import type { Again, Kind, Parked, Vendor } from "./AskAI.ts";
 import * as Call from "./Call.ts";
 import * as Md from "./Md.ts";
-import { LABELS, type Fall, type Move, Pick } from "./Pick.ts";
+import { type Catalog, type Fall, type Move, Pick } from "./Pick.ts";
 import { WHO } from "./Theme.ts";
 import type { Timer } from "./Timer.ts";
 import type { Bg, Job } from "./Machine.ts";
@@ -74,6 +74,8 @@ type Offered = {
   vendors   : Vendor[];
   models    : string[];
   profiles? : Record<string, Fall[]>;
+  catalog   : Catalog;
+  efforts?  : Record<string, string>;
 };
 
 type ChatSet = {
@@ -340,7 +342,8 @@ export function view_new(agent: string): View {
     wait      : "",
     pick      : null,
     vendors   : [],
-    models    : LABELS,
+    models    : [],
+    catalog   : {},
     importing : null,
     limit     : null,
     queue     : [],
@@ -584,8 +587,8 @@ export function view_copy(v: View, from: number): Server[] {
   const last = parts.at(-1);
   const end = last === undefined ? 0 : last[0] + last[1];
   const notes = Object.fromEntries([...v.asides].filter(([at]) => at === end || Object.hasOwn(whole, at)));
-  const { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, timers, mcp, talk, bg, thinking, skills } = v;
-  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, timers, mcp, talk, bg, thinking, skills };
+  const { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, skills } = v;
+  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, skills };
   return [{ $: "state", agent: v.agent, ...state }, { $: "know", nodes, whole, notes }, { $: "view", parts, turn: v.turn }, { $: "live", live: copy_live(v.live, thinking !== false) }];
 }
 
@@ -632,7 +635,7 @@ export function view_adopt(v: View, copy: Server[]): void {
   if (v.held !== "" || made.held !== v.agent) {
     return;
   }
-  for (const k of [...CHAT, "vendors", "models", "profiles", "thinking", "skills"] as const) {
+  for (const k of [...CHAT, "vendors", "models", "profiles", "catalog", "efforts", "thinking", "skills"] as const) {
     Object.assign(v, { [k]: made[k] });
   }
   v.held = v.agent;
@@ -999,7 +1002,7 @@ export function view_pick(v: View): Knob[] {
 function view_knobs(v: View, pick: Pick, menus: boolean): Knob[] {
   const { model, effort, speed, profile } = pick;
   const ranks = (v.profiles?.[profile ?? ""] ?? []).map((f) => f.model.label).join(", ");
-  const whose = Pick.twin(pick.vendor, model, v.vendors) ? ", " + pick.vendor : "";
+  const whose = Pick.twin(v.catalog, pick.vendor, model, v.vendors) ? ", " + pick.vendor : "";
   const choices = (move: Move) => (menus ? view_choices(pick, move, v) : []);
   return [
     { text: profile ?? model, move: "model", hint: profile === undefined ? model + whose : profile + ": " + ranks, choices: choices("model") },

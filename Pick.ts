@@ -14,59 +14,53 @@ export type Move = "model" | "effort" | "speed";
 // efforts: its own levels, as its vendor names them, in its order; effort:
 // the one its vendor uses when a request names none; input: the most
 // tokens a request's input may hold, the room the context meter measures
-export type Model = { label: string; id: string; speeds: string[]; efforts: string[]; effort: string; input: number };
+type Model = { label: string; id: string; speeds: string[]; efforts: string[]; effort: string; input: number };
 
-export type Offer = { vendors: Vendor[]; models: string[]; profiles?: Record<string, Fall[]> };
+// what each vendor offers of the models the user has on, as its lists say
+// (#229): built by build, in the order of the user's models
+export type Catalog = Partial<Record<Vendor, Model[]>>;
+
+// efforts: the effort last used with each model (#229)
+export type Offer = { vendors: Vendor[]; models: string[]; profiles?: Record<string, Fall[]>; catalog: Catalog; efforts?: Record<string, string> };
 
 export type Fall = { vendor: Vendor; model: Model; effort?: string; speed?: string };
 
-export const VENDORS: Vendor[] = ["claude-api", "openai-api", "openai-sub", "claude-sub"];
+// a model as a vendor's list has it (Catalog.ts): label: Ki's name for it;
+// fast: Claude Code offers fast mode on it; zdr: false on an OpenRouter
+// model with no Zero Data Retention endpoint
+export type Listed = { label: string; id: string; efforts: string[]; effort: string; input: number; fast?: boolean; zdr?: boolean };
 
-// the inputs (#214): Claude's 1M context, its models' default (Claude
-// Code's docs: Opus 4.7+, Sonnet 5+, Haiku 5.5 need no [1m]), Anthropic
-// naming no other most for the input, at the API and on a plan alike
-// (claude-sub took 250K of input for Haiku and refused 1.1M, 23 Nov 2026);
-// OpenAI's 922K of each model's 1.05M context, at the API (its models
-// pages, for Sol and Astra; Terra and Luna refused 930K) and on a ChatGPT
-// plan, whatever Codex's models list says (all four took 921.5K and
-// refused 921.9K, 23 Nov 2026)
-// the efforts: the vendors' models lists (Anthropic's capabilities.effort,
-// Claude Code's supportedEffortLevels, Codex's supported_reasoning_levels)
-// and what a request at each level is answered; defaults by their docs
-// each vendor's models from large to small, as the picker shows them
-const CLAUDE = ["low", "medium", "high", "xhigh", "max"];
-const FABLE : Model = { label: "fable-5.2",  id: "claude-fable-5-2",  speeds: ["slow"], efforts: CLAUDE, effort: "high", input: 1e6 };
-const OPUS  : Model = { label: "opus-5.5",   id: "claude-opus-5-5",   speeds: ["slow", "fast"], efforts: CLAUDE, effort: "medium", input: 1e6 };
-const SONNET: Model = { label: "sonnet-5.5", id: "claude-sonnet-5-5", speeds: ["slow"], efforts: CLAUDE, effort: "high", input: 1e6 };
-const HAIKU : Model = { label: "haiku-5.5",  id: "claude-haiku-5-5",  speeds: ["slow"], efforts: CLAUDE, effort: "medium", input: 1e6 };
-const GPT  = ["low", "medium", "high", "xhigh", "max"];
-const NONE = ["none", ...GPT];
-const OPENAI: Model[] = [
-  { label: "gpt-6.2-astra", id: "gpt-6.2-astra", speeds: ["slow", "fast", "ultrafast"], efforts: GPT, effort: "medium", input: 922e3 },
-  { label: "gpt-6.2-sol",   id: "gpt-6.2-sol",   speeds: ["slow", "fast", "ultrafast"], efforts: GPT, effort: "medium", input: 922e3 },
-  { label: "gpt-6.1-terra", id: "gpt-6.1-terra", speeds: ["slow", "fast"], efforts: NONE, effort: "medium", input: 922e3 },
-  { label: "gpt-6-luna",    id: "gpt-6-luna",    speeds: ["slow", "fast"], efforts: NONE, effort: "medium", input: 922e3 },
-];
+// the lists as last read: each route's own, where it has one, and
+// OpenRouter's public one (every model it routes, by OpenRouter's ids)
+export type Lists = { own: Partial<Record<Vendor, Listed[]>>; router: Listed[] };
 
-// a ChatGPT plan's (ChatGPT.ts): fast is its priority tier, no ultrafast
-const PLAN: Model[] = OPENAI.map((m) => ({ ...m, speeds: m.speeds.filter((s) => s !== "ultrafast") }));
+export type Company = "anthropic" | "openai" | "openrouter";
 
-const MODELS: Record<Vendor, Model[]> = {
-  "claude-api": [FABLE, OPUS, SONNET, HAIKU],
-  "openai-api": OPENAI,
-  "openai-sub": PLAN,
-  "claude-sub": [FABLE, { ...OPUS, speeds: ["slow"] }, SONNET, HAIKU],
+export const VENDORS: Vendor[] = ["claude-api", "openai-api", "openai-sub", "claude-sub", "openrouter-api"];
+
+export const COMPANY: Record<Vendor, Company> = {
+  "claude-api"     : "anthropic",
+  "claude-sub"     : "anthropic",
+  "openai-api"     : "openai",
+  "openai-sub"     : "openai",
+  "openrouter-api" : "openrouter",
 };
+
+// a plan's route offers only what its own list has
+const PLANS: Vendor[] = ["claude-sub", "openai-sub"];
+
+// each company's models on OpenRouter, by id: anthropic/claude-opus-5.5 is
+// Anthropic's opus-5.5
+const ROUTED: Record<Company, string> = { anthropic: "anthropic/claude-", openai: "openai/", openrouter: "" };
+
+// what a model nobody's list has yet is taken to offer, till one loads
+const UNKNOWN = { efforts: ["low", "medium", "high", "xhigh", "max"], effort: "medium", input: 272e3 };
 
 const SPEEDS = ["slow", "fast", "ultrafast"];
 
 // every model's efforts, from least to most thought: a profile's fallback
 // without the picked one goes on at its closest (#219)
-const LEVELS = ["none", "low", "medium", "high", "xhigh", "max"];
-
-// the models Ki dropped, each with the one in its place (#200): a setting
-// that still names one is refused with that name, never moved onto it
-const REPLACED: Record<string, string> = { "gpt-6-astra": "gpt-6.2-astra", "gpt-6.1-sol": "gpt-6.2-sol" };
+const LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 // a tie goes to the lesser; an effort or a model off LEVELS, to its default
 function closest(model: Model, effort: string): string {
@@ -82,22 +76,80 @@ function closest(model: Model, effort: string): string {
   return known.reduce((best, e) => (off(e) < off(best) ? e : best));
 }
 
-export const LABELS = [...new Set(Object.values(MODELS).flat().map((m) => m.label))];
-
 export namespace Pick {
 
-  export function model(vendor: Vendor, label: string): Model | undefined {
-    return MODELS[vendor].find((m) => m.label === label);
+  // Claude's ids: claude-opus-5-5 (or claude-opus-5-5-20260921) is
+  // opus-5.5, claude-3-5-sonnet is 3.5-sonnet
+  export function claude_label(id: string): string {
+    return id.replace(/^claude-/, "").replace(/-\d{8}$/, "").replace(/(\d)-(?=\d)/g, "$1.");
   }
 
-  export function replaced(label: string): string | undefined {
-    return Object.hasOwn(REPLACED, label) ? REPLACED[label] : undefined;
+  // its efforts in LEVELS's order
+  export function levels(efforts: string[]): string[] {
+    return LEVELS.filter((e) => efforts.includes(e));
   }
 
-  export function on(pick: Pick, vendor: Vendor, model: Model): Pick {
+  // the company whose block a model the user has on is in: an OpenRouter
+  // id has a /; else the one whose list has it; else by its name
+  export function company(label: string, lists: Lists): Company {
+    if (label.includes("/")) {
+      return "openrouter";
+    }
+    const has = (c: Company) => VENDORS.some((v) => COMPANY[v] === c && lists.own[v]?.some((m) => m.label === label)) || lists.router.some((m) => m.label === ROUTED[c] + label);
+    return has("anthropic") ? "anthropic" : has("openai") ? "openai" : /^(gpt|o\d|codex|chatgpt)/.test(label) ? "openai" : "anthropic";
+  }
+
+  // OpenRouter's entry for a company's model, as that company names it
+  export function routed(company: Company, label: string, lists: Lists): Listed | undefined {
+    const m = lists.router.find((r) => r.label === ROUTED[company] + label);
+    return m === undefined ? undefined : { ...m, label };
+  }
+
+  // what each vendor offers of models, as lists say: a plan only what its
+  // own list has, once it has one; OpenRouter, with zdr on, only models
+  // with a Zero Data Retention endpoint
+  export function build(lists: Lists, models: string[], vendors: Vendor[], zdr: boolean): Catalog {
+    return Object.fromEntries(vendors.map((v) => [v, models.filter((label) => Pick.company(label, lists) === COMPANY[v]).flatMap((label): Model[] => {
+      const own = lists.own[v];
+      const mine = own?.find((m) => m.label === label);
+      if (PLANS.includes(v) && own !== undefined && mine === undefined) {
+        return [];
+      }
+      const twin = VENDORS.filter((w) => COMPANY[w] === COMPANY[v]).map((w) => lists.own[w]?.find((m) => m.label === label)).find((m) => m !== undefined);
+      const meta = mine ?? (v === "openrouter-api" ? lists.router.find((m) => m.label === label) : Pick.routed(COMPANY[v], label, lists)) ?? twin ?? { label, id: label, ...UNKNOWN };
+      if (v === "openrouter-api" && zdr && meta.zdr === false) {
+        return [];
+      }
+      const fast = v === "claude-api" && lists.own["claude-sub"]?.find((m) => m.label === label)?.fast === true;
+      const speeds = v === "openai-api" ? SPEEDS : v === "openai-sub" || fast ? ["slow", "fast"] : ["slow"];
+      const id = mine?.id ?? (COMPANY[v] === "anthropic" ? "claude-" + label.replace(/\./g, "-") : label);
+      return [{ label, id, speeds, efforts: meta.efforts, effort: meta.effort, input: meta.input || UNKNOWN.input }];
+    })]));
+  }
+
+  // the models a company's lists name (#229): its routes' own and
+  // OpenRouter's of it; OpenRouter's all, those with a Zero Data Retention
+  // endpoint while zdr is on
+  export function known(lists: Lists, company: Company, zdr: boolean): Listed[] {
+    if (company === "openrouter") {
+      return lists.router.filter((m) => !zdr || m.zdr !== false);
+    }
+    const own = VENDORS.filter((v) => COMPANY[v] === company).flatMap((v) => lists.own[v] ?? []);
+    const routed = lists.router.filter((m) => m.label.startsWith(ROUTED[company])).map((m) => ({ ...m, label: m.label.slice(ROUTED[company].length) }));
+    return [...own, ...routed].filter((m, k, all) => all.findIndex((x) => x.label === m.label) === k);
+  }
+
+  export function model(catalog: Catalog, vendor: Vendor, label: string): Model | undefined {
+    return catalog[vendor]?.find((m) => m.label === label);
+  }
+
+  // on another model, at the effort last used with it, else its vendor's
+  // default, which the picker then shows (#229)
+  export function on(pick: Pick, vendor: Vendor, model: Model, efforts: Record<string, string> = {}): Pick {
     const below = SPEEDS.slice(0, SPEEDS.indexOf(pick.speed) + 1);
     const speed = below.filter((s) => model.speeds.includes(s)).pop() ?? "slow";
-    const effort = Pick.offers(model, pick.effort) ? pick.effort : model.effort;
+    const last = Object.hasOwn(efforts, model.label) ? efforts[model.label] : undefined;
+    const effort = pick.model === model.label && Pick.offers(model, pick.effort) ? pick.effort : last !== undefined && Pick.offers(model, last) ? last : model.effort;
     return { ...pick, vendor, model: model.label, effort, speed };
   }
 
@@ -110,14 +162,18 @@ export namespace Pick {
     return model.label + " has no effort " + effort + (model.efforts.length === 0 ? ", nor any other" : "; one of " + model.efforts.join(", "));
   }
 
-  export function models(vendors: Vendor[], labels: string[]): Array<[Vendor, Model]> {
-    return vendors.flatMap((v) => MODELS[v].filter((m) => labels.includes(m.label)).map((m): [Vendor, Model] => [v, m]));
+  // in the order of labels, the user's
+  export function models(catalog: Catalog, vendors: Vendor[], labels: string[]): Array<[Vendor, Model]> {
+    return vendors.flatMap((v) => labels.flatMap((l): Array<[Vendor, Model]> => {
+      const m = Pick.model(catalog, v, l);
+      return m === undefined ? [] : [[v, m]];
+    }));
   }
 
   export function options(pick: Pick, move: Move, offer: Offer): Array<[string, Pick]> {
-    const model = Pick.model(pick.vendor, pick.model);
+    const model = Pick.model(offer.catalog, pick.vendor, pick.model);
     const { profile: _, ...plain } = pick;
-    const all = Pick.models(offer.vendors, offer.models).map(([v, m]): [string, Pick] => [m.label, Pick.on(plain, v, m)]);
+    const all = Pick.models(offer.catalog, offer.vendors, offer.models).map(([v, m]): [string, Pick] => [m.label, Pick.on(plain, v, m, offer.efforts)]);
     const profiles = Object.keys(offer.profiles ?? {}).flatMap((name): [string, Pick][] => {
       const on = Pick.profile(name, offer, pick.effort, pick.speed);
       return on === null ? [] : [[name, on]];
@@ -145,35 +201,36 @@ export namespace Pick {
     return hit === undefined ? null : hit[1];
   }
 
-  export function to_model(pick: Pick, label: string, vendors: Vendor[], { models }: Offer): Pick | null {
-    const all = Pick.models(vendors, models).filter(([, m]) => m.label === label);
+  export function to_model(pick: Pick, label: string, offer: Offer): Pick | null {
+    const all = Pick.models(offer.catalog, offer.vendors, offer.models).filter(([, m]) => m.label === label);
     const hit = all.find(([v]) => v === pick.vendor) ?? all[0];
-    return hit === undefined ? null : Pick.on(pick, hit[0], hit[1]);
+    return hit === undefined ? null : Pick.on(pick, hit[0], hit[1], offer.efforts);
   }
 
-  export function twin(vendor: Vendor, label: string, vendors: Vendor[]): boolean {
-    return vendors.some((v) => v !== vendor && Pick.model(v, label) !== undefined);
+  export function twin(catalog: Catalog, vendor: Vendor, label: string, vendors: Vendor[]): boolean {
+    return vendors.some((v) => v !== vendor && Pick.model(catalog, v, label) !== undefined);
   }
 
   export function label(pick: Pick): string {
     return [pick.vendor, pick.model, pick.effort, pick.speed].join(":");
   }
 
-  export function ask(pick: Pick): Pick {
-    const model = Pick.model(pick.vendor, pick.model);
+  // as the vendor names its model
+  export function ask(pick: Pick, catalog: Catalog): Pick {
+    const model = Pick.model(catalog, pick.vendor, pick.model);
     return { ...pick, model: model?.id ?? pick.model };
   }
 
-  export function named(run: Pick): Pick {
-    const model = MODELS[run.vendor].find((m) => m.id === run.model);
+  export function named(run: Pick, catalog: Catalog): Pick {
+    const model = catalog[run.vendor]?.find((m) => m.id === run.model);
     return { ...run, model: model?.label ?? run.model };
   }
 
-  export function falls(run: Pick, falls: Fall[]): Pick[] {
+  export function falls(run: Pick, falls: Fall[], catalog: Catalog): Pick[] {
     const own = { vendor: run.vendor, model: run.model, effort: run.effort, speed: run.speed };
     const list = falls.map((f) => {
       const on = Pick.on(own, f.vendor, f.model);
-      return Pick.ask({ ...on, effort: f.effort ?? closest(f.model, own.effort), speed: f.speed ?? on.speed });
+      return Pick.ask({ ...on, effort: f.effort ?? closest(f.model, own.effort), speed: f.speed ?? on.speed }, catalog);
     });
     return [own, ...list].filter((p, k, all) => all.findIndex((q) => q.vendor === p.vendor && q.model === p.model) === k);
   }
@@ -197,7 +254,7 @@ export namespace Pick {
     if (vendor === undefined || typeof label !== "string" || !offer.models.includes(label)) {
       return null;
     }
-    const model = Pick.model(vendor, label);
+    const model = Pick.model(offer.catalog, vendor, label);
     if (model === undefined || typeof effort !== "string" || !Pick.offers(model, effort) || typeof speed !== "string" || !model.speeds.includes(speed)) {
       return null;
     }
@@ -206,9 +263,9 @@ export namespace Pick {
 
   // a profile's is its first model's, which its pick names, as if that
   // were picked alone: a fallback that refuses a turn as too long says so
-  // then (#213)
-  export function input(pick: Pick): number {
-    return Pick.model(pick.vendor, pick.model)?.input ?? 272e3;
+  // then (#213); a model no list has, UNKNOWN's
+  export function input(pick: Pick, catalog: Catalog): number {
+    return Pick.model(catalog, pick.vendor, pick.model)?.input ?? UNKNOWN.input;
   }
 
   export function first(profile: string, offer: Offer): Fall | undefined {
@@ -223,7 +280,7 @@ export namespace Pick {
     if (profile !== undefined) {
       return typeof profile === "string" ? Pick.first(profile, offer)?.model : undefined;
     }
-    return vendor === undefined || typeof label !== "string" || !offer.models.includes(label) ? undefined : Pick.model(vendor, label);
+    return vendor === undefined || typeof label !== "string" || !offer.models.includes(label) ? undefined : Pick.model(offer.catalog, vendor, label);
   }
 
   // why read refuses a pick, when for its effort

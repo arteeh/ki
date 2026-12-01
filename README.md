@@ -8,7 +8,7 @@ Features
 - **One chat, forever.** Forget about sessions or context engineering. Just talk to your agent, from any device.
 - **A memory system that keeps everything.** Messages are summarized into a tree that the agent sees every turn: recent messages in detail, older ones more broadly. It can zoom into any line, down to the original message.
 - **All your computers.** Run `ki device` on a machine and the agent can run commands and edit files there.
-- **Claude and ChatGPT plans** as vendors (`claude-sub`, `openai-sub`) beside API keys; profiles that fall back to the next model when one is out; auto-resume after hitting usage limits.
+- **Claude and ChatGPT plans** as vendors (`claude-sub`, `openai-sub`) beside API keys, and OpenRouter (`openrouter-api`) for every other model; profiles that fall back to the next model when one is out; auto-resume after hitting usage limits.
 - **Multiple agents** so each one can have specific knowledge.
 - **Subagents** to delegate grunt work while the agent keeps the big picture.
 - **Scheduling tools** to give your agent future or repeating tasks.
@@ -40,7 +40,7 @@ Set up
 
 1. **Start the server** on the computer (preferably one that's reachable and on 24/7) that keeps your chat: `ki serve -d`. It runs in the background from then on, at http://127.0.0.1:8788, with its data in `~/.ki` (or `$KI_DIR`). See the Q&A if you want to set up a client on another device right away.
 2. **Sign in.** Open the server's address in your browser and type the code that `ki serve login` prints on that computer. Devices sign in with a link and a code you confirm in that browser.
-3. **Pick a model.** In the web app, Settings (the cogwheel): add API keys. To use your Claude or ChatGPT plan instead, run `ki serve claude login` or `ki serve chatgpt login` on the server's computer, then pick `claude-sub` or `openai-sub`.
+3. **Pick a model.** In the web app, Settings (the cogwheel): add API keys and models, in the block of each company. To use your Claude or ChatGPT plan instead, run `ki serve claude login` or `ki serve chatgpt login` on the server's computer, then pick `claude-sub` or `openai-sub`.
 4. **Add your computers.** On each one Ki may work on: `ki device -d https://your-server`. Ki works in `~/.ki/work` there. Want it working on the server's computer too? Run a device there as well.
 
 **In the background**, `-d` runs the server or a device as a service as your user (systemd on Linux, a Scheduled Task on Windows, a LaunchAgent on macOS): it starts at login and restarts if it crashes. `ki serve stop` / `ki device stop` removes it, `logs -f` follows its output. On Linux, `loginctl enable-linger` keeps it running while you're logged out. On Windows, `sudo ki device -d` offers to run it as administrator, so Ki can control apps that run as admin; then `sudo ki device stop` removes it.

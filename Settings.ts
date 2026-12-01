@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as config from "./Config.ts";
-import { LABELS } from "./Pick.ts";
+import type { Vendor } from "./AskAI.ts";
+import { Pick, type Lists } from "./Pick.ts";
 import { write_whole } from "./Write.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, rec } from "./Json.ts";
@@ -18,7 +19,9 @@ export type Row = {
 
 export type Key = { name: string; env: string; from: config.From; tail: string };
 
-export type Page = { version: string; ki: string; settings: Row[]; keys: Key[]; profiles: Record<string, string[]> | null; error: string | null; none: string | null };
+// lists: the vendors' lists of models (#229); usable: the routes signed in
+// to or with a key
+export type Page = { version: string; ki: string; settings: Row[]; keys: Key[]; profiles: Record<string, string[]> | null; error: string | null; none: string | null; lists: Lists; usable: Vendor[] };
 
 type Out = { status: number; body: object; saved: string[]; wrote: boolean };
 
@@ -65,7 +68,7 @@ export namespace Settings {
       return { name, env, from, tail: Settings.tail(key) };
     });
     const profiles = process.env.KI_PROFILES !== undefined ? null : Settings.profiles(file.profiles) ?? {};
-    return { version: snap.version, ki: VERSION, settings, keys: shown, profiles, error, none: config.config_none() };
+    return { version: snap.version, ki: VERSION, settings, keys: shown, profiles, error, none: config.config_none(), lists: config.LISTS, usable: config.config_usable() };
   }
 
   export function tail(key: string): string {
@@ -215,10 +218,12 @@ export namespace Settings {
     if (changed.has("vendors") && config.config_value(file, "vendors").trim() === "") {
       return { error: "Offer at least one vendor.", key: "vendors" };
     }
-    const models = config.config_value(file, "models").split(",").map((m) => m.trim());
-    const unknown = models.find((m) => !LABELS.includes(m));
+    // a model no list names can't be added; one the user has stays (#229)
+    const models = config.config_value(file, "models").split(",").map((m) => m.trim()).filter((m) => m !== "");
+    const lists = config.LISTS;
+    const unknown = models.find((m) => !config.OFFER.models.includes(m) && !Pick.known(lists, Pick.company(m, lists), false).some((x) => x.label === m));
     if (changed.has("models") && unknown !== undefined) {
-      return { error: unknown === "" ? "Offer at least one model." : "There is no model " + unknown + ".", key: "models" };
+      return { error: "No list of models has " + unknown + ".", key: "models" };
     }
     try {
       config.config_make(file);

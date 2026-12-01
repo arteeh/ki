@@ -1,7 +1,7 @@
 import * as child from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Options, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage, SpawnOptions, SyncHookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
+import type { ModelInfo, Options, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage, SpawnOptions, SyncHookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import * as Prompts from "./Prompts.ts";
 import { AskAI, type Ask, type Cap, type End, type Event, type Img, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
@@ -213,6 +213,21 @@ export namespace ClaudeSub {
     const cmd = args.includes("logout") ? ["logout"] : ["login", "--claudeai"];
     const run = Bun.spawn([await ClaudeSub.bin(), "auth", ...cmd], { env: ClaudeSub.env(), stdio: ["inherit", "inherit", "inherit"] });
     process.exitCode = await run.exited;
+  }
+
+  // Claude Code's list of models, as the Claude plan signed in has them (#229)
+  export async function models(): Promise<ModelInfo[]> {
+    const [sdk, bin] = await Promise.all([ClaudeSub.sdk(), ClaudeSub.bin()]);
+    const box = ClaudeSub.inbox();
+    const abort = new AbortController();
+    const q = sdk.query({ prompt: box.read(), options: { abortController: abort, env: ClaudeSub.env(), cwd: DIR, pathToClaudeCodeExecutable: bin, settingSources: [], persistSession: false, mcpServers: {}, strictMcpConfig: true, tools: [] } });
+    try {
+      return await q.supportedModels();
+    } finally {
+      box.close();
+      q.close();
+      abort.abort();
+    }
   }
 
   export function ask(ask: Ask, on: (ev: Event) => void): Try {
