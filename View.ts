@@ -2,7 +2,7 @@ import type { Again, Kind, Parked, Vendor } from "./AskAI.ts";
 import * as Call from "./Call.ts";
 import * as Md from "./Md.ts";
 import { LABELS, type Fall, type Move, Pick } from "./Pick.ts";
-import { GLYPH, WHO } from "./Theme.ts";
+import { WHO } from "./Theme.ts";
 import type { Timer } from "./Timer.ts";
 import type { Bg, Job } from "./Machine.ts";
 import type { How, Row as SubRow } from "./Sub.ts";
@@ -222,8 +222,7 @@ export type Act =
   | { $: "Goto"; name: string | null }
 
 export type Row =
-  | { $: "Sum"; id: number; n: number; msgs: number; text: string }
-  | { $: "Box"; id: number; n: number; msgs: number; text: string; rows: Row[] }
+  | { $: "Sum"; id: number; n: number; msgs: number; text: string; full: string; rows: Row[] | null }
   | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmd?: string }
   | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase }
   | { $: "Group"; id: number | null; lines: Line[]; phase?: Phase }
@@ -767,7 +766,7 @@ function grouped(rows: Row[]): Row[] {
       j++;
     }
     if (j - k < 2) {
-      out.push(r.$ === "Box" ? { ...r, rows: grouped(r.rows) } : r);
+      out.push(r.$ === "Sum" && r.rows !== null ? { ...r, rows: grouped(r.rows) } : r);
       k++;
       continue;
     }
@@ -823,7 +822,7 @@ function view_lines(rows: Row[]): Row[] {
   const paired = new Set<string>();
   const out: Row[] = [];
   for (const [k, r] of rows.entries()) {
-    if (r.$ === "Box") {
+    if (r.$ === "Sum" && r.rows !== null) {
       out.push({ ...r, rows: view_lines(r.rows) });
     } else if (r.$ === "Msg" && r.kind === "tool" && r.call !== null) {
       const echo = r.of === undefined ? undefined : rows.slice(k + 1).find((x) => x.$ === "Msg" && x.kind === "echo" && x.of === r.of);
@@ -881,7 +880,7 @@ function backgrounded(rows: Row[], bg: BgJob[]): Row[] {
     return rows;
   }
   return rows.map((r) => {
-    if (r.$ === "Box") {
+    if (r.$ === "Sum" && r.rows !== null) {
       return { ...r, rows: backgrounded(r.rows, bg) };
     }
     const id = r.$ === "Line" && r.call.name === "shell" && r.echo !== null ? [...r.echo.matchAll(MOVED_AS)].at(-1)?.[1] : undefined;
@@ -1242,10 +1241,12 @@ export async function post(url: string, body: object, auth: Record<string, strin
 
 // one message is shown as itself, never as a fold of one (#120), a team
 // copy from before 41 as its line; two and more are a fold till opened,
-// which shows its two halves
+// which shows its summary and its two halves
 // a message split in memory shows whole, once, at the first of its pages
-// shown whole (drawn: those shown so far); a fold counts messages (#151)
-function part_rows(v: View, id: number, n: number, drawn: Set<number>): Row[] {
+// shown whole (drawn: those shown so far); a fold counts messages (#151);
+// in an opened fold (inside) a message shows without its reasoning or the
+// app's notes (#231)
+function part_rows(v: View, id: number, n: number, drawn: Set<number>, inside = false): Row[] {
   const key   = id + "+" + n;
   const at    = n === 1 ? v.firsts.get(id) ?? id : id;
   const entry = v.whole.get(at);
@@ -1254,23 +1255,25 @@ function part_rows(v: View, id: number, n: number, drawn: Set<number>): Row[] {
     return sum_rows(id, 1, 1, v.nodes.get(key));
   }
   if (n === 1 && entry !== undefined) {
-    const shown = v.thinking !== false;
+    const shown = v.thinking !== false && !inside;
     const after = shown ? (v.minds.get(id) ?? []).flatMap((x) => entry_rows(null, "mind", x)) : [];
     if (drawn.has(at)) {
       return after;
     }
     drawn.add(at);
     const before = v.firsts.get(at - 1) ?? at - 1;
-    return [...aside_rows(v, at), ...(shown ? mind_rows(entry) : []), ...sent_rows(v.sent.includes(at), whole_rows(at, entry, v.whole.get(before))), ...after];
+    const rows = whole_rows(at, entry, v.whole.get(before));
+    return [...(inside ? [] : aside_rows(v, at)), ...(shown ? mind_rows(entry) : []), ...sent_rows(v.sent.includes(at), inside ? rows.filter((r) => r.$ !== "Msg" || r.kind !== "note") : rows), ...after];
   }
   if (n === 1 || v.open.get(key) !== true) {
     const msgs = n - [...v.firsts.keys()].filter((k) => k >= id && k < id + n).length + (drawn.has(v.firsts.get(id) ?? id) ? 0 : v.firsts.has(id) ? 1 : 0);
     return msgs === 0 ? [] : sum_rows(id, n, msgs, v.nodes.get(key));
   }
   const had = drawn.size;
-  const rows = [...part_rows(v, id, half, drawn), ...part_rows(v, id + half, half, drawn)];
+  const rows = [...part_rows(v, id, half, drawn, true), ...part_rows(v, id + half, half, drawn, true)];
   const msgs = drawn.size - had + folded(rows);
-  return msgs === 0 ? rows : [{ $: "Box", id, n, msgs, text: GLYPH.open + " " + msgs + "x · fold", rows }];
+  const node = v.nodes.get(key) ?? { text: WAIT, to: "" };
+  return msgs === 0 ? rows : [{ $: "Sum", id, n, msgs, text: Md.md_flat(node.text), full: node.text, rows }];
 }
 
 const ROWS  = new WeakMap<Entry | Node | string[], Row[]>();
@@ -1333,12 +1336,12 @@ function pair_rows(id: number | null, entry: Entry, echo: string): Row[] {
 
 // the messages in the closed folds of rows
 function folded(rows: Row[]): number {
-  return rows.reduce((sum, row) => sum + (row.$ === "Sum" ? row.msgs : row.$ === "Box" ? folded(row.rows) : 0), 0);
+  return rows.reduce((sum, row) => sum + (row.$ !== "Sum" ? 0 : row.rows === null ? row.msgs : folded(row.rows)), 0);
 }
 
 function sum_rows(id: number, n: number, msgs: number, node: Node = { text: WAIT, to: "" }): Row[] {
   const had = ROWS.get(node);
-  const rows = had?.[0]?.$ === "Sum" && had[0].msgs === msgs ? had : [{ $: "Sum" as const, id, n, msgs, text: Md.md_flat(node.text) }];
+  const rows = had?.[0]?.$ === "Sum" && had[0].msgs === msgs ? had : [{ $: "Sum" as const, id, n, msgs, text: Md.md_flat(node.text), full: node.text, rows: null }];
   ROWS.set(node, rows);
   return rows;
 }

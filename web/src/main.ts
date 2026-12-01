@@ -1578,10 +1578,12 @@ function paint(): void {
   if (at === null) {
     return;
   }
+  // the row read stays put, or, gone, the fold that held it, which closed
+  const [held, top] = at.held.find(([el]) => el.isConnected) ?? [undefined, at.top];
   const rows = [...document.querySelectorAll<HTMLElement>("#log [data-a]")];
-  const el = rows.filter((r) => Number(r.dataset.a) <= at.a).pop();
+  const el = held ?? rows.filter((r) => Number(r.dataset.a) <= at.a).pop();
   if (el !== undefined) {
-    scrollBy(0, el.getBoundingClientRect().top - at.top);
+    scrollBy(0, el.getBoundingClientRect().top - top);
     SCROLL.end = at_end();
   }
 }
@@ -1654,11 +1656,17 @@ function bars(): void {
   import_bar();
 }
 
-function anchor(): { a: number; top: number } | null {
+// the first row under the header; with the rows that hold it (an opened
+// fold, #231), innermost first, each with its top
+function anchor(): { a: number; top: number; held: Array<[HTMLElement, number]> } | null {
   for (const r of document.querySelectorAll<HTMLElement>("#log [data-a]")) {
     const box = r.getBoundingClientRect();
     if (box.bottom > 60 && r.querySelector("[data-a]") === null) {
-      return box.top < innerHeight ? { a: Number(r.dataset.a), top: box.top } : null;
+      const held: Array<[HTMLElement, number]> = [];
+      for (let el: HTMLElement | null = r; el !== null; el = el.parentElement?.closest<HTMLElement>("#log [data-a]") ?? null) {
+        held.push([el, el.getBoundingClientRect().top]);
+      }
+      return box.top < innerHeight ? { a: Number(r.dataset.a), top: box.top, held } : null;
     }
   }
   return null;
@@ -2701,7 +2709,8 @@ async function renew(hidden = false): Promise<void> {
     return;
   }
   const chat = !$("#log").hidden;
-  const back: Back = { at: chat && !SCROLL.end ? anchor() : null, y: chat ? null : scrollY, away: SCROLL.away, caret: Box.box_caret(), focus: Box.box_focused() };
+  const at = chat && !SCROLL.end ? anchor() : null;
+  const back: Back = { at: at === null ? null : { a: at.a, top: at.top }, y: chat ? null : scrollY, away: SCROLL.away, caret: Box.box_caret(), focus: Box.box_focused() };
   sessionStorage.setItem(kept("back"), JSON.stringify(back));
   sessionStorage.setItem(kept("build"), (v.build ?? "") + " " + (tries + 1));
   location.reload();

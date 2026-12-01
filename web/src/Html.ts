@@ -165,18 +165,16 @@ export function row_html(row: View.Row): string {
 function row_make(row: View.Row): string {
   switch (row.$) {
     case "Sum": {
-      // a fold is one line, as a tool call's (#209); one message's line (a
-      // team copy) opens nothing
+      // a fold is a tool call's line and opens as one (#209, #231): its
+      // whole summary, then its halves; one message's line (a team copy)
+      // opens nothing
       if (row.n === 1) {
         return `<div class="block one" data-a="${row.id}"><div>${esc(row.text)}</div></div>`;
       }
-      const open = act_html({ $: "Open", id: row.id, n: row.n });
-      return `<div class="block"${open} data-a="${row.id}"><span class="ic" aria-hidden="true">🧠</span><i class="lv" title="${row.msgs} messages">${row.msgs}x</i><span class="sum">${esc(row.text)}</span></div>`;
-    }
-    case "Box": {
-      const shut = act_html({ $: "Shut", id: row.id, n: row.n });
-      const rows = row.rows.map(row_html).join("");
-      return `<div class="open" data-a="${row.id}"><button class="fold"${shut}>${esc(row.text)}</button>${rows}</div>`;
+      const act = act_html({ $: row.rows === null ? "Open" : "Shut", id: row.id, n: row.n });
+      const head = `<summary${act}><span class="ic" aria-hidden="true">🧠</span><i class="lv" title="${row.msgs} messages">${row.msgs}x</i><span class="arg">${esc(row.text)}</span></summary>`;
+      const rows = (row.rows ?? []).map(row_html).join("");
+      return `<details class="msg tool line mem"${row.rows === null ? "" : " open"} data-a="${row.id}">${head}<div class="full"><p class="call">${esc(row.full)}</p>${rows}</div></details>`;
     }
     case "Msg": {
       const at = row.id === null ? "" : ` data-a="${row.id}"`;
