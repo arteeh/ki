@@ -625,7 +625,7 @@ body.tree { height: 100dvh; } html:has(> body.tree) { overscroll-behavior-y: con
 #tree section { --pad: 20px; display: none; flex: 1; overflow: auto; padding: 0 var(--pad) var(--pad); outline: none; font: 15px/1.55 var(--serif); text-wrap: pretty; } #tree section.on { display: block; }
 #tree h4 { margin: .8em 0 .2em; font: 600 11.5px/1.5 var(--sans); color: var(--mid); } #tree pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 @property --w { syntax: "<length>"; inherits: true; initial-value: 0px; }
-#tree .bracket { --g: 30px; --w: min(22em, 65vw); overflow: auto hidden; container-type: inline-size; scroll-snap-type: x mandatory; scroll-padding: 0 var(--pad); } #tree .bracket.on { display: grid; grid-template: auto minmax(0, 1fr) / max-content; }
+#tree .bracket { --g: 30px; --w: min(22em, 65vw); padding-bottom: 0; overflow: auto hidden; container-type: inline-size; scroll-snap-type: x mandatory; scroll-padding: 0 var(--pad); } #tree .bracket.on { display: grid; grid-template: auto minmax(0, 1fr) / max-content; }
 #tree :is(.heads, .cols) { display: flex; gap: var(--g); width: max-content; } #tree .cols { overflow: hidden auto; outline: none; padding: 0 var(--pad); margin: 0 calc(0px - var(--pad)); }
 #tree :is(.cols, .rail) { grid-area: 2 / 1; } #tree .rail { display: none; } @media (hover: hover) { #tree .cols { scrollbar-width: none; } #tree .rail { display: block; justify-self: end; position: sticky; right: calc(0px - var(--pad)); z-index: 2; min-width: 12px; margin-right: calc(0px - var(--pad)); overflow: hidden scroll; } #tree .rail div { width: 1px; } }
 #tree .heads::after { content: ""; flex: none; width: calc(100cqw - var(--w) - var(--g)); }
