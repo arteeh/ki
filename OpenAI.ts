@@ -3,7 +3,7 @@ import { Agent, type Emit, type Entry, type Item, type Step, type Tool, type Use
 import * as config from "./Config.ts";
 import { get, list, rec, str, text_of } from "./Json.ts";
 
-type Content = { type: string; text?: string; refusal?: string; annotations?: { type: string; title?: string; url?: string }[] };
+type Content = { type: string; text?: string; refusal?: string };
 
 export type Output = { type: string; id?: string; status?: string; call_id?: string; name?: string; arguments?: string; summary?: { text: string }[]; content?: Content[]; action?: unknown };
 
@@ -194,11 +194,7 @@ export namespace OpenAI {
       case "message": {
         const content = o.content ?? [];
         const text = content.map((c) => c.text ?? "").join("").trim();
-        const urls = content.flatMap((c) => c.annotations ?? []).filter((a) => a.type === "url_citation");
-        const cited = [...new Set(urls.map((a) => String(a.title) + " " + String(a.url)))];
-        const reply: Entry[] = text ? [{ kind: "reply", text }] : [];
-        const sources: Entry[] = cited.length > 0 ? [{ kind: "echo", text: "sources:\n" + cited.join("\n"), alone: true }] : [];
-        return [...reply, ...sources];
+        return text ? [{ kind: "reply", text }] : [];
       }
       case "function_call": {
         return [{ kind: "tool", text: String(o.name) + " " + String(o.arguments), of: o.call_id }];

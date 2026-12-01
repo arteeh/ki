@@ -34,10 +34,9 @@ export type Item =
 
 export type Use = { id: string; name: string; input: unknown };
 
-// alone: a result of no call, left so (OpenAI's answer citations, #205);
 // full: the result as the model read it, where the chat shows less (a
 // fetched page's text)
-export type Entry = { kind: Kind; text: string; of?: string; alone?: boolean; full?: string };
+export type Entry = { kind: Kind; text: string; of?: string; full?: string };
 
 // open: a server tool call it made runs only with the next request (a client
 // call beside it came first), so only tool results may follow it; container:
@@ -271,7 +270,7 @@ export namespace Agent {
     const web = (r: Entry) => out.some((c) => c.kind === "tool" && c.of === r.of && /^web_(search|fetch) /.test(c.text));
     const gone = new Set<Entry>();
     out.forEach((e, k) => {
-      if (e.kind !== "echo" || e.of !== undefined || e.alone === true) {
+      if (e.kind !== "echo" || e.of !== undefined) {
         return;
       }
       const last = out.slice(0, k).findLast((r) => r.kind === "echo" && r.of !== undefined && web(r));

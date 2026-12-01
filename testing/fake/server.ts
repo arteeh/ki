@@ -281,13 +281,15 @@ function openai(vendor: Vendor, model: string, sent: Sent, used: Used): Response
       done.push(whole);
     } else if ("text" in b) {
       const item_id = hex("msg_");
-      const part = { type: "output_text", annotations: [], logprobs: [], text: "" };
+      // its links cited, as OpenAI's answers after a search have them
+      const annotations = [...b.text.matchAll(/\[([^\]]*)\]\(([^)]*)\)/g)].map((m) => ({ type: "url_citation", start_index: m.index, end_index: m.index + m[0].length, title: m[1], url: m[2] }));
+      const part = { type: "output_text", annotations: [] as object[], logprobs: [], text: "" };
       ev("response.output_item.added", { output_index, item: { id: item_id, type: "message", status: "in_progress", content: [], role: "assistant" } });
       ev("response.content_part.added", { item_id, output_index, content_index: 0, part });
       chunks(b.text).forEach((delta) => ev("response.output_text.delta", { item_id, output_index, content_index: 0, delta, logprobs: [], obfuscation: id("", 8) }));
       ev("response.output_text.done", { item_id, output_index, content_index: 0, text: b.text, logprobs: [] });
-      ev("response.content_part.done", { item_id, output_index, content_index: 0, part: { ...part, text: b.text } });
-      const item = { id: item_id, type: "message", status: "completed", content: [{ ...part, text: b.text }], role: "assistant" };
+      ev("response.content_part.done", { item_id, output_index, content_index: 0, part: { ...part, text: b.text, annotations } });
+      const item = { id: item_id, type: "message", status: "completed", content: [{ ...part, text: b.text, annotations }], role: "assistant" };
       ev("response.output_item.done", { output_index, item });
       done.push(item);
       out += tokens(b.text);
