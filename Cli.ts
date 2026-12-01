@@ -209,7 +209,7 @@ const TREE: Cmd = { use: "ki", about: "Ki: open your server's address in a brows
       { use: "revoke <n>|--all", about: "sign one out, or all", arg: /^(\d+|--all)$/, need: true, run: async (n) => (await import("./Owner.ts")).Owner.sessions(n).catch((err: unknown) => fail(err_why(err))) },
     ] },
     plan("claude", "your Claude plan (claude-sub)", async () => (await import("./ClaudeSub.ts")).ClaudeSub),
-    plan("chatgpt", "your ChatGPT plan (openai-sub)", async () => (await import("./ChatGPT.ts")).ChatGPT),
+    plan("chatgpt", "your ChatGPT plan (openai-sub)", async () => (await import("./Codex.ts")).Codex),
   ] },
   { use: "update", about: "install the newest release", run: update },
   { use: "version", about: "this ki's version", run: () => console.log("ki " + Update.VERSION) },

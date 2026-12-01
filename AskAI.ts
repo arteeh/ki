@@ -1,5 +1,6 @@
 import { Agent } from "./Agent.ts";
 import { ClaudeSub } from "./ClaudeSub.ts";
+import { Codex } from "./Codex.ts";
 import { stream_lines } from "./Clip.ts";
 import { Limit } from "./Limit.ts";
 import { Machine } from "./Machine.ts";
@@ -116,7 +117,7 @@ const WEEK = 7 * 86400e3;
 // how long a vendor keeps a cache entry unused, in ms, as single flight
 // counts it: claude-api's and claude-sub's marks are all an hour's
 // (Anthropic.ts HOUR; Claude Code's own by ClaudeSub.ts ENV); OpenAI's
-// default is 30 minutes, and openai-sub's backend tells none
+// default is 30 minutes, and Codex (openai-sub) tells none
 const TTL: Record<Vendor, number> = {
   "claude-api" : 3600e3,
   "openai-api" : 1800e3,
@@ -365,7 +366,7 @@ export namespace AskAI {
       if (ask.model === "") {
         throw new Error("No model is offered here: add one in Settings, under Models");
       }
-      return ask.vendor === "claude-sub" ? ClaudeSub.ask(ask, on) : Agent.ask(ask, on);
+      return ask.vendor === "claude-sub" ? ClaudeSub.ask(ask, on) : ask.vendor === "openai-sub" ? Codex.ask(ask, on) : Agent.ask(ask, on);
     } catch (err) {
       return { wake: () => {}, stop: () => {}, done: Promise.resolve(AskAI.end(err_why(err))) };
     }

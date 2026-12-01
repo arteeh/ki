@@ -1,4 +1,5 @@
 import { ClaudeSub } from "./ClaudeSub.ts";
+import { Codex } from "./Codex.ts";
 import * as config from "./Config.ts";
 import { get, list, str } from "./Json.ts";
 import { COMPANY, Pick, type Company, type Listed, type Lists, type Pick as Picked } from "./Pick.ts";
@@ -40,10 +41,10 @@ export namespace Catalog {
     const was = config.LISTS;
     const router = await Catalog.router().catch(() => null);
     const routed: Lists = { own: was.own, router: router ?? was.router };
-    const [api, plan] = await Promise.all([Catalog.anthropic(routed).catch(() => null), Catalog.claude_code(routed).catch(() => null)]);
-    const own = { ...was.own, ...(api === null ? {} : { "claude-api": api }), ...(plan === null ? {} : { "claude-sub": plan }) };
+    const [api, plan, codex] = await Promise.all([Catalog.anthropic(routed).catch(() => null), Catalog.claude_code(routed).catch(() => null), Catalog.codex(routed).catch(() => null)]);
+    const own = { ...was.own, ...(api === null ? {} : { "claude-api": api }), ...(plan === null ? {} : { "claude-sub": plan }), ...(codex === null ? {} : { "openai-sub": codex }) };
     const now: Lists = { own, router: routed.router };
-    const gone = Catalog.gone(was, now, { "claude-api": api !== null, "claude-sub": plan !== null }, router !== null);
+    const gone = Catalog.gone(was, now, { "claude-api": api !== null, "claude-sub": plan !== null, "openai-sub": codex !== null }, router !== null);
     STATE.at = Date.now();
     config.config_lists(now, gone);
     if (gone.length > 0) {
@@ -124,11 +125,21 @@ export namespace Catalog {
     });
   }
 
+  // Codex's, signed in to a ChatGPT plan
+  export async function codex(lists: Lists): Promise<Listed[] | null> {
+    if (!config.config_usable().includes("openai-sub")) {
+      return null;
+    }
+    const models = await Promise.race([Codex.models(), Bun.sleep(WAIT * 3).then(() => { throw new Error("Codex gave no models list"); })]);
+    // (OpenRouter's room for a model is the API's, more than a plan's)
+    return models.map((m) => ({ ...Catalog.meta("openai", m, lists), input: m.input }));
+  }
+
   // what a vendor's list leaves out, from OpenRouter's entry for it: its
   // default effort, its input
   export function meta(company: Company, m: Listed, lists: Lists): Listed {
     const r = Pick.routed(company, m.label, lists);
-    const effort = m.efforts.length === 0 ? "" : r !== undefined && m.efforts.includes(r.effort) ? r.effort : m.efforts.includes(DEFAULT[company] ?? "") ? DEFAULT[company] ?? "" : m.efforts[0];
+    const effort = m.efforts.length === 0 ? "" : m.efforts.includes(m.effort) ? m.effort : r !== undefined && m.efforts.includes(r.effort) ? r.effort : m.efforts.includes(DEFAULT[company] ?? "") ? DEFAULT[company] ?? "" : m.efforts[0];
     return { ...m, effort, input: m.input || r?.input || 0 };
   }
 

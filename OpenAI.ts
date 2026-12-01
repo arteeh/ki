@@ -5,7 +5,7 @@ import { get, list, rec, str, text_of } from "./Json.ts";
 
 type Content = { type: string; text?: string; refusal?: string };
 
-export type Output = { type: string; id?: string; status?: string; call_id?: string; name?: string; arguments?: string; summary?: { text: string }[]; content?: Content[]; action?: unknown };
+type Output = { type: string; id?: string; status?: string; call_id?: string; name?: string; arguments?: string; summary?: { text: string }[]; content?: Content[]; action?: unknown };
 
 type Fail = { code?: string; message?: string } | null;
 
@@ -13,9 +13,9 @@ type Usage = { input_tokens?: unknown; input_tokens_details?: { cached_tokens?: 
 
 type Res = { status?: string; error?: Fail; output?: Output[]; usage?: Usage; service_tier?: string; incomplete_details?: { reason?: string } };
 
-export type Event = { type: string; delta?: string; item?: Output; item_id?: string; response?: Res; error?: Fail; code?: string; message?: string; summary_index?: number; output_index?: number };
+type Event = { type: string; delta?: string; item?: Output; item_id?: string; response?: Res; error?: Fail; code?: string; message?: string; summary_index?: number; output_index?: number };
 
-export type State = { res: Res | null; error: Fail };
+type State = { res: Res | null; error: Fail };
 
 const TIERS: Record<string, string> = { slow: "default", fast: "fast", ultrafast: "ultrafast" };
 

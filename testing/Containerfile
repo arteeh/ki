@@ -15,6 +15,6 @@ RUN bun mirror.ts harnesses.json /mirror
 RUN printf '#!/bin/sh\nexec bun /app/Cli.ts "$@"\n' > /usr/local/bin/ki \
     && printf '#!/bin/sh\nexec bun /app/testing/fake/fake.ts "$@"\n' > /usr/local/bin/fake \
     && chmod +x /usr/local/bin/ki /usr/local/bin/fake
-ENV NODE_EXTRA_CA_CERTS=/rig/certs/ca.pem PLAYWRIGHT_MCP_BROWSER=chromium PLAYWRIGHT_MCP_IGNORE_HTTPS_ERRORS=true
+ENV NODE_EXTRA_CA_CERTS=/rig/certs/ca.pem CODEX_CA_CERTIFICATE=/rig/certs/ca.pem PLAYWRIGHT_MCP_BROWSER=chromium PLAYWRIGHT_MCP_IGNORE_HTTPS_ERRORS=true
 WORKDIR /root
 CMD ["bash", "/src/testing/start.sh"]

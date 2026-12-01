@@ -5,6 +5,8 @@
   "project": ["*.ts", "web/src/*.ts", "testing/fake/*.ts"],
   // the default leaves out a namespace's members, and every module's functions are in one
   "include": ["files", "dependencies", "devDependencies", "unlisted", "binaries", "unresolved", "exports", "nsExports", "types", "nsTypes", "enumMembers", "namespaceMembers", "duplicates"],
+  // Codex's protocol types, generated whole by release/harnesses.js
+  "ignore": ["CodexTypes.ts"],
   // macOS's own: Device.ts asks it the computer's name
   "ignoreBinaries": ["scutil"]
 }

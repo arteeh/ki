@@ -1,7 +1,6 @@
 import { AskAI, type Ask, type Block, type Flight, type Try, type End, type Event, type Img, type Kind } from "./AskAI.ts";
 import { Anthropic } from "./Anthropic.ts";
 import { OpenAI } from "./OpenAI.ts";
-import { ChatGPT } from "./ChatGPT.ts";
 import { Limit } from "./Limit.ts";
 import { live_push, type At, type Live } from "./View.ts";
 import { Machine, type Spec } from "./Machine.ts";
@@ -58,7 +57,7 @@ export type Step = {
   served_speed?: string;
 };
 
-export type Refusal = { why: string; say: string; until?: number };
+type Refusal = { why: string; say: string; until?: number };
 
 export type Emit = (kind: Kind, text: string, fresh?: boolean, at?: At) => void;
 
@@ -72,8 +71,6 @@ type Rpc = { "tools/list": Listed; "tools/call": Called };
 
 export type Wire<S, E> = {
   key     : string;
-  auth?   : (refused: string | undefined) => Promise<string>;
-  refusal?: (res: Response, body: string) => Refusal | null;
   reset?  : (res: Response, body: string) => number | null;
   idle    : number;
   url     : string;
@@ -121,8 +118,6 @@ export namespace Agent {
       try {
         if (ask.vendor === "claude-api") {
           await Agent.loop(Anthropic.wire, run);
-        } else if (ask.vendor === "openai-sub") {
-          await Agent.loop(ChatGPT.wire, run);
         } else if (ask.vendor === "openrouter-api") {
           await Agent.loop(OpenAI.router, run);
         } else {
@@ -140,8 +135,8 @@ export namespace Agent {
   export async function loop<S, E>(wire: Wire<S, E>, run: Doing): Promise<void> {
     const { ask, on, end } = run;
     const signal = run.abort.signal;
-    const key = wire.auth ? "" : config.KEYS[wire.key];
-    if (!key && !wire.auth) {
+    const key = config.KEYS[wire.key];
+    if (!key) {
       throw new Error("no API key: set " + wire.key.toUpperCase() + "_API_KEY");
     }
     const tools = await Agent.server(run);
@@ -194,27 +189,17 @@ export namespace Agent {
     const model = run.ask.model;
     const seat = Agent.seat(run.ask);
     const tries = run.ask.probe === true && items.length === 1 ? 1 : TRIES;
-    let refused: string | undefined;
     try {
       run.limit.n = run.ask.limits ?? 0;
       for (let k = 0; !signal.aborted; ) {
         await Agent.give_way(seat, signal);
         const seen: Live[] = [];
-        const token = await Agent.unless_stopped(Agent.token(wire, key, refused), signal);
-        if (token === null) {
-          return Agent.fail("stopped", seen);
-        }
         await Agent.steered(run.ask, items);
-        const sent = typeof token === "string" ? Agent.request(wire, run, token, make(MAX), items, seen) : Promise.resolve({ res: null, step: token });
-        const got = await Agent.unless_stopped(sent, signal);
+        const got = await Agent.unless_stopped(Agent.request(wire, run, key, make(MAX), items, seen), signal);
         if (got === null) {
           return Agent.fail("stopped", seen);
         }
         const { res, step } = got;
-        if (res?.status === 401 && wire.auth && refused === undefined && typeof token === "string") {
-          refused = token;
-          continue;
-        }
         const limit = step.stop === "limit";
         k += step.stop === "busy" ? 1 : 0;
         run.limit.n += limit ? 1 : 0;
@@ -315,20 +300,6 @@ export namespace Agent {
     return after?.[1] ?? (told.length > 0 ? Math.max(...told.map(([, t]) => t)) : null);
   }
 
-  export async function token<S, E>(wire: Wire<S, E>, key: string, refused: string | undefined): Promise<string | Step> {
-    if (wire.auth === undefined) {
-      return key;
-    }
-    try {
-      return await wire.auth(refused);
-    } catch (err) {
-      if (!(err instanceof Error && "busy" in err && err.busy === true)) {
-        throw err;
-      }
-      return Agent.fail(err.message, [], "busy");
-    }
-  }
-
   export function room(key: string): Room {
     const room = ROOMS.get(key) ?? { holders: 0, retrying: 0, wait: [] };
     ROOMS.set(key, room);
@@ -411,14 +382,13 @@ export namespace Agent {
         timeout : false,
       } as RequestInit);
       const text = res.ok && res.body ? null : await res.text();
-      const refusal = text === null ? null : wire.refusal?.(res, text) ?? null;
       const spent = text !== null && SPENT.test(text);
-      const why = refusal?.why ?? "HTTP " + res.status + ": " + Agent.reason(text ?? "");
-      const off = spent || OFF.includes(res.status) || refusal !== null;
-      const stop = refusal !== null ? "down" : text !== null && Agent.limited(res, text) && !spent ? "limit" : text !== null && Agent.passing(res) && !spent ? "busy" : "down";
+      const why = "HTTP " + res.status + ": " + Agent.reason(text ?? "");
+      const off = spent || OFF.includes(res.status);
+      const stop = text !== null && Agent.limited(res, text) && !spent ? "limit" : text !== null && Agent.passing(res) && !spent ? "busy" : "down";
       const until = text !== null && stop === "limit" ? wire.reset?.(res, text) ?? undefined : undefined;
-      const usage = stop === "limit" && (res.status === 400 || (text !== null && Agent.usage_cap(text)));
-      step = text !== null || res.body === null ? { ...Agent.fail(why, [], stop), off, refusal: refusal ?? undefined, until, usage, quota: spent } : await Agent.stream(wire, run, res.body, timer, seen, st, flight.begun);
+      const usage = stop === "limit" && res.status === 400;
+      step = text !== null || res.body === null ? { ...Agent.fail(why, [], stop), off, until, usage, quota: spent } : await Agent.stream(wire, run, res.body, timer, seen, st, flight.begun);
     } catch (err) {
       step = Agent.fail(err_why(err), [], "busy");
     }
@@ -427,13 +397,12 @@ export namespace Agent {
     return { res, step };
   }
 
-  // a failed request's why: the API's message (Anthropic's and OpenAI's
-  // errors are {error: {message}}, the ChatGPT backend's some {detail}),
-  // else the start of its body
+  // a failed request's why: the API's message (Anthropic's, OpenAI's and
+  // OpenRouter's errors are {error: {message}}), else the start of its body
   export function reason(body: string): string {
     try {
       const json: unknown = JSON.parse(body);
-      const why = get(get(json, "error"), "message") ?? get(json, "detail");
+      const why = get(get(json, "error"), "message");
       return typeof why === "string" ? why : body.slice(0, 2000);
     } catch {
       return body.slice(0, 2000);
@@ -445,15 +414,6 @@ export namespace Agent {
   // an API key's owner set (#201)
   export function limited(res: Response, body: string): boolean {
     return (res.status === 429 && !body.includes("insufficient_quota")) || (res.status === 400 && CAPPED.test(body));
-  }
-
-  export function usage_cap(body: string): boolean {
-    try {
-      const err = get(JSON.parse(body) as unknown, "error");
-      return [get(err, "type"), get(err, "code")].includes("usage_limit_reached");
-    } catch {
-      return false;
-    }
   }
 
   export function passing(res: Response): boolean {
@@ -529,7 +489,7 @@ export namespace Agent {
       return { text: "The input is not a JSON object.", fail: true };
     }
     try {
-      const out = await Agent.call(run, use.name, use.input);
+      const out = await Agent.call(run.ask.server, run.abort.signal, use.name, use.input);
       return { ...out, text: out.text || "(no output)" };
     } catch (err) {
       const why = run.abort.signal.aborted ? "(stopped)" : err_why(err);
@@ -545,8 +505,8 @@ export namespace Agent {
     return list.tools.map((t) => ({ name: t.name, info: t.description, schema: t.inputSchema }));
   }
 
-  export async function call(run: Doing, name: string, input: unknown): Promise<Out> {
-    const res = await Agent.rpc(run.ask.server, run.abort.signal, "tools/call", { name, arguments: input });
+  export async function call(server: string, signal: AbortSignal, name: string, input: unknown): Promise<Out> {
+    const res = await Agent.rpc(server, signal, "tools/call", { name, arguments: input });
     const imgs = res.content.flatMap((part) => (part.type === "image" ? [{ type: part.mimeType ?? "", data: part.data ?? "" }] : []));
     return { text: AskAI.show(res.content), fail: res.isError === true, imgs };
   }

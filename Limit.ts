@@ -1,6 +1,6 @@
 import { AGAIN, type Ask, type Event, type Vendor } from "./AskAI.ts";
 import { TRIES } from "./Agent.ts";
-import { ChatGPT } from "./ChatGPT.ts";
+import { Codex } from "./Codex.ts";
 import { Machine } from "./Machine.ts";
 import { limit_note } from "./View.ts";
 
@@ -31,7 +31,7 @@ const LIMITS = new Map<string, number>();
 
 const PARKED = new Set<{ vendor: Vendor; poke: () => void }>();
 
-const USAGE: Partial<Record<Vendor, () => Promise<boolean | null>>> = { "openai-sub": () => ChatGPT.clear() };
+const USAGE: Partial<Record<Vendor, () => Promise<boolean | null>>> = { "openai-sub": () => Codex.clear() };
 const POLLS = new Map<Vendor, Timer>();
 
 export namespace Limit {

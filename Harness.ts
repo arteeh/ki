@@ -16,9 +16,10 @@ import { VERSION } from "./Update.ts";
 
 type Name = "claude" | "codex" | "agy";
 
-type File = { url: string; sha256: string; sha512?: string; sigstore?: string };
+// as: a program beside the harness's own, under this name
+type File = { url: string; sha256: string; sha512?: string; sigstore?: string; as?: string };
 
-type Pin = { version: string; files: Partial<Record<string, File>> };
+type Pin = { version: string; files: Partial<Record<string, File[]>> };
 
 type Got = { raw: string; sha512: string; out: string; verify: crypto.Verify | null };
 
@@ -127,31 +128,34 @@ export namespace Harness {
   export async function install(name: Name, say: (text: string) => void): Promise<void> {
     const { version, files } = Harness.pin(name);
     const title = Harness.title(name) + " " + version;
-    const file = files[Harness.platform()];
-    if (file === undefined) {
+    const all = files[Harness.platform()];
+    if (all === undefined) {
       throw new Error("Ki " + VERSION + " has no " + title + " for " + Harness.platform() + ".");
     }
-    const host = new URL(file.url).host;
     const bin = Harness.exe(name, version);
     const dir = path.dirname(bin);
     const tmp = dir + ".part-" + process.pid;
-    const member = file.url.endsWith(".tar.gz") ? ABOUT[name].member : undefined;
-    const got_to = path.join(tmp, member === undefined ? path.basename(bin) : "download.tar.gz");
     fs.rmSync(tmp, { recursive: true, force: true });
     fs.mkdirSync(tmp, { recursive: true, mode: 0o700 });
     try {
-      const got = await Harness.download(file, got_to, (size) => say("downloading " + title + (size > 0 ? " (" + Math.round(size / 1e6) + " MB)" : "") + " from " + host + "…")).catch((err: unknown) => {
-        throw new Error("Couldn't download " + title + " from " + host + " (" + err_why(err) + "): check this computer's network, then try again.");
-      });
-      const refused = Harness.refused(file, got) ?? (await Harness.vendor(name, version, file, got));
-      if (refused !== null) {
-        throw new Error("Refused " + title + " from " + host + ": " + refused + ". Nothing was installed.");
-      }
-      if (member !== undefined) {
-        Harness.untar(got_to, member, path.join(tmp, path.basename(bin)));
-      }
-      if (!WIN) {
-        fs.chmodSync(path.join(tmp, path.basename(bin)), 0o755);
+      for (const file of all) {
+        const host = new URL(file.url).host;
+        const to = path.join(tmp, file.as === undefined ? path.basename(bin) : file.as + (WIN ? ".exe" : ""));
+        const member = file.as === undefined && file.url.endsWith(".tar.gz") ? ABOUT[name].member : undefined;
+        const got_to = member === undefined ? to : path.join(tmp, "download.tar.gz");
+        const got = await Harness.download(file, got_to, (size) => say("downloading " + title + (size > 0 ? " (" + Math.round(size / 1e6) + " MB)" : "") + " from " + host + "…")).catch((err: unknown) => {
+          throw new Error("Couldn't download " + title + " from " + host + " (" + err_why(err) + "): check this computer's network, then try again.");
+        });
+        const refused = Harness.refused(file, got) ?? (await Harness.vendor(name, version, file, got));
+        if (refused !== null) {
+          throw new Error("Refused " + title + " from " + host + ": " + refused + ". Nothing was installed.");
+        }
+        if (member !== undefined) {
+          Harness.untar(got_to, member, to);
+        }
+        if (!WIN) {
+          fs.chmodSync(to, 0o755);
+        }
       }
       if (!fs.existsSync(bin)) {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -210,7 +214,7 @@ export namespace Harness {
   // why the vendor's own check refuses it: Anthropic's manifest of the
   // version (the .zst's checksum and the program's), Codex's sigstore bundle
   export async function vendor(name: Name, version: string, file: File, got: Got): Promise<string | null> {
-    if (name === "claude") {
+    if (name === "claude" && file.as === undefined) {
       const [zst, bin] = await Promise.all(["manifest.zst.json", "manifest.json"].map((m) => Harness.json(new URL("../" + m, file.url).href)));
       const sum = (m: unknown) => str(get(get(get(m, "platforms"), Harness.platform()), "checksum"));
       return sum(zst) !== got.raw || sum(bin) !== got.out ? "it doesn't match Anthropic's manifest of " + version : null;

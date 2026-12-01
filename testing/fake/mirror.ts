@@ -7,7 +7,7 @@ import * as path from "node:path";
 // has no network
 
 const [pins, dir] = process.argv.slice(2);
-const all = JSON.parse(fs.readFileSync(pins, "utf8")) as Record<string, { files: Partial<Record<string, { url: string; sigstore?: string }>> } | undefined>;
+const all = JSON.parse(fs.readFileSync(pins, "utf8")) as Record<string, { files: Partial<Record<string, Array<{ url: string; sigstore?: string }>>> } | undefined>;
 const platform = "linux-" + process.arch;
 
 async function keep(url: string): Promise<void> {
@@ -22,13 +22,15 @@ async function keep(url: string): Promise<void> {
 }
 
 for (const name of ["claude", "codex"]) {
-  const file = all[name]?.files[platform];
-  if (file === undefined) {
+  const files = all[name]?.files[platform];
+  if (files === undefined) {
     throw new Error("harnesses.json has no " + name + " for " + platform);
   }
-  const more = name === "claude" ? ["../manifest.json", "../manifest.zst.json"].map((m) => new URL(m, file.url).href) : file.sigstore === undefined ? [] : [file.sigstore];
-  for (const u of [file.url, ...more]) {
-    await keep(u);
+  for (const file of files) {
+    const more = name === "claude" ? ["../manifest.json", "../manifest.zst.json"].map((m) => new URL(m, file.url).href) : file.sigstore === undefined ? [] : [file.sigstore];
+    for (const u of [file.url, ...more]) {
+      await keep(u);
+    }
   }
 }
 console.log("mirrored Claude Code and Codex for " + platform + " in " + dir);

@@ -1,14 +1,18 @@
 // bun release/harnesses.js: pins each harness (the vendors' programs the plan
 // vendors run, Harness.ts) at the vendor's current version and writes
 // harnesses.json, which the next build ships: Claude Code at the version the
-// installed claude-agent-sdk is made for, Codex's app server and Antigravity
-// CLI at their latest. Run in every version's release work, with network.
+// installed claude-agent-sdk is made for, Codex's app server (with the host
+// its code mode runs in) and Antigravity CLI at their latest; and
+// CodexTypes.ts, the protocol types of that Codex that Codex.ts uses. Run in
+// every version's release work, on Linux x64, with network.
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const ROOT = path.join(import.meta.dir, "..");
 const OUT = path.join(ROOT, "harnesses.json");
+const TYPES = path.join(ROOT, "CodexTypes.ts");
 const CLAUDE = "https://downloads.claude.ai/claude-code-releases";
 const CODEX = "https://api.github.com/repos/openai/codex/releases/latest";
 const AGY = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
@@ -34,23 +38,64 @@ async function claude() {
   const files = {};
   for (const key of KEYS) {
     const p = zst.platforms[key];
-    if (p !== undefined) files[key] = { url: CLAUDE + "/" + version + "/" + key + "/" + p.binary, sha256: p.checksum };
+    if (p !== undefined) files[key] = [{ url: CLAUDE + "/" + version + "/" + key + "/" + p.binary, sha256: p.checksum }];
   }
   return { version, files };
 }
 
+// the app server, and the code-mode host beside it, which the GPT-6 models
+// call tools through
 async function codex() {
   const rel = await json(CODEX);
   const version = rel.tag_name.replace(/^rust-v/, "");
   const asset = (name) => rel.assets.find((a) => a.name === name);
   const files = {};
   for (const key of KEYS) {
-    const bin = asset("codex-app-server-" + RUST[key] + ".zst");
-    const sig = asset("codex-app-server-" + RUST[key].replace(/\.exe$/, "") + ".sigstore");
-    if (bin === undefined) continue;
-    files[key] = { url: bin.browser_download_url, sha256: bin.digest.replace(/^sha256:/, ""), ...(sig === undefined ? {} : { sigstore: sig.browser_download_url }) };
+    const one = (program) => {
+      const bin = asset(program + "-" + RUST[key] + ".zst");
+      const sig = asset(program + "-" + RUST[key].replace(/\.exe$/, "") + ".sigstore");
+      if (bin === undefined) throw new Error("Codex " + version + " has no " + program + " for " + key);
+      return { url: bin.browser_download_url, sha256: bin.digest.replace(/^sha256:/, ""), ...(sig === undefined ? {} : { sigstore: sig.browser_download_url }) };
+    };
+    files[key] = [one("codex-app-server"), { ...one("codex-code-mode-host"), as: "codex-code-mode-host" }];
   }
+  await codex_types(rel, version);
   return { version, files };
+}
+
+// the types of these, from Codex's own `codex app-server generate-ts`, and
+// of every type they name
+const ROOTS = ["InitializeParams", "AccountRateLimitsUpdatedNotification", "ThreadStartParams", "ThreadStartResponse", "TurnStartParams", "TurnStartResponse", "TurnCompletedNotification", "Turn", "ThreadItem", "ItemStartedNotification", "ItemCompletedNotification", "AgentMessageDeltaNotification", "ReasoningSummaryTextDeltaNotification", "ReasoningSummaryPartAddedNotification", "ThreadTokenUsageUpdatedNotification", "ErrorNotification", "DynamicToolCallParams", "DynamicToolCallResponse", "UserInput", "RateLimitSnapshot", "GetAccountRateLimitsResponse", "GetAccountResponse", "LoginAccountResponse", "AccountLoginCompletedNotification", "ModelListResponse"];
+
+async function codex_types(rel, version) {
+  if (process.platform !== "linux" || process.arch !== "x64") throw new Error("CodexTypes.ts is made on Linux x64");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ki-codex-"));
+  try {
+    const cli = rel.assets.find((a) => a.name === "codex-x86_64-unknown-linux-musl.zst");
+    const zst = new Uint8Array(await (await fetch(cli.browser_download_url)).arrayBuffer());
+    if (crypto.createHash("sha256").update(zst).digest("hex") !== cli.digest.replace(/^sha256:/, "")) throw new Error("the codex CLI's sha256 isn't GitHub's");
+    fs.writeFileSync(path.join(tmp, "codex"), Bun.zstdDecompressSync(zst), { mode: 0o755 });
+    fs.mkdirSync(path.join(tmp, "home"));
+    const gen = Bun.spawnSync([path.join(tmp, "codex"), "app-server", "generate-ts", "--experimental", "--out", path.join(tmp, "ts")], { env: { ...process.env, CODEX_HOME: path.join(tmp, "home") } });
+    if (gen.exitCode !== 0) throw new Error("codex app-server generate-ts: " + gen.stderr.toString());
+    const at = new Map();
+    const parts = [];
+    const visit = (file) => {
+      const name = path.basename(file, ".ts");
+      const text = fs.readFileSync(file, "utf8");
+      if (at.has(name)) {
+        if (at.get(name) !== text) throw new Error("two types named " + name);
+        return;
+      }
+      at.set(name, text);
+      for (const m of text.matchAll(/^import type \{ \w+ \} from "([^"]+)";$/gm)) visit(path.join(path.dirname(file), m[1] + ".ts"));
+      parts.push(text.replace(/^\/\/.*$/gm, "").replace(/^import type .*$/gm, "").replace(/\/\*\*[\s\S]*?\*\/\s*/g, "").replace(/\n{2,}/g, "\n").trim());
+    };
+    ROOTS.forEach((name) => visit(path.join(tmp, "ts", fs.existsSync(path.join(tmp, "ts", "v2", name + ".ts")) ? "v2" : "", name + ".ts")));
+    fs.writeFileSync(TYPES, "// Codex " + version + "'s app server protocol, the types Codex.ts uses: made by release/harnesses.js from `codex app-server generate-ts --experimental`\n" + parts.join("\n") + "\n");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 // Google's manifest names only its latest; each download is checked against
@@ -73,7 +118,7 @@ async function agy() {
       h512.update(chunk);
     }
     if (h512.digest("hex") !== m.sha512) throw new Error(m.url + " doesn't match the sha512 in Google's manifest");
-    files[key] = { url: m.url, sha256: h256.digest("hex"), sha512: m.sha512 };
+    files[key] = [{ url: m.url, sha256: h256.digest("hex"), sha512: m.sha512 }];
   }
   return { version, files };
 }

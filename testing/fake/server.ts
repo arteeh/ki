@@ -20,8 +20,9 @@ type Used = { input: number; read: number; write: number };
 // request asked for reasoning text, which a vendor otherwise leaves out;
 // search: OpenAI's own web search, of that action; server: Anthropic's own
 // tool call, its result the block after it; sources: the request asked for
-// the pages a search consulted
-type Sent = { blocks: Array<{ text: string } | { id: string; name: string; json: string } | { think: string } | { search: Record<string, unknown> } | { server: { id: string; name: string; json: string } } | { result: object }>; stall: number; cut: boolean; pace: number; minds: boolean; sources: boolean };
+// the pages a search consulted; code: Codex's code mode's call of its exec
+// tool, its tool calls in JavaScript
+type Sent = { blocks: Array<{ text: string } | { id: string; name: string; json: string } | { think: string } | { search: Record<string, unknown> } | { server: { id: string; name: string; json: string } } | { result: object } | { code: { id: string; js: string } }>; stall: number; cut: boolean; pace: number; minds: boolean; sources: boolean };
 
 export const CONTROL = 9999;
 
@@ -84,7 +85,15 @@ function said(vendor: Vendor, body: unknown): { system: string; said: Said[]; se
   add([get(body, "instructions") ?? "", get(body, "tools") ?? []], !explicit);
   for (const i of items) {
     const marked = list(get(i, "content")).some((p) => get(p, "prompt_cache_breakpoint") !== undefined);
-    add(i, explicit ? marked : true);
+    if (vendor === "openai-sub") {
+      // Codex gives each request's items fresh ids and times: a request reads
+      // from the cache what of the one before it repeats, part by part
+      const { id: _, internal_chat_message_metadata_passthrough: __, content, ...rest } = rec(i) ? i : {};
+      add(rest, true);
+      list(content).forEach((part) => add(part, true));
+    } else {
+      add(i, explicit ? marked : true);
+    }
     const role = str(get(i, "role")) ?? str(get(i, "type")) ?? "item";
     out.push({ role, text: text_of(get(i, "content")) || str(get(i, "arguments")) || text_of(get(i, "output")), marked });
   }
@@ -298,6 +307,16 @@ function openai(vendor: Vendor, model: string, sent: Sent, used: Used): Response
       ev("response.output_item.done", { output_index, item });
       done.push(item);
       out += tokens(b.text);
+    } else if ("code" in b) {
+      const item_id = hex("ctc_");
+      const item = { id: item_id, type: "custom_tool_call", status: "in_progress", call_id: b.code.id, name: "exec", input: "" };
+      ev("response.output_item.added", { output_index, item });
+      (b.code.js.match(/.{1,12}/gs) ?? [""]).forEach((delta) => ev("response.custom_tool_call_input.delta", { item_id, output_index, delta }));
+      ev("response.custom_tool_call_input.done", { item_id, output_index, input: b.code.js });
+      const whole = { ...item, status: "completed", input: b.code.js };
+      ev("response.output_item.done", { output_index, item: whole });
+      done.push(whole);
+      out += tokens(b.code.js);
     } else if ("id" in b) {
       const item_id = hex("fc_");
       const item = { id: item_id, type: "function_call", status: "in_progress", arguments: "", call_id: b.id, name: b.name };
@@ -427,6 +446,10 @@ async function sign_in(url: URL, req: Request): Promise<Response | null> {
       return new Response("<!doctype html><title>Authentication code</title><p>Paste this into Claude Code:</p><code>" + (url.searchParams.get("code") ?? "") + "#" + (url.searchParams.get("state") ?? "") + "</code>", { headers: { "content-type": "text/html" } });
     case "/api/oauth/profile":
       return json(200, { account: { uuid: ACCOUNT, email: EMAIL, full_name: "Tester", display_name: "Tester", has_claude_max: true, has_claude_pro: false }, organization: { uuid: ACCOUNT, name: EMAIL + "'s Organization", organization_type: "claude_max", rate_limit_tier: "default_claude_max_20x", billing_type: "stripe_subscription" } });
+    case "/backend-api/wham/accounts/check":
+      return json(200, { accounts: [{ id: req.headers.get("chatgpt-account-id") ?? ACCOUNT, workspace_backend_origin: "https://chatgpt.com", account_routing_override: "NO_CONSTRAINT" }] });
+    case "/backend-api/codex/models":
+      return json(404, { detail: "Not Found" });
     case "/backend-api/wham/usage": {
       const until = LIMITED["openai-sub"] ?? 0;
       const window = (used: number, seconds: number, after: number) => ({ used_percent: used, limit_window_seconds: seconds, reset_after_seconds: after, reset_at: secs() + after });
@@ -437,7 +460,9 @@ async function sign_in(url: URL, req: Request): Promise<Response | null> {
 }
 
 async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> {
-  const raw = await req.text();
+  // Codex sends its requests zstd-compressed
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  const raw = new TextDecoder().decode(req.headers.get("content-encoding") === "zstd" ? Bun.zstdDecompressSync(bytes) : bytes);
   let body: unknown = {};
   try {
     body = JSON.parse(raw);
@@ -468,7 +493,12 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
   const named = (n: string) => tools.find((t) => t === n || t.endsWith("__" + n)) ?? n;
   const think = (order.what === "reply" || order.what === "tool") && order.think !== undefined ? [{ think: order.think }] : [];
   const hosted = (n: string) => !claude && n === "web_search" && tools.includes("web_search");
-  const calls: Sent["blocks"] = order.what === "tool" ? order.calls.flatMap(([n, input]) => (hosted(n) ? [{ search: rec(input) ? input : {} }] : claude && n === "web_fetch" && tools.includes("web_fetch") ? fetched(input) : [{ id: claude ? id("toolu_01") : id("call_"), name: named(n), json: JSON.stringify(input) }])) : [];
+  // Codex's code mode, for the GPT-6 models: every call the model makes but
+  // a search is its exec tool's JavaScript, which calls Ki's tools
+  const code = list(get(body, "input")).some((i) => get(i, "type") === "additional_tools" && JSON.stringify(i).includes('"name":"exec"'));
+  const coded = order.what === "tool" && code ? order.calls.filter(([n]) => n !== "web_search") : [];
+  const js = coded.map(([n, input]) => "text(JSON.stringify(await tools[" + JSON.stringify(n) + "](" + JSON.stringify(input) + ")));").join("\n");
+  const calls: Sent["blocks"] = order.what === "tool" ? [...(js === "" ? [] : [{ code: { id: id("call_"), js } }]), ...order.calls.filter((c) => !coded.includes(c)).flatMap(([n, input]) => (hosted(n) ? [{ search: rec(input) ? input : {} }] : claude && n === "web_fetch" && tools.includes("web_fetch") ? fetched(input) : [{ id: claude ? id("toolu_01") : id("call_"), name: named(n), json: JSON.stringify(input) }]))] : [];
   // a response of hosted calls only goes on to its answer, as the vendors' do
   const answer = calls.length > 0 && calls.every((b) => "search" in b || "server" in b || "result" in b) ? [{ text: "ok" }] : [];
   const blocks: Sent["blocks"] = order.what === "tool" ? [...think, ...calls, ...answer] : [...think, { text: order.what === "reply" ? order.text : "ok" }];
@@ -510,6 +540,14 @@ if (import.meta.main) {
     async fetch(req) {
       const url = new URL(req.url);
       const vendor = vendor_of(req, url);
+      // Codex asks for a WebSocket first; 426 sends it to HTTPS for the session
+      if (vendor !== null && req.headers.get("upgrade") === "websocket") {
+        return new Response(null, { status: 426 });
+      }
+      // as Codex signed out asks, with no key or sign-in
+      if (vendor !== null && req.headers.get("authorization") === null && req.headers.get("x-api-key") === null) {
+        return json(401, { error: { message: "You didn't provide an API key.", type: "invalid_request_error", code: null, param: null } });
+      }
       if (vendor !== null && req.method === "POST") {
         return model(req, vendor, url);
       }

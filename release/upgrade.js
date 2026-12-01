@@ -30,7 +30,10 @@
 // (#229): Ki 52 knows no models of its own, only its vendors' lists. Claude
 // Code's sign-in and state move from claude-sub to harnesses/claude/home,
 // where Ki keeps the Claude Code it downloads (#215); one config.json's
-// claude_sub put elsewhere stays there, unread, and the key goes.
+// claude_sub put elsewhere stays there, unread, and the key goes. The
+// ChatGPT plan's sign-in as the Codex app (chatgpt.json) goes, with the
+// chatgpt, chatgpt_issuer and chatgpt_url keys: it signs in through Codex
+// itself now (#197), so once more with ki serve chatgpt login.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -241,7 +244,8 @@ if (layout < 52) {
   try { conf = text === null ? {} : JSON.parse(text); } catch {}
   const object = conf !== null && typeof conf === "object" && !Array.isArray(conf);
   const said = [];
-  const write = object && (conf.models === undefined || typeof conf.claude_sub === "string");
+  const CHATGPT = ["chatgpt", "chatgpt_issuer", "chatgpt_url"];
+  const write = object && (conf.models === undefined || typeof conf.claude_sub === "string" || CHATGPT.some((k) => k in conf));
   if (object && conf.models === undefined) {
     conf.models = "fable-5.2,opus-5.5,sonnet-5.5,haiku-5.5,gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-terra,gpt-6-luna";
     said.push("config.json names the models Ki 51 offered, to keep them on: Ki now reads its vendors' lists of models.");
@@ -253,6 +257,11 @@ if (layout < 52) {
     if (own !== path.resolve(old)) said.push("config.json's claude_sub (" + conf.claude_sub + ") is no longer read, and is left as it is: Claude Code's sign-in is in " + home + ". Sign in there with ki serve claude login.");
     delete conf.claude_sub;
   }
+  const chatgpt = path.join(dir, "chatgpt.json");
+  const signed = there(chatgpt) || (object && typeof conf.chatgpt === "string");
+  if (object) CHATGPT.forEach((k) => delete conf[k]);
+  if (there(chatgpt)) fs.rmSync(chatgpt);
+  if (signed) said.push("Your ChatGPT plan now runs OpenAI's own Codex, which signs in by itself: run ki serve chatgpt login once more.");
   if (write) {
     fs.writeFileSync(file + ".new", JSON.stringify(conf, null, 2) + "\n", { mode: text === null ? 0o600 : fs.statSync(file).mode & 0o777 });
     fs.renameSync(file + ".new", file);

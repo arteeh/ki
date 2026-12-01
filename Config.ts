@@ -82,8 +82,6 @@ export const VARS: Record<string, string> = {
 
 const FILE: Record<string, unknown> = config_file();
 
-export const CHATGPT    = config_path(config_get("chatgpt", DIR + "/chatgpt.json"));
-
 // the plan vendors' programs and their sign-ins (Harness.ts); claude: a
 // Claude Code of the user's own to run instead of the one there
 export const HARNESSES  = DIR + "/harnesses";
@@ -215,7 +213,7 @@ export function config_keep(vendors: string[]): void {
 // them: claude-sub signed in, openai-sub signed in, claude-api and
 // openai-api with a key. Claude Code keeps its sign-in in its config dir:
 // .credentials.json, or (macOS, in the keychain) only its account in
-// .claude.json
+// .claude.json; Codex in its home's auth.json
 export function config_usable(): Vendor[] {
   const field = (file: string, ...keys: string[]): unknown => {
     let at: unknown;
@@ -231,7 +229,7 @@ export function config_usable(): Vendor[] {
   };
   const home = HARNESSES + "/claude/home";
   const claude = field(home + "/.credentials.json", "claudeAiOauth") != null || field(home + "/.claude.json", "oauthAccount") != null;
-  const chatgpt = typeof field(CHATGPT, "tokens", "refresh_token") === "string";
+  const chatgpt = field(HARNESSES + "/codex/home/auth.json", "tokens") != null;
   const has: Record<Vendor, boolean> = { "claude-sub": claude, "openai-sub": chatgpt, "claude-api": KEYS.anthropic !== "", "openai-api": KEYS.openai !== "", "openrouter-api": KEYS.openrouter !== "" };
   return (Object.keys(USABLE) as Vendor[]).filter((v) => has[v]);
 }
@@ -271,7 +269,7 @@ function config_path(path: string): string {
   return path.startsWith("~/") ? os.homedir() + path.slice(1) : path;
 }
 
-export function config_get(key: string, def: string): string {
+function config_get(key: string, def: string): string {
   return config_env_value(key) ?? config_str(FILE[key]) ?? def;
 }
 
