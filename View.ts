@@ -227,7 +227,7 @@ export type Row =
   | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmd?: string }
   | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase }
   | { $: "Group"; id: number | null; lines: Line[]; phase?: Phase }
-  | { $: "Cap"; text: string; think?: true; earlier?: true; wait?: true; notice?: true }
+  | { $: "Cap"; text: string; think?: true; earlier?: true; wait?: true }
 
 // a tool call while it's written, then while it runs (#129)
 type Phase = "typing" | "running";
@@ -928,7 +928,7 @@ export function view_tail(v: View): Row[] {
     const last = v.page.log?.at(-1);
     const limit = sub?.limit ?? null;
     const idle = sub !== undefined && v.page.live.length === 0 && (last?.kind !== "tool" || last.echo !== undefined) && limit === null;
-    return [...after_run(thought), ...(idle ? [WAITING] : []), ...(limit === null ? [] : [limit_cap(limit)]), ...queued];
+    return [...after_run(thought), ...(idle ? [WAITING] : []), ...(limit === null ? [] : limit_rows(limit)), ...queued];
   }
   const thought = v.thinking === false && (v.live.some((_, k) => thinks(v.live, k)) || (v.live.length === 0 && v.busy && v.wait === "" && thought_last(v))) ? [THINKING] : [];
   const rows = after_run(thought);
@@ -938,7 +938,7 @@ export function view_tail(v: View): Row[] {
   const queued = v.queue.flatMap((q) => waits(q.kind, q.text, true));
   const after = [...queued, ...kept, ...load];
   if (v.limit !== null) {
-    return [...rows, limit_cap(v.limit), ...after];
+    return [...rows, ...limit_rows(v.limit), ...after];
   }
   if (v.wait === SUMMARIES) {
     return [...rows, ...(rows.length > 0 ? [] : [Cap(sums_show(v.sums, v.again))]), ...after];
@@ -956,9 +956,9 @@ function sums_show(sums: Sums | null, again: Again | null, now = Date.now()): st
   return head + " · compactor: " + why + ", asking again " + when;
 }
 
-// a parked wait's row, said by Ki (#222)
-function limit_cap(limit: Parked): Row {
-  return { $: "Cap", text: "Ki · " + limit_note(limit, limit.known ? "resumes" : "tries again"), notice: true };
+// a parked wait's note (#222)
+function limit_rows(limit: Parked): Row[] {
+  return entry_rows(null, "note", limit_note(limit, limit.known ? "resumes" : "tries again"));
 }
 
 // the one usage-limit note: the parked wait's row, a call ended by one
