@@ -730,6 +730,16 @@ if [ -n "$fresh" ]; then
 fi
 # the move is done
 rm -f "$dir/.renaming"
+# a device service ki made before 52 ends what its calls started as it
+# stops; from now on it ends alone (#228): on Linux from the restart
+# below, on macOS once launchd loads it again (at login, or ki device -d)
+f=$(unit ki-device)
+if grep -qs ki-made "$f"; then
+  case $os in
+    linux) grep -q '^KillMode=' "$f" || { awk '{ print } /^\[Service\]$/ { print "KillMode=process" }' "$f" > "$f.new" && mv "$f.new" "$f" && systemctl --user daemon-reload; } || true;;
+    darwin) grep -q AbandonProcessGroup "$f" || { awk '$0 == "</dict>" && !d { print "  <key>AbandonProcessGroup</key><true/>"; d = 1 } { print }' "$f" > "$f.new" && mv "$f.new" "$f"; } || true;;
+  esac
+fi
 # last: run from a ki service's shell (ki update), its restart ends
 # this, so that one goes last, and the temp dir before
 first="" last=""

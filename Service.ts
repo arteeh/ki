@@ -182,6 +182,8 @@ async function linux_start(part: Part, args: string[], env: Record<string, strin
     ...Object.entries({ ...env, KI_SERVICE: part }).map(([k, v]) => "Environment=" + q(k + "=" + v)),
     "Restart=on-failure",
     "RestartSec=10",
+    // a device's stop ends it alone, not what its calls started (#228)
+    ...(part === "device" ? ["KillMode=process"] : []),
     "",
     "[Install]",
     "WantedBy=default.target",
@@ -262,7 +264,7 @@ async function mac_start(part: Part, args: string[], env: Record<string, string>
   <key>WorkingDirectory</key><string>${x(HOME)}</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ThrottleInterval</key><integer>10</integer>${part === "device" ? "\n  <key>AbandonProcessGroup</key><true/>" : ""}
 </dict>
 </plist>
 `;

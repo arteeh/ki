@@ -38,7 +38,7 @@ export async function run(given: string | undefined): Promise<void> {
   console.log("ki device " + name + " on " + url + ", work dir " + work);
   const query = "?tab=" + crypto.randomUUID() + "&wire=" + WIRE + "&device=" + encodeURIComponent(name) + "&work=" + encodeURIComponent(work) + "&scratch=" + encodeURIComponent(SCRATCH) + (WIN ? "&shell=PowerShell" : "");
   const jobs = new Map<string, AbortController>();
-  const outs = new Map<string, { $: "out"; id: string; job: string; out: object } | { $: "done"; id: string; agent: string; text: string }>();
+  const outs = new Map<string, { $: "out"; id: string; job: string; out: object } | { $: "done"; id: string; agent: string; text: string; job: string }>();
   let ws: WebSocket | null = null;
   let quitting = false;
   let refused: boolean | null = null;
@@ -78,7 +78,11 @@ export async function run(given: string | undefined): Promise<void> {
       } else if (msg.$ === "jobs") {
         jobs.forEach((abort, id) => msg.ids.includes(id) || abort.abort());
       } else if (msg.$ === "ack") {
+        const done = outs.get(msg.id);
         outs.delete(msg.id);
+        if (done?.$ === "done") {
+          Machine.reported(done.job);
+        }
       } else if (msg.$ === "error" && !joined) {
         const old = (msg.wire ?? 0) > WIRE;
         if (refused !== old) {
@@ -118,12 +122,12 @@ export async function run(given: string | undefined): Promise<void> {
     send(act);
   };
   JOBS.changed = () => send({ $: "running", id: crypto.randomUUID(), jobs: [...JOBS.running.values()] });
-  JOBS.ended = (job, text) => {
-    const done = { $: "done" as const, id: crypto.randomUUID(), agent: job.agent, text: JOB + job.id + "] " + name + ": " + text };
+  JOBS.ended = (job, text, id) => {
+    const done = { $: "done" as const, id, agent: job.agent, text: JOB + job.id + "] " + name + ": " + text, job: job.id };
     outs.set(done.id, done);
     send(done);
   };
-  process.on("exit", Machine.end);
+  Machine.adopt();
   on_stop(() => {
     if (quitting) {
       return;

@@ -511,18 +511,17 @@ export namespace Tools {
         job.end({ text: "The device " + device + " that ran this " + how + ".", fail: true });
       }
     }
+    // its jobs go on, and it reports them once back (#228)
     if (d.bg.term === term) {
-      Tools.jobs_gone(tools, device, d, how);
+      d.bg = { term: "", jobs: [] };
     }
     Tools.plug(tools);
   }
 
-  // only a device that stops kills its jobs; one gone otherwise may still
-  // run them, and one that comes back reports them
-  export function jobs_gone(tools: Tools, device: string, d: Device, how: string): void {
-    const said = how === "stopped" ? "killed, the device stopped" : "no word on it: the device " + how + " while it ran" + (how === "went away" ? "; its report follows if the device comes back" : "");
+  // a device signed out reports its jobs no more
+  export function jobs_gone(tools: Tools, device: string, d: Device): void {
     for (const job of d.bg.jobs) {
-      Tools.report(tools, job.agent, JOB + job.id + "] " + device + ": " + said);
+      Tools.report(tools, job.agent, JOB + job.id + "] " + device + ": no word on it: the device was signed out while it ran");
     }
     d.bg = { term: "", jobs: [] };
   }
@@ -565,7 +564,7 @@ export namespace Tools {
     for (const job of [...d.jobs.values()]) {
       job.end({ text: "The device " + device + " that ran this was signed out.", fail: true });
     }
-    Tools.jobs_gone(tools, device, d, "was signed out");
+    Tools.jobs_gone(tools, device, d);
     Tools.plug(tools);
   }
 

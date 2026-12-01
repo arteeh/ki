@@ -8,6 +8,11 @@ import { err_why } from "./Err.ts";
 import type { Part } from "./Service.ts";
 import * as Update from "./Update.ts";
 
+// a call's relay on Windows (#228)
+if (process.env.KI_RELAY !== undefined) {
+  await (await import("./Machine.ts")).Machine.relay(process.env.KI_RELAY);
+}
+
 const SET = /^--env=(KI_DIR|XDG_CONFIG_HOME)=(.+)$/;
 const ARGS = process.argv.slice(2).filter((a) => !SET.test(a));
 const SETS = process.argv.slice(2).filter((a) => SET.test(a));
