@@ -27,8 +27,9 @@ let POINTER = "mouse";
 const KEYS = (navigator as Navigator & { virtualKeyboard?: EventTarget & { overlaysContent: boolean; boundingRect: DOMRect } }).virtualKeyboard;
 // the keyboard as Ki keeps it (#226): its height over the chat, as the API
 // last told it, and whether it is up. Without the API it is up while the
-// screen is more than a toolbar shorter than the tallest seen at this width
-const KEYBOARD = { up: false, over: 0, tall: 0, wide: 0 };
+// screen is more than a toolbar shorter than the tallest seen at this width.
+// high: how high it was last, up, to tell when it rises (#230)
+const KEYBOARD = { up: false, over: 0, tall: 0, wide: 0, high: 0 };
 const TOOLBAR = 120;
 
 const ME_WAIT = 4000;
@@ -399,15 +400,20 @@ function typing(): boolean {
   return tapped() && Box.box_focused() && (DESK.matches || KEYBOARD.up);
 }
 
-function keyboard(): void {
+// whether the keyboard rose
+function keyboard(): boolean {
   const vv = must(visualViewport, "visualViewport");
   if (KEYBOARD.wide !== innerWidth) {
     KEYBOARD.wide = innerWidth;
     KEYBOARD.tall = 0;
   }
   KEYBOARD.tall = Math.max(KEYBOARD.tall, innerHeight);
-  KEYBOARD.up = KEYS === undefined ? KEYBOARD.tall - vv.height * vv.scale > TOOLBAR : KEYBOARD.over > 0;
+  const high = KEYS === undefined ? KEYBOARD.tall - vv.height * vv.scale : KEYBOARD.over;
+  KEYBOARD.up = KEYS === undefined ? high > TOOLBAR : high > 0;
   document.body.style.setProperty("--keys", KEYBOARD.over + "px");
+  const was = KEYBOARD.high;
+  KEYBOARD.high = KEYBOARD.up ? high : 0;
+  return KEYBOARD.high > was;
 }
 
 function chat(): void {
@@ -484,24 +490,20 @@ function chat(): void {
     }
   };
   document.onclick = click;
+  // the composer keeps its scroll as the screen changes, the caret in sight
+  // only as the keyboard rises over it (#230)
   const fit = () => {
-    keyboard();
-    under();
-    if (Box.box_focused()) {
+    if (keyboard() && Box.box_focused()) {
       Box.box_reveal();
     }
+    under();
     draw(true);
   };
   must(visualViewport, "visualViewport").onresize = fit;
   must(visualViewport, "visualViewport").onscroll = under;
-  // the keyboard put down, by Back, a swipe or an app switch, takes the
-  // composer's focus with it: no tap but one on the composer brings it back
   KEYS?.addEventListener("geometrychange", () => {
     KEYBOARD.over = KEYS.overlaysContent ? KEYS.boundingRect.height : 0;
     fit();
-    if (!KEYBOARD.up && Box.box_focused()) {
-      BOX.blur();
-    }
   });
   document.onscroll = () => {
     if (at_end()) {
