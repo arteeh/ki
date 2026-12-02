@@ -1,7 +1,7 @@
 import type { Vendor } from "../../AskAI.ts";
 import * as Call from "../../Call.ts";
 import * as Md from "../../Md.ts";
-import { Pick, VENDORS, type Catalog, type Company, type Lists } from "../../Pick.ts";
+import { Pick, VENDORS, type Catalog, type Company } from "../../Pick.ts";
 import type { Key, Page, Row } from "../../Settings.ts";
 import * as Theme from "../../Theme.ts";
 import * as Timer from "../../Timer.ts";
@@ -431,7 +431,7 @@ export function settings_html(page: Page): string {
   const all = new Map(page.settings.filter((r) => r.web).map((r) => [r.key, r]));
   const group = ([title, keys]: [string, string[]]) => {
     const shown = keys.flatMap((k) => rows.get(k) ?? []);
-    const blocks = title === "Models" && all.has("vendors") && all.has("models") ? `<div class="blocks">${COMPANIES.map((b) => company_html(b, page, all)).join("")}</div><p class="warn"></p>` : "";
+    const blocks = title === "Models" && all.has("vendors") && all.has("models") ? `<div class="blocks">${COMPANIES.map((b) => company_html(b, page, all)).join("")}</div><p class="warn" role="status"></p>` : "";
     return shown.length === 0 && blocks === "" ? "" : section_html(title, blocks + shown.map(setting_html).join(""));
   };
   const placed = Object.values(VENDOR_KEY);
@@ -463,37 +463,24 @@ function company_html(b: (typeof COMPANIES)[number], page: Page, all: Map<string
   return `<div class="set block" data-key="vendors models" data-company="${b.company}"><p class="label">${esc(b.title)}</p>${set_by(vendors)}${b.routes.map(route).join("")}${zdr_box}<div class="mwrap" data-l="m:${b.company}"></div>${set_by(all.get("models"))}<p class="err"></p></div>`;
 }
 
-// one list of models, a block's or a profile's: a grip to drag each (or
-// its arrow keys), × to remove it, and Add model, a field that offers
-// the models add names as it is typed in; off: greyed out, not offered;
-// locked: set on the server, shown only
-export function mlist_html(key: string, items: Array<{ value: string; text: string; small?: string; off?: boolean }>, add: Array<{ value: string; text: string }>, locked = false): string {
+export function mlist_html(key: string, items: Array<{ value: string; text: string; small?: string; off?: boolean }>, locked = false): string {
   const grip = (m: (typeof items)[number], j: number) => (locked ? "" : `<button type="button" class="grip" data-l="${esc(key)}" data-j="${j}" aria-label="Move ${esc(m.text)}">⠿</button>`);
   const out = (m: (typeof items)[number], j: number) => (locked ? "" : `<button type="button" class="out" data-l="${esc(key)}" data-j="${j}" aria-label="Remove ${esc(m.text)}">×</button>`);
   const one = (m: (typeof items)[number], j: number) => `<li data-j="${j}"${m.off === true ? ` class="off" title="Not offered: it has no Zero Data Retention endpoint"` : ""}>${grip(m, j)}<span>${esc(m.text)}${m.small === undefined ? "" : ` <small>${esc(m.small)}</small>`}</span>${out(m, j)}</li>`;
-  const id = "add-" + key.replace(/[^a-z0-9]/gi, "-");
-  const options = add.map((a) => `<option value="${esc(a.value)}">${esc(a.text)}</option>`).join("");
-  return `<ol class="mlist">${items.map(one).join("")}</ol>` + (locked ? "" : `<input class="madd" data-l="${esc(key)}" list="${id}" placeholder="Add model" aria-label="Add model" spellcheck="false" autocapitalize="off" autocomplete="off"><datalist id="${id}">${options}</datalist>`);
-}
-
-// what a block offers to add: its company's models the lists name, not in
-// it already; OpenRouter's with a Zero Data Retention endpoint, zdr on
-export function block_add(lists: Lists, company: Company, zdr: boolean, models: string[]): Array<{ value: string; text: string }> {
-  return Pick.known(lists, company, zdr).filter((m) => !models.includes(m.label)).map((m) => ({ value: m.label, text: m.label }));
+  return `<ol class="mlist">${items.map(one).join("")}</ol>` + (locked ? "" : `<button type="button" class="chip madd" data-l="${esc(key)}">Add model</button>`);
 }
 
 export function offered(catalog: Catalog, vendors: string[], models: string[]): string[] {
   return Pick.models(catalog, VENDORS.filter((v) => vendors.includes(v)), models).map(([v, m]) => v + ":" + m.label);
 }
 
-export function profiles_html(profiles: Array<[string, string[]]>, offered: string[]): string {
+export function profiles_html(profiles: Array<[string, string[]]>): string {
   const model = (m: string) => {
     const [vendor = "", label = m, ...rest] = m.split(":");
     return { value: m, text: label, small: [...rest, vendor].join(" · ") };
   };
-  const add = (list: string[]) => offered.filter((m) => !list.some((x) => x.split(":").slice(0, 2).join(":") === m)).map((m) => ({ value: m, text: m.split(":").reverse().join(" · ") }));
   const one = ([name, list]: [string, string[]], i: number) =>
-    `<div class="prof" data-i="${i}"><div class="name"><input class="pname" data-i="${i}" value="${esc(name)}" aria-label="Name" placeholder="Enter the profile name here" maxlength="60" spellcheck="false" autocapitalize="off"><button type="button" class="chip red pdel" data-i="${i}">Delete</button></div>${mlist_html("p:" + i, list.map(model), add(list))}</div>`;
+    `<div class="prof" data-i="${i}"><div class="name"><input class="pname" enterkeyhint="done" data-i="${i}" value="${esc(name)}" aria-label="Name" placeholder="Enter the profile name here" maxlength="60" spellcheck="false" autocapitalize="off"><button type="button" class="chip red pdel" data-i="${i}">Delete</button></div>${mlist_html("p:" + i, list.map(model))}</div>`;
   return profiles.map(one).join("") + `<button type="button" class="chip pnew">Add profile</button>`;
 }
 
@@ -527,25 +514,22 @@ export function list(text: string): string[] {
   return text.split(",").map((x) => x.trim()).filter((x) => x !== "");
 }
 
-export function list_changed(was: string[], now: string[]): string[] | null {
-  const same = was.length === now.length && was.every((x) => now.includes(x)) && now.every((x) => was.includes(x));
-  return same ? null : [...was.filter((x) => now.includes(x)), ...now.filter((x) => !was.includes(x))];
-}
-
-// a Reset when it isn't the default
-function from_html(r: Row): string {
-  return r.from === "file" ? `<p class="from"><button type="button" class="reset">Reset</button></p>` : "";
+export function from_html(r: Row): string {
+  return `<p class="from">${r.from === "file" ? '<button type="button" class="reset">Reset</button>' : ""}</p>`;
 }
 
 function key_html(k: Key): string {
   const [name, about] = KEY[k.name] ?? [k.name, ""];
   const id = "set-key-" + k.name;
   const field = `<input id="${id}" type="password" name="key.${k.name}" autocomplete="new-password" placeholder="Paste a new key to set it" spellcheck="false" autocapitalize="off">`;
+  return `<div class="set key" data-key="key.${esc(k.name)}"><label for="${id}">${esc(name)}<small>${esc(about)}</small></label><div class="field">${field}</div>${key_from(k)}<p class="err"></p></div>`;
+}
+
+export function key_from(k: Key): string {
   const tail = k.tail === "" ? "" : `, ending in <code>${esc(k.tail)}</code>`;
   const from = k.from === "file" ? `Set${tail}` : "Not set";
   const reset = k.from === "file" ? ` <button type="button" class="reset">Remove</button>` : "";
-  const label = `<label for="${id}">${esc(name)}<small>${esc(about)}</small></label>`;
-  return `<div class="set key" data-key="key.${esc(k.name)}">${label}<div class="field">${field}</div><p class="from">${from}${reset}</p><p class="err"></p></div>`;
+  return `<p class="from">${from}${reset}</p>`;
 }
 
 export function picks_html(key: string, catalog: Catalog, vendors: string[], models: string[], value: string, none: string | null, profiles: string[] = []): string {

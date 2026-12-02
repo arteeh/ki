@@ -605,7 +605,8 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .set .reset { margin-left: 4px; padding: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; cursor: pointer; }
 .set :is(.err, .warn) { margin: 6px 0 0; font-size: 13.5px; }
 .set .err, .settings .why, .owned > .why { color: var(--red); }
-.set .warn { color: var(--mid); }
+.settings .warn { color: var(--red); font-size: 13.5px; }
+.settings .warn:empty { display: none; }
 .set :is(.err, .warn):empty, .settings .why:empty { display: none; }
 .settings .save { position: sticky; bottom: 0; display: flex; gap: 12px; align-items: center; justify-content: flex-end; padding: 14px 0 max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--hair); background: var(--paper); }
 .settings .save .why { flex: 1; margin: 0; font-size: 13.5px; }
@@ -630,6 +631,16 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .mlist .grip { cursor: grab; touch-action: none; }
 @media (hover: hover) { .mlist :is(.grip, .out):is(:hover, :focus-visible) { background: var(--hover); color: var(--ink); } } @media (hover: none) { .mlist :is(.grip, .out):is(:active, :focus-visible) { background: var(--hover); color: var(--ink); } }
 .set .field .madd, .set .madd { box-sizing: border-box; width: 100%; height: 40px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 9px; background: var(--paper); color: var(--ink); font: 16px var(--sans); }
+.models-dialog { width: min(440px, calc(100vw - 32px)); max-height: min(580px, 85dvh); padding: 18px; border: 1px solid var(--frame); border-radius: 14px; background: var(--paper); color: var(--ink); }
+.models-dialog[open] { display: flex; flex-direction: column; gap: 12px; }
+.models-dialog::backdrop { background: rgb(0 0 0 / .4); }
+.models-dialog .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.models-dialog h2 { margin: 0; font-size: 18px; }
+.models-dialog input { flex: none; padding: 10px; border: 1px solid var(--frame); border-radius: 8px; background: var(--paper); color: inherit; font: inherit; font-size: 16px; }
+.models-dialog .model-results { overflow-y: auto; overscroll-behavior: contain; }
+.models-dialog .model-results button { display: block; width: 100%; padding: 10px; min-height: 44px; text-align: left; color: inherit; overflow-wrap: anywhere; }
+.models-dialog .model-results button:is(:hover, :focus-visible):enabled { background: var(--hover); }
+.models-dialog .model-results button:disabled { color: var(--soft); }
 .profiles .pnew { margin-top: 6px; }
 @media (pointer: coarse) { .mlist :is(.grip, .out), .set.block .mlist :is(.grip, .out) { width: 44px; height: 44px; } .set.block .mlist li { min-height: 44px; } .set .field .madd, .set .madd, .set.block .madd, .set.block .set .field input { height: 44px; } .set.block .opt { min-height: 44px; } }
 
@@ -669,10 +680,4 @@ body.tree { height: 100dvh; } html:has(> body.tree) { overscroll-behavior-y: con
 body.account header :is(.who, .brain, .timers, .imping) { display: none !important; }
 ::view-transition-group(root) { animation-duration: 150ms; animation-timing-function: ease-out; }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 150ms; animation-timing-function: ease-out; }
-html[data-move=in]::view-transition-new(root) { animation-name: move-in; }
-html[data-move=in]::view-transition-old(root) { animation-name: none; }
-html[data-move=out]::view-transition-old(root) { z-index: 1; animation-name: move-out; }
-html[data-move=out]::view-transition-new(root) { animation-name: none; }
-@keyframes move-in { from { opacity: 0; transform: translateX(32px); } }
-@keyframes move-out { to { opacity: 0; transform: translateX(32px); } }
 @media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
