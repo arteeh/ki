@@ -104,6 +104,9 @@ let KEPT: string[] = [];
 
 export const RELOADED = new Set<() => void>();
 
+// what config_said told already
+const SAID = new Set<string>();
+
 const MADE = config_start();
 
 export const OFFER: Offer = MADE.offer;
@@ -391,11 +394,24 @@ function config_run(key: string, text: string, offer: Offer): Pick {
   }
   const [vendor, model, effort, speed] = text.split(":");
   const pick = Pick.read({ vendor, model, effort, speed }, offer);
-  if (pick === null) {
-    const why = Pick.refused({ vendor, model, effort }, offer);
-    throw new Error("config: " + key + (why === null ? " is no vendor:model:effort:speed or profile offered here: " + text : ": " + why));
+  if (pick !== null) {
+    return pick;
   }
-  return pick;
+  // one an older Ki or a list since made, at an effort or speed its model
+  // no longer has (#229): at the closest it has
+  const mended = Pick.mend({ vendor, model, effort: effort ?? "", speed: speed ?? "" }, offer);
+  if (mended !== null) {
+    config_said("ki: config " + key + " " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
+    return mended;
+  }
+  throw new Error("config: " + key + " is no vendor:model:effort:speed or profile offered here: " + text);
+}
+
+function config_said(text: string): void {
+  if (!SAID.has(text)) {
+    SAID.add(text);
+    console.error(text);
+  }
 }
 
 function config_profiles(file: Record<string, unknown>, offer: Offer): Record<string, Fall[]> {
@@ -416,14 +432,15 @@ function config_fall(name: string, f: string, offer: Offer): Fall {
   const parts = f.split(":");
   const [vendor, label, effort, speed] = parts as [Vendor, string, string?, string?];
   const model = offer.vendors.includes(vendor) && offer.models.includes(label) ? Pick.model(offer.catalog, vendor, label) : undefined;
-  const bad = parts.length > 4 || (speed !== undefined && !model?.speeds.includes(speed));
-  if (model === undefined || bad) {
+  if (model === undefined || parts.length > 4) {
     throw new Error("config: profile " + JSON.stringify(name) + " has no vendor:model[:effort[:speed]] offered here: " + f);
   }
-  if (effort !== undefined && !Pick.offers(model, effort)) {
-    throw new Error("config: profile " + JSON.stringify(name) + ": " + Pick.no_effort(model, effort));
+  // an effort or speed its model no longer has: its own (#229)
+  const keeps = (effort === undefined || Pick.takes(model, effort)) && (speed === undefined || model.speeds.includes(speed) || !model.known);
+  if (!keeps) {
+    config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + " isn't offered as it is: it runs at " + label + "'s own effort and speed");
   }
-  return { vendor, model, effort, speed };
+  return keeps ? { vendor, model, effort, speed } : { vendor, model };
 }
 
 function config_vendors(text: string): Vendor[] {
@@ -546,26 +563,43 @@ export function config_lists(now: Lists, gone: string[]): void {
   Object.assign(LISTS, now);
   write_whole(LISTS_PATH, JSON.stringify(LISTS) + "\n");
   if (gone.length > 0) {
-    const next = { ...config_file() };
-    const left = (text: string) => !gone.includes(text.split(":")[1] ?? "");
-    if (next.models !== undefined) {
-      next.models = config_models(config_str(next.models) ?? "").filter((m) => !gone.includes(m)).join();
+    const file = config_file();
+    const next = config_repair({ ...file, models: config_models(config_value(file, "models")).filter((m) => !gone.includes(m)).join() });
+    try {
+      config_make(next);
+      write_whole(FILE_PATH, JSON.stringify(next, null, 2) + "\n", fs.existsSync(FILE_PATH) ? fs.statSync(FILE_PATH).mode & 0o777 : 0o600);
+    } catch (err) {
+      console.error("ki: " + gone.join(", ") + " left the lists of models, but config.json keeps naming them: " + err_why(err));
     }
-    for (const key of ["pick", "compactor"]) {
-      if (typeof next[key] === "string" && !left(next[key])) {
-        delete next[key];
-      }
-    }
-    if (rec(next.profiles)) {
-      next.profiles = Object.fromEntries(Object.entries(next.profiles).map(([name, list]) => [name, items(list).map(String).filter(left)]).filter(([, list]) => list.length > 0));
-    }
-    write_whole(FILE_PATH, JSON.stringify(next, null, 2) + "\n", fs.existsSync(FILE_PATH) ? fs.statSync(FILE_PATH).mode & 0o777 : 0o600);
   }
   try {
     config_reload();
   } catch (err) {
     console.error("ki: the lists of models changed, but " + err_why(err));
   }
+}
+
+// what names a model the user no longer has, or a profile no longer there,
+// goes: from each profile, and the pick and compactor, which then are the
+// defaults (#229)
+export function config_repair(file: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...file };
+  const models = config_models(config_value(next, "models"));
+  const has = (text: string) => models.includes(text.split(":")[1]?.trim() ?? "");
+  if (rec(next.profiles)) {
+    next.profiles = Object.fromEntries(Object.entries(next.profiles).map(([name, list]): [string, string[]] => [name, items(list).map(String).filter(has)]).filter(([, list]) => list.length > 0));
+  }
+  const profiles = rec(next.profiles) ? next.profiles : {};
+  if (Object.keys(profiles).length === 0) {
+    delete next.profiles;
+  }
+  for (const key of ["pick", "compactor"]) {
+    const text = config_str(next[key])?.trim() ?? "";
+    if (text !== "" && !(text.includes(":") ? has(text) : Object.hasOwn(profiles, text))) {
+      delete next[key];
+    }
+  }
+  return next;
 }
 
 function config_lists_read(): Lists {

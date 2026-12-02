@@ -117,13 +117,15 @@ const WEEK = 7 * 86400e3;
 
 // how long an API vendor keeps a cache entry unused, in ms, as single flight
 // counts it (the plans' harnesses cache on their own): claude-api's marks
-// are an hour's (Anthropic.ts HOUR), OpenAI's default is 30 minutes,
-// OpenRouter's an hour's (OpenAI.ts router_body)
+// are an hour's (Anthropic.ts HOUR), OpenAI's default is 30 minutes;
+// OpenRouter's an hour for Anthropic's models (OpenAI.ts router_body), for
+// the others as long as their providers keep one, five minutes at least
 const TTL: Partial<Record<Vendor, number>> = {
   "claude-api"     : 3600e3,
   "openai-api"     : 1800e3,
-  "openrouter-api" : 3600e3,
+  "openrouter-api" : 300e3,
 };
+const ROUTED_HOUR = /^anthropic\//;
 
 const PREFIXES = new Map<string, Prefix>();
 
@@ -403,14 +405,14 @@ export namespace AskAI {
   export function prefix_keys(ask: Ask): string[] {
     const last = ask.blocks.slice(0, -1).findLastIndex((b) => b.mark);
     // OpenAI caches per session (OpenAI.session)
-    const head = [ask.vendor, ask.model, ask.effort, ask.speed, OpenAI.system(ask), ask.searches > 0, ask.vendor.startsWith("openai") ? OpenAI.sharer(ask) : null];
+    const head = [ask.vendor, ask.model, ask.effort, ask.speed, OpenAI.system(ask), ask.searches > 0, ask.vendor.startsWith("openai") || ask.vendor === "openrouter-api" ? OpenAI.sharer(ask) : null];
     let key = Bun.hash(JSON.stringify(head));
     return ask.blocks.slice(0, last + 1).map((b) => String((key = Bun.hash(b.text, key))));
   }
 
   export async function single_flight(ask: Ask): Promise<Flight> {
     const keys = AskAI.prefix_keys(ask);
-    const ttl = TTL[ask.vendor] ?? 0;
+    const ttl = ask.vendor === "openrouter-api" && ROUTED_HOUR.test(ask.model) ? 3600e3 : TTL[ask.vendor] ?? 0;
     for (;;) {
       const now = Date.now();
       const k = keys.findLastIndex((key) => AskAI.warm_or_writing(key, now));

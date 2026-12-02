@@ -13,8 +13,9 @@ export type Move = "model" | "effort" | "speed";
 
 // efforts: its own levels, as its vendor names them, in its order; effort:
 // the one its vendor uses when a request names none; input: the most
-// tokens a request's input may hold, the room the context meter measures
-type Model = { label: string; id: string; speeds: string[]; efforts: string[]; effort: string; input: number };
+// tokens a request's input may hold, the room the context meter measures;
+// known: a list has it (else what it offers is UNKNOWN's, till one does)
+type Model = { label: string; id: string; speeds: string[]; efforts: string[]; effort: string; input: number; known: boolean };
 
 // what each vendor offers of the models the user has on, as its lists say
 // (#229): built by build, in the order of the user's models
@@ -26,8 +27,8 @@ export type Offer = { vendors: Vendor[]; models: string[]; profiles?: Record<str
 export type Fall = { vendor: Vendor; model: Model; effort?: string; speed?: string };
 
 // a model as a vendor's list has it (Catalog.ts): label: Ki's name for it;
-// fast: Claude Code offers fast mode on it; zdr: false on an OpenRouter
-// model with no Zero Data Retention endpoint
+// fast: Claude Code offers fast mode on it; zdr: whether an OpenRouter
+// model has a Zero Data Retention endpoint
 export type Listed = { label: string; id: string; efforts: string[]; effort: string; input: number; fast?: boolean; zdr?: boolean };
 
 // the lists as last read: each route's own, where it has one, and
@@ -119,14 +120,16 @@ export namespace Pick {
         return [];
       }
       const twin = VENDORS.filter((w) => COMPANY[w] === COMPANY[v]).map((w) => lists.own[w]?.find((m) => m.label === label)).find((m) => m !== undefined);
-      const meta = mine ?? (v === "openrouter-api" ? lists.router.find((m) => m.label === label) : Pick.routed(COMPANY[v], label, lists)) ?? twin ?? { label, id: label, ...UNKNOWN };
-      if (v === "openrouter-api" && zdr && meta.zdr === false) {
+      const listed = mine ?? (v === "openrouter-api" ? lists.router.find((m) => m.label === label) : Pick.routed(COMPANY[v], label, lists)) ?? twin;
+      const meta = listed ?? { label, id: label, ...UNKNOWN };
+      // (a model not known to have a Zero Data Retention endpoint has none)
+      if (v === "openrouter-api" && zdr && meta.zdr !== true) {
         return [];
       }
       const fast = v === "claude-api" && lists.own["claude-sub"]?.find((m) => m.label === label)?.fast === true;
       const speeds = v === "openai-api" ? SPEEDS : v === "openai-sub" || fast ? ["slow", "fast"] : ["slow"];
       const id = mine?.id ?? (COMPANY[v] === "anthropic" ? "claude-" + label.replace(/\./g, "-") : label);
-      return [{ label, id, speeds, efforts: meta.efforts, effort: meta.effort, input: meta.input || UNKNOWN.input }];
+      return [{ label, id, speeds, efforts: meta.efforts, effort: meta.effort, input: meta.input || UNKNOWN.input, known: listed !== undefined }];
     })]));
   }
 
@@ -135,7 +138,7 @@ export namespace Pick {
   // endpoint while zdr is on
   export function known(lists: Lists, company: Company, zdr: boolean): Listed[] {
     if (company === "openrouter") {
-      return lists.router.filter((m) => !zdr || m.zdr !== false);
+      return lists.router.filter((m) => !zdr || m.zdr === true);
     }
     const own = VENDORS.filter((v) => COMPANY[v] === company).flatMap((v) => lists.own[v] ?? []);
     const prefix = ROUTED[company];
@@ -252,17 +255,35 @@ export namespace Pick {
     const [profile, effort, speed, label] = [get(x, "profile"), get(x, "effort"), get(x, "speed"), get(x, "model")];
     if (profile !== undefined) {
       const first = typeof profile === "string" ? Pick.first(profile, offer) : undefined;
-      return typeof profile === "string" && first !== undefined && typeof effort === "string" && Pick.offers(first.model, effort) ? Pick.profile(profile, offer, effort, String(speed)) : null;
+      return typeof profile === "string" && first !== undefined && typeof effort === "string" && Pick.takes(first.model, effort) ? Pick.profile(profile, offer, effort, String(speed)) : null;
     }
     const vendor = offer.vendors.find((v) => v === get(x, "vendor"));
     if (vendor === undefined || typeof label !== "string" || !offer.models.includes(label)) {
       return null;
     }
     const model = Pick.model(offer.catalog, vendor, label);
-    if (model === undefined || typeof effort !== "string" || !Pick.offers(model, effort) || typeof speed !== "string" || !model.speeds.includes(speed)) {
+    if (model === undefined || typeof effort !== "string" || !Pick.takes(model, effort) || typeof speed !== "string" || !(model.speeds.includes(speed) || (!model.known && SPEEDS.includes(speed)))) {
       return null;
     }
     return { vendor, model: label, effort, speed };
+  }
+
+  // an effort a pick of it keeps: one it offers; for one no list has yet,
+  // any effort, kept as it was picked till a list says (#229)
+  export function takes(model: Model, effort: string): boolean {
+    return Pick.offers(model, effort) || (!model.known && (effort === "" || LEVELS.includes(effort)));
+  }
+
+  // a pick its model no longer takes as it is, at the closest effort and
+  // the fastest speed up to its own that the model offers
+  export function mend(x: { vendor: string; model: string; effort: string; speed: string }, offer: Offer): Pick | null {
+    const vendor = offer.vendors.find((v) => v === x.vendor);
+    const model = vendor === undefined || !offer.models.includes(x.model) ? undefined : Pick.model(offer.catalog, vendor, x.model);
+    if (vendor === undefined || model === undefined) {
+      return null;
+    }
+    const on = Pick.on({ vendor, model: model.label, effort: x.effort, speed: SPEEDS.includes(x.speed) ? x.speed : "slow" }, vendor, model);
+    return { ...on, effort: closest(model, x.effort) };
   }
 
   // a profile's is its first model's, which its pick names, as if that
@@ -291,7 +312,7 @@ export namespace Pick {
   export function refused(x: unknown, offer: Offer): string | null {
     const model = Pick.named_model(x, offer);
     const effort = get(x, "effort");
-    return model !== undefined && typeof effort === "string" && !Pick.offers(model, effort) ? Pick.no_effort(model, effort) : null;
+    return model !== undefined && typeof effort === "string" && !Pick.takes(model, effort) ? Pick.no_effort(model, effort) : null;
   }
 
   // one saved by an older Ki at an effort its model doesn't have loads at

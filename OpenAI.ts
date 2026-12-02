@@ -239,14 +239,17 @@ export namespace OpenAI {
     return { text: str(get(out, "text")) };
   }
 
-  // OpenRouter's Responses API (#229): no speeds, no search; its cache an
-  // hour where the model's provider keeps one that long; with Zero Data
-  // Retention on, only endpoints that keep nothing
+  // OpenRouter's Responses API (#229): no speeds, no search; the most it
+  // writes its provider's own (Ki's MAX may be more than a small model's
+  // whole context); its cache an hour where the model's provider keeps one
+  // that long; one session for a conversation and role, which OpenRouter
+  // routes to the provider that has its cache, unless that one fails; with
+  // Zero Data Retention on, only endpoints that keep nothing
   export function router_body(ask: Ask, items: Item[], tools: Tool[], max: number) {
-    const { service_tier: _, prompt_cache_options: __, include: ___, max_tool_calls: ____, reasoning: _____, input, ...rest } = OpenAI.body({ ...ask, speed: "slow", searches: 0 }, items, tools, max);
+    const { service_tier: _, prompt_cache_options: __, include: ___, max_tool_calls: ____, reasoning: _____, max_output_tokens: ______, input, ...rest } = OpenAI.body({ ...ask, speed: "slow", searches: 0 }, items, tools, max);
     const unmarked = JSON.parse(JSON.stringify(input, (k, v: unknown) => (k === "prompt_cache_breakpoint" ? undefined : v))) as unknown[];
     const reasoning = ask.effort === "" && ask.minds !== true ? undefined : { effort: ask.effort === "" ? undefined : ask.effort, summary: ask.minds === true ? "auto" : undefined };
-    return { ...rest, input: unmarked, reasoning, cache_control: { type: "ephemeral", ttl: "1h" }, provider: config.ZDR ? { zdr: true } : undefined };
+    return { ...rest, input: unmarked, reasoning, session_id: OpenAI.session(ask), cache_control: { type: "ephemeral", ttl: "1h" }, provider: config.ZDR ? { zdr: true } : undefined };
   }
 
   export const router: Wire<State, Event> = {

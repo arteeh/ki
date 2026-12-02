@@ -172,7 +172,7 @@ function row_make(row: View.Row): string {
         return `<div class="block one" data-a="${row.id}"><div>${esc(row.text)}</div></div>`;
       }
       const act = act_html({ $: row.rows === null ? "Open" : "Shut", id: row.id, n: row.n });
-      const head = `<summary${act}><span class="ic" aria-hidden="true">🧠</span><i class="lv" title="${row.msgs} messages">${row.msgs}x</i><span class="arg">${esc(row.text)}</span></summary>`;
+      const head = `<summary${act}><span class="ic" aria-hidden="true">🧠</span><b title="${row.msgs} messages">${row.msgs}x</b><span class="arg">${esc(row.text)}</span></summary>`;
       const rows = (row.rows ?? []).map(row_html).join("");
       return `<details class="msg tool line mem"${row.rows === null ? "" : " open"} data-a="${row.id}">${head}<div class="full"><p class="call">${esc(row.full)}</p>${rows}</div></details>`;
     }
@@ -427,9 +427,11 @@ const GROUPS: Array<[string, string[]]> = [
 // the server's settings, each saved as it's changed (#125)
 export function settings_html(page: Page): string {
   const rows = new Map(page.settings.filter((r) => r.web && r.from !== "env").map((r) => [r.key, r]));
+  // the blocks show what the server's environment sets too, unchangeable
+  const all = new Map(page.settings.filter((r) => r.web).map((r) => [r.key, r]));
   const group = ([title, keys]: [string, string[]]) => {
     const shown = keys.flatMap((k) => rows.get(k) ?? []);
-    const blocks = title === "Models" && rows.has("vendors") && rows.has("models") ? `<div class="blocks">${COMPANIES.map((b) => company_html(b, page, rows.get("vendors")?.value ?? "", rows.get("zdr") ?? null)).join("")}</div><p class="warn"></p>` : "";
+    const blocks = title === "Models" && all.has("vendors") && all.has("models") ? `<div class="blocks">${COMPANIES.map((b) => company_html(b, page, all)).join("")}</div><p class="warn"></p>` : "";
     return shown.length === 0 && blocks === "" ? "" : section_html(title, blocks + shown.map(setting_html).join(""));
   };
   const placed = Object.values(VENDOR_KEY);
@@ -442,28 +444,36 @@ export function settings_html(page: Page): string {
 }
 
 // a company's block: each route's box, a plan's sign-in, an API's key;
-// OpenRouter's Zero Data Retention; its list of models (main.ts fills it)
-function company_html(b: (typeof COMPANIES)[number], page: Page, vendors: string, zdr: Row | null): string {
-  const on = list(vendors);
+// OpenRouter's Zero Data Retention; its list of models (main.ts fills it).
+// What the server's environment sets shows, and can't be changed here
+function company_html(b: (typeof COMPANIES)[number], page: Page, all: Map<string, Row>): string {
+  const vendors = all.get("vendors");
+  const zdr = all.get("zdr") ?? null;
+  const on = list(vendors?.value ?? "");
+  const locked = (r: Row | null | undefined) => (r?.from === "env" ? " disabled" : "");
   const route = ([v, name]: [Vendor, string]) => {
-    const box = `<label class="opt" title="${v}"><input type="checkbox" name="vendors" value="${v}"${on.includes(v) ? " checked" : ""}> ${esc(name)}</label>`;
+    const box = `<label class="opt" title="${v}"><input type="checkbox" name="vendors" value="${v}"${on.includes(v) ? " checked" : ""}${locked(vendors)}> ${esc(name)}</label>`;
     const key = page.keys.find((k) => k.name === VENDOR_KEY[v]);
     const login = SIGN_IN[v];
     const how = key !== undefined ? (key.from === "env" ? `<p class="from">Set by ${esc(key.env)} on the server</p>` : key_html(key)) : login === undefined ? "" : `<p class="from">${page.usable.includes(v) ? "Signed in" : "Sign in: <code>" + esc(login) + "</code> on the server"}</p>`;
     return `<div class="route">${box}${how}</div>`;
   };
-  const zdr_box = b.company !== "openrouter" || zdr === null ? "" : `<div class="set zdr" data-key="zdr"><label class="opt"><input type="checkbox" name="zdr" value="on"${zdr.value === "off" ? "" : " checked"}> Zero Data Retention</label><p class="from">Only providers that keep nothing of a request; models with none are greyed out.</p><p class="err"></p></div>`;
-  return `<div class="set block" data-key="vendors models" data-company="${b.company}"><p class="label">${esc(b.title)}</p>${b.routes.map(route).join("")}${zdr_box}<div class="mwrap" data-l="m:${b.company}"></div><p class="err"></p></div>`;
+  const zdr_box = b.company !== "openrouter" || zdr === null ? "" : `<div class="set zdr" data-key="zdr"><label class="opt"><input type="checkbox" name="zdr" value="on"${zdr.value === "off" ? "" : " checked"}${locked(zdr)}> Zero Data Retention</label><p class="from">${zdr.from === "env" ? "Set by " + esc(zdr.env) + " on the server. " : ""}Only providers that keep nothing of a request; models with none are greyed out.</p><p class="err"></p></div>`;
+  const set_by = (r: Row | undefined) => (r?.from === "env" ? `<p class="from">${esc(r.key === "vendors" ? "Routes" : "Models")} set by ${esc(r.env)} on the server</p>` : "");
+  return `<div class="set block" data-key="vendors models" data-company="${b.company}"><p class="label">${esc(b.title)}</p>${set_by(vendors)}${b.routes.map(route).join("")}${zdr_box}<div class="mwrap" data-l="m:${b.company}"></div>${set_by(all.get("models"))}<p class="err"></p></div>`;
 }
 
 // one list of models, a block's or a profile's: a grip to drag each (or
 // its arrow keys), × to remove it, and Add model, a field that offers
-// the models add names as it is typed in; off: greyed out, not offered
-export function mlist_html(key: string, items: Array<{ value: string; text: string; small?: string; off?: boolean }>, add: Array<{ value: string; text: string }>): string {
-  const one = (m: (typeof items)[number], j: number) => `<li data-j="${j}"${m.off === true ? ` class="off" title="Not offered: it has no Zero Data Retention endpoint"` : ""}><button type="button" class="grip" data-l="${esc(key)}" data-j="${j}" aria-label="Move ${esc(m.text)}">⠿</button><span>${esc(m.text)}${m.small === undefined ? "" : ` <small>${esc(m.small)}</small>`}</span><button type="button" class="out" data-l="${esc(key)}" data-j="${j}" aria-label="Remove ${esc(m.text)}">×</button></li>`;
+// the models add names as it is typed in; off: greyed out, not offered;
+// locked: set on the server, shown only
+export function mlist_html(key: string, items: Array<{ value: string; text: string; small?: string; off?: boolean }>, add: Array<{ value: string; text: string }>, locked = false): string {
+  const grip = (m: (typeof items)[number], j: number) => (locked ? "" : `<button type="button" class="grip" data-l="${esc(key)}" data-j="${j}" aria-label="Move ${esc(m.text)}">⠿</button>`);
+  const out = (m: (typeof items)[number], j: number) => (locked ? "" : `<button type="button" class="out" data-l="${esc(key)}" data-j="${j}" aria-label="Remove ${esc(m.text)}">×</button>`);
+  const one = (m: (typeof items)[number], j: number) => `<li data-j="${j}"${m.off === true ? ` class="off" title="Not offered: it has no Zero Data Retention endpoint"` : ""}>${grip(m, j)}<span>${esc(m.text)}${m.small === undefined ? "" : ` <small>${esc(m.small)}</small>`}</span>${out(m, j)}</li>`;
   const id = "add-" + key.replace(/[^a-z0-9]/gi, "-");
   const options = add.map((a) => `<option value="${esc(a.value)}">${esc(a.text)}</option>`).join("");
-  return `<ol class="mlist">${items.map(one).join("")}</ol><input class="madd" data-l="${esc(key)}" list="${id}" placeholder="Add model" aria-label="Add model" spellcheck="false" autocapitalize="off" autocomplete="off"><datalist id="${id}">${options}</datalist>`;
+  return `<ol class="mlist">${items.map(one).join("")}</ol>` + (locked ? "" : `<input class="madd" data-l="${esc(key)}" list="${id}" placeholder="Add model" aria-label="Add model" spellcheck="false" autocapitalize="off" autocomplete="off"><datalist id="${id}">${options}</datalist>`);
 }
 
 // what a block offers to add: its company's models the lists name, not in

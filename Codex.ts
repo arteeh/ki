@@ -23,7 +23,8 @@ import { VERSION } from "./Update.ts";
 // a thread's: its notifications, and the tool calls it asks Ki to run
 type Hear = { note: (m: Msg) => void; call: (p: DynamicToolCallParams) => Promise<DynamicToolCallResponse> };
 
-// pool: its threads; threads: those in a turn, by id
+// pool: its threads; threads: those in a turn, by id; turns: how many run
+// now; retired: a sign-in changed, so it ends once they did
 type App = {
   call    : <T>(method: string, params: unknown) => Promise<T>;
   pool    : Thread[];
@@ -32,10 +33,12 @@ type App = {
   exited  : Promise<void>;
   kill    : () => void;
   auth    : number;
+  turns   : number;
+  retired : boolean;
 };
 
-// key: what the thread was started with; who: the agent it's for; turns:
-// how many it ran
+// key: what the thread was started with; who: the agent (of its chat, in
+// its role) it's for, the only one it serves; turns: how many it ran
 type Thread = { id: string; key: string; who: string; busy: boolean; turns: number };
 
 type Out = Partial<End> & { limit?: { usage: boolean; why: string } };
@@ -90,7 +93,8 @@ const DIED = "Codex ended early";
 // old is deleted with them, and the next call starts a new one
 const TURNS = 50;
 
-// no word on a turn this long: it's given up
+// no word on a turn this long, while none of Ki's tools runs for it: it's
+// given up
 const IDLE = 1200e3;
 
 const DEVICE = 15 * 60e3;
@@ -116,12 +120,14 @@ export namespace Codex {
   }
 
   // the server's app server, started again if it ended or the sign-in
-  // changed; its first start deletes the threads an earlier one left
+  // changed (the one before ends once its turns did); its first start
+  // deletes the threads an earlier one left
   export async function app(): Promise<App> {
     const was = STATE.app === null ? null : await STATE.app.catch(() => null);
     if (was !== null && was.auth !== Codex.auth_time()) {
-      was.kill();
       STATE.app = null;
+      was.retired = true;
+      Codex.done_with(was);
     }
     if (STATE.app === null) {
       const clean = !STATE.cleaned;
@@ -155,7 +161,7 @@ export namespace Codex {
     };
     const { call, notify, exited } = json_rpc(proc, heard, (m) => Codex.answer(threads, m));
     void exited.then(() => threads.forEach((t) => t.note({ method: "ki/exited" })));
-    const app: App = { call, pool: [], threads, notes, exited, kill: () => proc.kill(), auth };
+    const app: App = { call, pool: [], threads, notes, exited, kill: () => proc.kill(), auth, turns: 0, retired: false };
     try {
       const init: InitializeParams = { clientInfo: { name: "ki", title: "Ki", version: VERSION }, capabilities: { experimentalApi: true, requestAttestation: false } };
       await call("initialize", init);
@@ -165,6 +171,15 @@ export namespace Codex {
       throw err;
     }
     return app;
+  }
+
+  // a retired app server with no turn left: its threads deleted, ended
+  export function done_with(app: App): void {
+    if (!app.retired || app.turns > 0) {
+      return;
+    }
+    const deleted = Promise.all(app.pool.map((t) => app.call("thread/delete", { threadId: t.id }).catch(() => {})));
+    void Promise.race([deleted, Bun.sleep(5e3)]).then(app.kill);
   }
 
   // what Ki answers Codex's requests: a thread's tool call runs; every
@@ -242,11 +257,24 @@ export namespace Codex {
     if (signal.aborted) {
       return {};
     }
+    app.turns += 1;
+    try {
+      return await Codex.on_thread(app, ask, tools, emit, log, signal, limit, acted, fresh);
+    } finally {
+      app.turns -= 1;
+      Codex.done_with(app);
+    }
+  }
+
+  // a thread that isn't back at its start cleanly (a turn that hung, ended
+  // with its app server, or whose revert failed) is deleted, never used again
+  export async function on_thread(app: App, ask: Ask, tools: Tool[], emit: Emit, log: (ev: Event) => void, signal: AbortSignal, limit: Limit, acted: { v: boolean }, fresh: () => void): Promise<Partial<End>> {
     const thread = await Codex.thread(app, ask, tools);
     const say = await AskAI.steered(ask);
     const whole = [...ask.blocks, ...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs }])].filter((b) => b.text !== "");
     let input = Codex.input(whole);
     let first: string | null = null;
+    let clean = true;
     try {
       for (;;) {
         const guarded = await Limit.guard(limit, "openai-sub", acted.v);
@@ -256,7 +284,10 @@ export namespace Codex {
         if (signal.aborted) {
           return {};
         }
-        const got = await Codex.turn(app, thread, ask, input, emit, log, signal, acted, fresh);
+        const got = await Codex.turn(app, thread, ask, tools, input, emit, log, signal, acted, fresh).catch((err: unknown) => {
+          clean = false;
+          throw err;
+        });
         first ??= got.turn;
         if (got.out.limit === undefined) {
           return got.out;
@@ -271,12 +302,19 @@ export namespace Codex {
         if (acted.v) {
           input = Codex.input([{ text: AskAI.labeled({ text: Prompts.prompt("go-on"), imgs: [], from: Prompts.sender("ki") }), mark: false }]);
         } else {
-          await Codex.revert(app, thread, first);
+          const back = await Codex.revert(app, thread, first);
           first = null;
+          if (!back) {
+            throw new Gone(DIED);
+          }
         }
       }
     } finally {
-      await (first === null ? Promise.resolve() : Codex.revert(app, thread, first));
+      if (first !== null) {
+        await Codex.revert(app, thread, first);
+      } else if (!clean) {
+        Codex.drop(app, thread);
+      }
       thread.busy = false;
       thread.turns += 1;
       if (thread.turns >= TURNS) {
@@ -301,11 +339,12 @@ export namespace Codex {
     return listed.tools.map((t) => ({ name: t.name, info: t.description, schema: t.inputSchema }));
   }
 
-  // an idle thread of the agent's started as this call's would be, else a
-  // new one; its others, started otherwise, deleted
+  // an idle thread of the agent's, in its chat and role, started as this
+  // call's would be, else a new one; its others, started otherwise, deleted.
+  // A call without searches has no web search
   export async function thread(app: App, ask: Ask, tools: Tool[]): Promise<Thread> {
-    const who = OpenAI.sharer(ask);
-    const key = JSON.stringify([ask.model, OpenAI.system(ask), tools]);
+    const who = JSON.stringify([ask.server, OpenAI.sharer(ask), ask.who ?? ""]);
+    const key = JSON.stringify([who, ask.model, OpenAI.system(ask), tools, ask.searches > 0]);
     const idle = app.pool.find((t) => t.key === key && !t.busy);
     if (idle !== undefined) {
       idle.busy = true;
@@ -320,6 +359,7 @@ export namespace Codex {
       cwd              : Harness.home("codex"),
       baseInstructions : OpenAI.system(ask),
       dynamicTools     : tools.map((t) => ({ type: "function", name: t.name, description: t.info, inputSchema: t.schema })),
+      config           : ask.searches > 0 ? null : { web_search: "disabled" },
     };
     const started = await app.call<ThreadStartResponse>("thread/start", params);
     const thread = { id: started.thread.id, key, who, busy: true, turns: 0 };
@@ -332,12 +372,14 @@ export namespace Codex {
     app.call("thread/delete", { threadId: thread.id }).catch(() => {});
   }
 
-  // back to before the turn; a thread that can't be is deleted
-  export async function revert(app: App, thread: Thread, turn: string): Promise<void> {
+  // back to before the turn; a thread that can't be is deleted (false)
+  export async function revert(app: App, thread: Thread, turn: string): Promise<boolean> {
     try {
       await app.call("thread/revert", { threadId: thread.id, beforeTurnId: turn });
+      return true;
     } catch {
       Codex.drop(app, thread);
+      return false;
     }
   }
 
@@ -350,18 +392,26 @@ export namespace Codex {
   }
 
   // one turn, as it streams: its replies, reasoning, searches and tool
-  // calls (Ki's, which it runs, and Codex's own, which it only shows)
-  export async function turn(app: App, thread: Thread, ask: Ask, input: UserInput[], emit: Emit, log: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void): Promise<{ turn: string; out: Out }> {
+  // calls (Ki's, which it runs, and Codex's own, which it only shows). Only
+  // the tools it was given run, for this turn only: one still running as
+  // the turn ends is stopped, its result logged before the turn's end
+  export async function turn(app: App, thread: Thread, ask: Ask, tools: Tool[], input: UserInput[], emit: Emit, log: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void): Promise<{ turn: string; out: Out }> {
     let done = (_: Turn | null) => {};
     const ended = new Promise<Turn | null>((ok) => (done = ok));
     const replies: string[] = [];
     let failed: string | null = null;
     let id = "";
-    let idle = setTimeout(() => done(null), IDLE);
+    const calls = new AbortController();
+    const running = new Set<Promise<unknown>>();
+    let idle: Timer | undefined;
+    const quiet = () => {
+      clearTimeout(idle);
+      idle = running.size === 0 ? setTimeout(() => done(null), IDLE) : undefined;
+    };
+    quiet();
     const hear: Hear = {
       note: (m) => {
-        clearTimeout(idle);
-        idle = setTimeout(() => done(null), IDLE);
+        quiet();
         if (m.method === "ki/exited") {
           done(null);
           return;
@@ -379,12 +429,22 @@ export namespace Codex {
         Codex.heard(ask, m, emit, log, replies, fresh);
       },
       call: async (p) => {
+        if (p.turnId !== id || calls.signal.aborted || !tools.some((t) => t.name === p.tool)) {
+          return { contentItems: [{ type: "inputText", text: p.turnId !== id || calls.signal.aborted ? "This turn is over: the tool didn't run." : "No tool " + p.tool + "." }], success: false };
+        }
         acted.v = true;
         const args = p.arguments !== null && typeof p.arguments === "object" ? p.arguments : {};
         log({ $: "Entry", kind: "tool", text: p.tool + " " + JSON.stringify(args), of: p.callId });
         log({ $: "Start", of: p.callId });
         fresh();
-        const out = await Agent.call(ask.server, signal, p.tool, args).catch((err: unknown) => ({ text: signal.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [] }));
+        const stop = AbortSignal.any([signal, calls.signal]);
+        const run = Agent.call(ask.server, stop, p.tool, args).catch((err: unknown) => ({ text: stop.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [] }));
+        running.add(run);
+        quiet();
+        const out = await run.finally(() => {
+          running.delete(run);
+          quiet();
+        });
         const text = out.text || "(no output)";
         log({ $: "Entry", kind: "echo", text: (out.fail ? "error: " : "") + text, of: p.callId, imgs: out.imgs });
         if (ask.steer?.pending() === true) {
@@ -418,6 +478,8 @@ export namespace Codex {
       }
       return { turn: id, out: signal.aborted ? {} : Codex.outcome(ask, turn, replies, failed) };
     } finally {
+      calls.abort();
+      await Promise.allSettled(running);
       clearTimeout(idle);
       signal.removeEventListener("abort", stop);
       app.threads.delete(thread.id);

@@ -623,7 +623,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 @media (hover: hover) { .mlist :is(.grip, .out):is(:hover, :focus-visible) { background: var(--hover); color: var(--ink); } } @media (hover: none) { .mlist :is(.grip, .out):is(:active, :focus-visible) { background: var(--hover); color: var(--ink); } }
 .set .field .madd, .set .madd { box-sizing: border-box; width: 100%; height: 40px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 9px; background: var(--paper); color: var(--ink); font: 16px var(--sans); }
 .profiles .pnew { margin-top: 6px; }
-@media (pointer: coarse) { .mlist :is(.grip, .out) { width: 44px; height: 44px; } }
+@media (pointer: coarse) { .mlist :is(.grip, .out), .set.block .mlist :is(.grip, .out) { width: 44px; height: 44px; } .set.block .mlist li { min-height: 44px; } .set .field .madd, .set .madd, .set.block .madd, .set.block .set .field input { height: 44px; } .set.block .opt { min-height: 44px; } }
 
 body.tree { height: 100dvh; } html:has(> body.tree) { overscroll-behavior-y: contain; }
 #tree { flex: 1; min-height: 0; display: flex; flex-direction: column; }

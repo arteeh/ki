@@ -85,14 +85,15 @@ export namespace Sub {
     return "Task " + (k + 1) + (task === "" ? "" : " (" + JSON.stringify(task.length > 60 ? task.slice(0, 60) + "…" : task) + ")") + ": " + why + ". Nothing started.";
   }
 
-  // each offered model's efforts, for spawn's description
+  // each offered model's efforts, for spawn's description: sorted, so the
+  // order of the models in the picker leaves the cached tools as they were
   export function efforts(): string {
     const by = new Map<string, string[]>();
     for (const [, m] of Pick.models(config.OFFER.catalog, config.OFFER.vendors, config.OFFER.models)) {
       const levels = m.efforts.length === 0 ? "none to set" : m.efforts.join(", ");
       by.set(levels, [...new Set([...by.get(levels) ?? [], m.label])]);
     }
-    return [...by].map(([levels, labels]) => labels.join(", ") + ": " + levels).join("; ");
+    return [...by].map(([levels, labels]) => labels.sort().join(", ") + ": " + levels).sort().join("; ");
   }
 
   // why the spawner can't start a task at its effort

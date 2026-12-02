@@ -4,7 +4,7 @@ import * as path from "node:path";
 import PINS from "./harnesses.json";
 import * as config from "./Config.ts";
 import { err_why } from "./Err.ts";
-import { get, str } from "./Json.ts";
+import { get, rec, str } from "./Json.ts";
 import { Machine } from "./Machine.ts";
 import { VERSION } from "./Update.ts";
 
@@ -12,12 +12,15 @@ import { VERSION } from "./Update.ts";
 // harnesses/<name>/<version>/, its sign-in and state in harnesses/<name>/home,
 // downloaded from the vendor the first time it's needed, at the version
 // harnesses.json pins (release/harnesses.js), checked against the sha256
-// pinned there and against the vendor's own checksum or signature
+// pinned there and against the vendor's own checksum or signature (Codex
+// signs only its Linux builds: on macOS and Windows the pinned sha256 is
+// all). A version is run only while all its files are as checked then
 
 type Name = "claude" | "codex" | "agy";
 
-// as: a program beside the harness's own, under this name
-type File = { url: string; sha256: string; sha512?: string; sigstore?: string; as?: string };
+// out: the sha256 of the program as installed (unpacked); as: a program
+// beside the harness's own, under this name
+type File = { url: string; sha256: string; out: string; sha512?: string; sigstore?: string; as?: string };
 
 type Pin = { version: string; files: Partial<Record<string, File[]>> };
 
@@ -39,9 +42,15 @@ const FRESH = 60e3;
 const AGAIN = 600e3;
 const IDLE = 60e3;
 
+// what each version's install checked its files to be
+const SUMS = "ki.json";
+
 const LOADING = new Map<Name, Promise<string>>();
 const FAILED = new Map<Name, { at: number; err: Error }>();
 const PRUNED = new Set<Name>();
+
+// the sha256 of files read already, while they stay the same file
+const HASHED = new Map<string, { at: string; sum: string }>();
 
 export namespace Harness {
 
@@ -82,8 +91,8 @@ export namespace Harness {
   export async function load(name: Name, say: (text: string) => void): Promise<string> {
     const { version } = Harness.pin(name);
     const bin = Harness.exe(name, version);
-    const failed = fs.existsSync(bin) ? null : await Harness.fetched(name, say);
-    const old = failed === null ? null : Harness.older(name);
+    const failed = await Harness.intact(name, version) ? null : await Harness.fetched(name, say);
+    const old = failed === null ? null : await Harness.older(name);
     if (failed !== null && old === null) {
       throw failed.err;
     }
@@ -116,13 +125,74 @@ export namespace Harness {
     }
   }
 
-  // the newest other version here
-  export function older(name: Name): string | null {
+  // the newest other version here whose files are as its install checked
+  export async function older(name: Name): Promise<string | null> {
     const dir = path.join(config.HARNESSES, name);
-    const all = fs.existsSync(dir) ? fs.readdirSync(dir).filter((v) => v !== "home" && !v.includes(".part-")) : [];
-    const here = all.map((v) => Harness.exe(name, v)).filter((bin) => fs.existsSync(bin));
-    here.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-    return here[0] ?? null;
+    const all = fs.existsSync(dir) ? fs.readdirSync(dir).filter((v) => v !== "home" && v !== Harness.pin(name).version && /^\d+(\.\d+)*$/.test(v)) : [];
+    const parts = (v: string) => v.split(".").map(Number);
+    all.sort((a, b) => {
+      const [x, y] = [parts(a), parts(b)];
+      const k = x.findIndex((n, i) => n !== (y[i] ?? -1));
+      return k === -1 ? y.length - x.length : (y[k] ?? -1) - x[k];
+    });
+    for (const v of all) {
+      if (await Harness.intact(name, v)) {
+        return Harness.exe(name, v);
+      }
+    }
+    return null;
+  }
+
+  // whether a version's files are all here as checked: the pinned one's
+  // as harnesses.json has them, another's as its install kept them (SUMS)
+  export async function intact(name: Name, version: string): Promise<boolean> {
+    const dir = path.join(config.HARNESSES, name, version);
+    let kept: unknown = null;
+    try {
+      kept = JSON.parse(fs.readFileSync(path.join(dir, SUMS), "utf8"));
+    } catch {}
+    const pinned = version === Harness.pin(name).version ? Harness.sums(name) : null;
+    const want = pinned ?? Object.fromEntries(Object.entries(rec(get(kept, "files")) ? get(kept, "files") as object : {}).filter((e): e is [string, string] => typeof e[1] === "string"));
+    if (want === null || !Object.hasOwn(want, path.basename(Harness.exe(name, version))) || Object.keys(want).some((f) => f !== path.basename(f))) {
+      return false;
+    }
+    for (const [f, sum] of Object.entries(want)) {
+      if (await Harness.sha256(path.join(dir, f)) !== sum) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // the pinned version's files for this computer, by name, and the sha256
+  // of each installed; null if it has none
+  export function sums(name: Name): Record<string, string> | null {
+    const all = Harness.pin(name).files[Harness.platform()];
+    return all === undefined ? null : Object.fromEntries(all.map((f) => [Harness.file_name(name, f), f.out]));
+  }
+
+  export function file_name(name: Name, file: File): string {
+    return (file.as ?? ABOUT[name].exe) + (WIN ? ".exe" : "");
+  }
+
+  // a file's sha256, "" if it can't be read; read again once it changed
+  export async function sha256(file: string): Promise<string> {
+    const st = fs.statSync(file, { throwIfNoEntry: false, bigint: true });
+    if (st === undefined || !st.isFile()) {
+      return "";
+    }
+    const at = [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
+    const was = HASHED.get(file);
+    if (was?.at === at) {
+      return was.sum;
+    }
+    const hash = new Bun.CryptoHasher("sha256");
+    for await (const chunk of Bun.file(file).stream()) {
+      hash.update(chunk);
+    }
+    const sum = hash.digest("hex");
+    HASHED.set(file, { at, sum });
+    return sum;
   }
 
   export async function install(name: Name, say: (text: string) => void): Promise<void> {
@@ -138,9 +208,10 @@ export namespace Harness {
     fs.rmSync(tmp, { recursive: true, force: true });
     fs.mkdirSync(tmp, { recursive: true, mode: 0o700 });
     try {
+      const sums: Record<string, string> = {};
       for (const file of all) {
         const host = new URL(file.url).host;
-        const to = path.join(tmp, file.as === undefined ? path.basename(bin) : file.as + (WIN ? ".exe" : ""));
+        const to = path.join(tmp, Harness.file_name(name, file));
         const member = file.as === undefined && file.url.endsWith(".tar.gz") ? ABOUT[name].member : undefined;
         const got_to = member === undefined ? to : path.join(tmp, "download.tar.gz");
         const got = await Harness.download(file, got_to, (size) => say("downloading " + title + (size > 0 ? " (" + Math.round(size / 1e6) + " MB)" : "") + " from " + host + "…")).catch((err: unknown) => {
@@ -153,11 +224,18 @@ export namespace Harness {
         if (member !== undefined) {
           Harness.untar(got_to, member, to);
         }
+        const out = member === undefined ? got.out : await Harness.sha256(to);
+        if (out !== file.out) {
+          throw new Error("Refused " + title + " from " + host + ": the program in it is not the one Ki " + VERSION + " pins. Nothing was installed.");
+        }
+        sums[path.basename(to)] = out;
         if (!WIN) {
           fs.chmodSync(to, 0o755);
         }
       }
-      if (!fs.existsSync(bin)) {
+      fs.writeFileSync(path.join(tmp, SUMS), JSON.stringify({ files: sums }) + "\n");
+      // (another ki may have installed it meanwhile)
+      if (!await Harness.intact(name, version)) {
         fs.rmSync(dir, { recursive: true, force: true });
         fs.renameSync(tmp, dir);
       }

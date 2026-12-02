@@ -26,14 +26,19 @@
 // first line, which a subagent going on after a restart runs on) name the
 // new ones.
 //
-// 52: the models Ki 51 offered when config.json named none are named there
-// (#229): Ki 52 knows no models of its own, only its vendors' lists. Claude
-// Code's sign-in and state move from claude-sub to harnesses/claude/home,
-// where Ki keeps the Claude Code it downloads (#215); one config.json's
-// claude_sub put elsewhere stays there, unread, and the key goes. The
-// ChatGPT plan's sign-in as the Codex app (chatgpt.json) goes, with the
-// chatgpt, chatgpt_issuer and chatgpt_url keys: it signs in through Codex
-// itself now (#197), so once more with ki serve chatgpt login.
+// 52, whether or not any chat was had (a ki that ran left a layout file):
+// the models Ki 51 offered when config.json named none are named there, and
+// the pick and compactor it took when config.json named none, so the ones
+// in use stay (#229): Ki 52 knows no models of its own, only its vendors'
+// lists. Claude Code's sign-in and state move from claude-sub (or one in
+// Ki's folder config.json's claude_sub named) to harnesses/claude/home,
+// where Ki keeps the Claude Code it downloads (#215), unless that holds one
+// already; one put elsewhere (a Claude Code of the user's own, say) or by a
+// link stays there, unread, and the key goes. The Claude Code that Ki 51
+// unpacked from itself goes. The ChatGPT plan's sign-in as the Codex app
+// (chatgpt.json) goes, with the chatgpt, chatgpt_issuer and chatgpt_url
+// keys: it signs in through Codex itself now (#197), so once more with ki
+// serve chatgpt login.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -51,9 +56,16 @@ const layout = Number((read(path.join(dir, "layout")) ?? "0").trim()) || 0;
 const agents = path.join(dir, "agents");
 const db_file = path.join(dir, "ki.db");
 const due = layout < LAYOUT && there(agents) && there(db_file);
-if (checking) process.exit(due ? 3 : 0);
+const older = layout < 52 && (due || ["layout", "claude-sub", "chatgpt.json"].some((f) => there(path.join(dir, f))));
+// (the Claude plan's sign-in moves with no server running on it)
+if (checking) process.exit(due || (older && there(path.join(dir, "claude-sub"))) ? 3 : 0);
+if (older && !due) own52();
 if (!due) {
   if (!there(path.join(dir, "layout")) && there(agents) && !there(db_file)) say(dir + " has agents but no ki.db: left as it is.");
+  if (older && !there(agents)) {
+    fs.writeFileSync(path.join(dir, "layout.new"), LAYOUT + "\n");
+    fs.renameSync(path.join(dir, "layout.new"), path.join(dir, "layout"));
+  }
   process.exit(0);
 }
 
@@ -236,8 +248,13 @@ if (layout < 47) {
   if (changed.length > 0) say("gpt-6-astra and gpt-6.1-sol are gpt-6.2-astra and gpt-6.2-sol now, in " + changed.join(", ") + ".");
 }
 
-// 52: Ki 51's models, where config.json named none; Claude Code's sign-in
-if (layout < 52) {
+if (older) own52();
+
+fs.writeFileSync(path.join(dir, "layout.new"), LAYOUT + "\n");
+fs.renameSync(path.join(dir, "layout.new"), path.join(dir, "layout"));
+
+// 52's steps that need no chat
+function own52() {
   const file = path.join(dir, "config.json");
   const text = read(file);
   let conf = null;
@@ -245,34 +262,76 @@ if (layout < 52) {
   const object = conf !== null && typeof conf === "object" && !Array.isArray(conf);
   const said = [];
   const CHATGPT = ["chatgpt", "chatgpt_issuer", "chatgpt_url"];
-  const write = object && (conf.models === undefined || typeof conf.claude_sub === "string" || CHATGPT.some((k) => k in conf));
-  if (object && conf.models === undefined) {
-    conf.models = "fable-5.2,opus-5.5,sonnet-5.5,haiku-5.5,gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-terra,gpt-6-luna";
-    said.push("config.json names the models Ki 51 offered, to keep them on: Ki now reads its vendors' lists of models.");
-  }
   const home = path.join(dir, "harnesses", "claude", "home");
   const old = path.join(dir, "claude-sub");
-  const own = object && typeof conf.claude_sub === "string" ? path.resolve(conf.claude_sub.replace(/^~(?=[\\/]|$)/, os.homedir())) : null;
-  if (own !== null) {
-    if (own !== path.resolve(old)) said.push("config.json's claude_sub (" + conf.claude_sub + ") is no longer read, and is left as it is: Claude Code's sign-in is in " + home + ". Sign in there with ki serve claude login.");
+  const at = (p) => path.resolve(p.replace(/^~(?=[\\/]|$)/, os.homedir()));
+  const own = object && typeof conf.claude_sub === "string" ? at(conf.claude_sub) : null;
+  const claude = own ?? old;
+  const chatgpt = object && typeof conf.chatgpt === "string" ? at(conf.chatgpt) : path.join(dir, "chatgpt.json");
+  const signed = there(chatgpt);
+  if (object) {
+    const was = JSON.stringify(conf);
+    const field = (f, ...keys) => { try { return keys.reduce((x, k) => x?.[k], JSON.parse(read(f) ?? "null")); } catch { return undefined; } };
+    const keys = field(path.join(dir, "keys.json")) ?? {};
+    const usable = [
+      ...(field(path.join(claude, ".credentials.json"), "claudeAiOauth") != null || field(path.join(claude, ".claude.json"), "oauthAccount") != null ? ["claude-sub"] : []),
+      ...(typeof field(chatgpt, "tokens", "refresh_token") === "string" ? ["openai-sub"] : []),
+      ...(typeof keys.anthropic === "string" && keys.anthropic !== "" ? ["claude-api"] : []),
+      ...(typeof keys.openai === "string" && keys.openai !== "" ? ["openai-api"] : []),
+    ];
+    // Ki 51's defaults (its Config.ts): its models, the vendors signed in to
+    // or keyed and those a pick names, and a pick's first such vendor's own
+    // model at medium
+    const KI51 = { "claude-api": ["fable-5.2", "opus-5.5", "sonnet-5.5", "haiku-5.5"], "openai-api": ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"] };
+    KI51["claude-sub"] = KI51["claude-api"];
+    KI51["openai-sub"] = KI51["openai-api"];
+    const VENDORS = ["claude-api", "openai-api", "openai-sub", "claude-sub"];
+    const DEFAULT = { "claude-api": "sonnet-5.5", "claude-sub": "sonnet-5.5", "openai-api": "gpt-6.2-sol", "openai-sub": "gpt-6.2-sol" };
+    const list = (x) => (typeof x === "string" ? x.split(",").map((v) => v.trim()).filter((v) => v !== "") : []);
+    const models = conf.models === undefined ? [...KI51["claude-api"], ...KI51["openai-api"]] : list(conf.models);
+    const named = [conf.pick, conf.compactor, ...Object.values(typeof conf.profiles === "object" && conf.profiles !== null ? conf.profiles : {}).flat()].map((x) => String(x ?? "").split(":")[0].trim());
+    const vendors = conf.vendors !== undefined ? list(conf.vendors) : usable.length + VENDORS.filter((v) => named.includes(v) && !usable.includes(v)).length === 0 ? ["claude-api"] : [...usable, ...VENDORS.filter((v) => named.includes(v) && !usable.includes(v))];
+    const model = (v) => (models.includes(DEFAULT[v]) ? DEFAULT[v] : KI51[v]?.find((m) => models.includes(m)));
+    const vendor = [...usable, ...VENDORS.filter((v) => !usable.includes(v))].filter((v) => vendors.includes(v)).find((v) => model(v) !== undefined);
+    if (conf.models === undefined) {
+      conf.models = models.join(",");
+      said.push("config.json names the models Ki 51 offered, to keep them on: Ki now reads its vendors' lists of models.");
+    }
+    const picked = vendor === undefined ? [] : ["pick", "compactor"].filter((k) => conf[k] === undefined);
+    picked.forEach((k) => (conf[k] = vendor + ":" + model(vendor) + ":medium:slow"));
+    if (picked.length > 0) said.push("config.json names the " + picked.join(" and ") + " Ki 51 took by default (" + conf[picked[0]] + "), to keep using it.");
     delete conf.claude_sub;
+    CHATGPT.forEach((k) => delete conf[k]);
+    if (JSON.stringify(conf) !== was) {
+      fs.writeFileSync(file + ".new", JSON.stringify(conf, null, 2) + "\n", { mode: text === null ? 0o600 : fs.statSync(file).mode & 0o777 });
+      fs.renameSync(file + ".new", file);
+    }
   }
-  const chatgpt = path.join(dir, "chatgpt.json");
-  const signed = there(chatgpt) || (object && typeof conf.chatgpt === "string");
-  if (object) CHATGPT.forEach((k) => delete conf[k]);
-  if (there(chatgpt)) fs.rmSync(chatgpt);
+  if (signed && chatgpt === path.join(dir, "chatgpt.json")) fs.rmSync(chatgpt);
   if (signed) said.push("Your ChatGPT plan now runs OpenAI's own Codex, which signs in by itself: run ki serve chatgpt login once more.");
-  if (write) {
-    fs.writeFileSync(file + ".new", JSON.stringify(conf, null, 2) + "\n", { mode: text === null ? 0o600 : fs.statSync(file).mode & 0o777 });
-    fs.renameSync(file + ".new", file);
-  }
-  if ((own === null || own === path.resolve(old)) && there(old) && !there(home)) {
+  const inside = (p) => !path.relative(path.resolve(dir), p).startsWith("..") && !path.isAbsolute(path.relative(path.resolve(dir), p));
+  const empty = (d) => { try { return fs.readdirSync(d).every((f) => empty(path.join(d, f))); } catch { return false; } };
+  const link = there(claude) && fs.lstatSync(claude).isSymbolicLink();
+  if (there(claude) && (!inside(claude) || link)) {
+    said.push("Claude Code's sign-in in " + claude + " stays there, unread: it may be another Claude Code's. Sign Ki's in with ki serve claude login.");
+  } else if (there(claude) && there(home) && !empty(home)) {
+    said.push("Ki's Claude Code already has a sign-in in " + home + ": the one in " + claude + " stays there, unread.");
+  } else if (there(claude)) {
+    fs.rmSync(home, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(home), { recursive: true });
-    fs.renameSync(old, home);
+    try {
+      fs.renameSync(claude, home);
+    } catch {
+      fs.cpSync(claude, home, { recursive: true });
+      try { fs.rmSync(claude, { recursive: true, force: true }); } catch {}
+    }
     said.push("Your Claude plan's sign-in moved, with Claude Code's state, to " + home + ".");
+  }
+  // the Claude Code Ki 51 unpacked from itself (the SDK's extractFromBunfs)
+  for (const d of fs.readdirSync(dir)) {
+    const kept = path.join(dir, d);
+    const unpacked = /^claude-agent-sdk(-\d+)?$/.test(d) || (/^claude-\d+$/.test(d) && (() => { try { return fs.readdirSync(kept).some((f) => f.startsWith("claude-agent-sdk-")); } catch { return false; } })());
+    if (unpacked) fs.rmSync(kept, { recursive: true, force: true });
   }
   said.forEach(say);
 }
-
-fs.writeFileSync(path.join(dir, "layout.new"), LAYOUT + "\n");
-fs.renameSync(path.join(dir, "layout.new"), path.join(dir, "layout"));

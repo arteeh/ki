@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { Subprocess } from "bun";
 import { AskAI, type Ask, type Block, type End, type Event, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
@@ -20,10 +21,7 @@ import { VERSION } from "./Update.ts";
 // search; Ki's tools come in as Ki's MCP server. Its session is closed and
 // its files deleted after the call
 
-type Session = { peer: Peer; proc: { kill: () => void }; id: string; dir: string; size: number; models: unknown; tier: string };
-
-// Antigravity's names of its thinking levels, as its model ids end in them
-const LEVELS = ["low", "medium", "high", "xhigh", "max"];
+type Session = { peer: Peer; proc: Subprocess; id: string; dir: string; size: number; models: unknown; tier: string };
 
 // Ki's MCP server, whose tools agy names mcp_ki_<name>
 const MCP = "ki";
@@ -34,13 +32,15 @@ const SUMMARY = "toolSummary";
 
 const AGENT = "ki";
 
-// agy's tools Ki's agent keeps: web search only (#182); the three it may
-// keep anyway are harmless (#202 Decision 1)
-const TOOLS = ["search_web"];
+// agy's tools Ki's agent keeps: web search only (#182), none for a call
+// without searches; the three it may keep anyway are harmless (#202
+// Decision 1)
+const SEARCH = "search_web";
 const OFF_TOOLS = ["manage_task", "list_resources", "read_resource"];
 
 // a call agy says nothing of in this long is stuck: its agent file may name a
-// tool it doesn't have; one quiet after that for IDLE is given up
+// tool it doesn't have; one quiet after that for IDLE, while none of Ki's
+// tools runs for it, is given up
 const FIRST = 180e3;
 const IDLE = 1200e3;
 
@@ -52,6 +52,12 @@ const SIGNED = ".ki-signed-in";
 const KI = "You are Ki.";
 
 const QUOTA = /quota|rate.?limit|resource.?exhausted|usage limit|too many requests/i;
+
+// agy's words for a sign-in it doesn't have, or has no longer
+const SIGNED_OUT = /authentication required|unauthenticated|not (signed|logged) in|please (sign|log) in|(sign|log).?in (has )?expired|invalid_grant/i;
+
+// what a call that went quiet or was stopped ends as
+class Halted extends Error {}
 
 const CLEANED = { done: false };
 
@@ -89,10 +95,17 @@ export namespace Agy {
     }
   }
 
-  // agy's state is all in its home; on Windows its profile is too
+  // agy's state is all in its home; on Windows its profile and app data
+  // are too, never the user's own Antigravity's
   export function env(): Record<string, string | undefined> {
     const home = Agy.home();
-    return { ...process.env, HOME: home, ...(process.platform === "win32" ? { USERPROFILE: home } : {}) };
+    if (process.platform !== "win32") {
+      return { ...process.env, HOME: home };
+    }
+    const [local, roaming] = [path.join(home, "AppData", "Local"), path.join(home, "AppData", "Roaming")];
+    fs.mkdirSync(local, { recursive: true });
+    fs.mkdirSync(roaming, { recursive: true });
+    return { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: local, APPDATA: roaming };
   }
 
   // a self-update agy put in its home's ~/.local/bin, which Ki never runs,
@@ -114,18 +127,21 @@ export namespace Agy {
   }
 
   // Ki's custom agent: agy's system prompt replaced by Ki's
-  export function agent(system: string): string {
-    const yaml = (list: string[]) => list.map((t) => "\n  - " + t).join("");
-    return "---\nname: " + AGENT + "\ndescription: Ki\nmainAgent: true\nsubagent: false\ntools:" + yaml(TOOLS) + "\ndisabledTools:" + yaml(OFF_TOOLS) + "\n---\n" + system + "\n";
+  export function agent(system: string, search: boolean): string {
+    const yaml = (list: string[]) => (list.length === 0 ? " []" : list.map((t) => "\n  - " + t).join(""));
+    const tools = search ? [SEARCH] : [];
+    const off = search ? OFF_TOOLS : [SEARCH, ...OFF_TOOLS];
+    return "---\nname: " + AGENT + "\ndescription: Ki\nmainAgent: true\nsubagent: false\ntools:" + yaml(tools) + "\ndisabledTools:" + yaml(off) + "\n---\n" + system + "\n";
   }
 
-  // agy for one call, started in a folder of its own with Ki's agent
-  export async function start(system: string, heard: (m: Msg) => void, say?: (text: string) => void): Promise<Session> {
+  // agy for one call, started in a folder of its own with Ki's agent; till
+  // it's up, halt (going quiet, a stop) ends it
+  export async function start(system: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt: Promise<never> = new Promise(() => {})): Promise<Session> {
     const bin = await Harness.bin("agy", say);
     Agy.clean();
     const dir = path.join(Agy.home(), "calls", process.pid + "-" + crypto.randomUUID());
     fs.mkdirSync(path.join(dir, ".agents", "agents"), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(dir, ".agents", "agents", AGENT + ".md"), Agy.agent(system));
+    fs.writeFileSync(path.join(dir, ".agents", "agents", AGENT + ".md"), Agy.agent(system, search));
     const proc = Bun.spawn([bin, "acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry", "--agent", AGENT], { cwd: dir, env: Agy.env(), stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
     const s: Session = { peer: json_rpc(proc, (m) => {
       const u = get(m.params, "update");
@@ -135,7 +151,7 @@ export namespace Agy {
       heard(m);
     }, (m) => Agy.answer(m), { jsonrpc: "2.0" }), proc, id: "", dir, size: 0, models: null, tier: "" };
     try {
-      await s.peer.call("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "ki", title: "Ki", version: VERSION } });
+      await Promise.race([s.peer.call("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "ki", title: "Ki", version: VERSION } }), halt]);
       return s;
     } catch (err) {
       await Agy.close(s);
@@ -144,25 +160,30 @@ export namespace Agy {
   }
 
   // and its session, with Ki's tools if it has a server
-  export async function open(system: string, server: string, heard: (m: Msg) => void, say?: (text: string) => void): Promise<Session> {
-    const s = await Agy.start(system, heard, say);
+  export async function open(system: string, server: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt?: Promise<never>): Promise<Session> {
+    const s = await Agy.start(system, search, heard, say, halt);
     try {
       const mcpServers = server === "" ? [] : [{ type: "http", name: MCP, url: server + "?" + new URLSearchParams({ prefix: "mcp_" + MCP + "_", drop: SUMMARY }).toString(), headers: [] }];
-      const made = await s.peer.call<unknown>("session/new", { cwd: s.dir, mcpServers });
+      const made = await Promise.race([s.peer.call<unknown>("session/new", { cwd: s.dir, mcpServers }), halt ?? new Promise<never>(() => {})]);
       return Object.assign(s, { id: str(get(made, "sessionId")) ?? "", models: made, tier: text_of(get(get(get(get(made, "_meta"), "antigravity"), "tier"), "name")) });
     } catch (err) {
       await Agy.close(s);
-      throw err instanceof Refused && /auth/i.test(err.message) ? new Refused(SIGN_IN) : err;
+      throw err instanceof Refused && SIGNED_OUT.test(err.message) ? new Refused(SIGN_IN) : err;
     }
   }
 
-  // the session closed, agy ended, and what it kept of the session deleted,
-  // with the logs and other leavings of its runs a day old
+  // the session closed, agy ended (killed, if it won't end), and what it
+  // kept of the session deleted, with the logs and other leavings of its
+  // runs a day old
   export async function close(s: Session): Promise<void> {
     if (s.id !== "") {
       await Promise.race([s.peer.call("session/close", { sessionId: s.id }).catch(() => {}), Bun.sleep(5e3)]);
     }
     s.proc.kill();
+    if (!await Promise.race([s.proc.exited.then(() => true), Bun.sleep(5e3).then(() => false)])) {
+      s.proc.kill("SIGKILL");
+      await Promise.race([s.proc.exited, Bun.sleep(5e3)]);
+    }
     await Promise.race([s.peer.exited, Bun.sleep(5e3)]);
     const state = path.join(Agy.home(), ".gemini", "antigravity-cli");
     for (const sub of ["conversations", "brain", "implicit", "log", "crashes"]) {
@@ -211,6 +232,18 @@ export namespace Agy {
       live_push(seen, kind, text, fresh, at);
       on({ $: "Delta", kind, text, fresh, at });
     };
+    // what a session did, for the next one after a limit's wait: it goes on
+    // from there, and runs no tool again (AskAI.handoff)
+    const done: Array<Extract<Event, { $: "Entry" }>> = [];
+    const started = new Set<string>();
+    const log = (ev: Event) => {
+      if (ev.$ === "Start") {
+        started.add(ev.of);
+      } else if (ev.$ === "Entry" && (ev.kind === "reply" || ev.kind === "tool" || ev.kind === "echo")) {
+        done.push(ev);
+      }
+      on(ev);
+    };
     const acted = { v: false };
     const say = await AskAI.steered(ask);
     const blocks = [...ask.blocks, ...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs }])].filter((b) => b.text !== "");
@@ -223,7 +256,7 @@ export namespace Agy {
         if (signal.aborted) {
           return {};
         }
-        const got = await Agy.call(ask, blocks, emit, on, signal, acted, () => (seen = []));
+        const got = await Agy.call(ask, [...blocks, ...AskAI.handoff(done, started)], emit, log, signal, acted, () => (seen = []));
         if (got.limit === undefined) {
           return { ...got, acted: acted.v };
         }
@@ -241,55 +274,82 @@ export namespace Agy {
     }
   }
 
-  // one session: Ki's view as its prompt, at the model and thinking level picked
+  // one session: Ki's view as its prompt, at the model and thinking level
+  // picked; quiet too long (Ki's tools running aside) or stopped, at any
+  // step from agy's start on, it ends
   export async function call(ask: Ask, blocks: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
     const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", logged: 0, replies: [], thought: false, spoke: false };
-    let heard = (_: Msg) => {};
-    let s: Session;
-    try {
-      s = await Agy.open(OpenAI.system(ask), ask.server, (m) => heard(m));
-    } catch (err) {
-      return Agy.failed(ask, err);
-    }
     let timer: Timer | undefined;
-    const quiet = new Promise<"quiet">((ok) => {
-      const arm = (ms: number) => {
-        clearTimeout(timer);
-        timer = setTimeout(() => ok("quiet"), ms);
-      };
-      arm(FIRST);
-      heard = (m) => {
-        arm(IDLE);
-        Agy.update(t, m);
-      };
-    });
-    const stopped = new Promise<"stop">((ok) => (signal.aborted ? ok("stop") : signal.addEventListener("abort", () => ok("stop"), { once: true })));
+    let why: "quiet" | "stop" | null = null;
+    let halt = (_: "quiet" | "stop") => {};
+    const halted = new Promise<never>((_, fail) => (halt = (w) => {
+      why ??= w;
+      fail(new Halted(w));
+    }));
+    halted.catch(() => {});
+    const arm = (ms: number) => {
+      clearTimeout(timer);
+      // (agy says nothing while one of Ki's tools runs for it, up to an hour)
+      const running = [...t.tools.values()].some((search) => !search);
+      timer = running ? undefined : setTimeout(() => halt("quiet"), ms);
+    };
+    arm(FIRST);
+    const stop = () => halt("stop");
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) {
+      stop();
+    }
+    let s: Session | null = null;
     try {
-      await s.peer.call("session/set_config_option", { sessionId: s.id, configId: "model", value: ask.model });
+      s = await Agy.open(OpenAI.system(ask), ask.server, ask.searches > 0, (m) => {
+        Agy.update(t, m);
+        arm(IDLE);
+      }, undefined, halted);
+      const id = s.id;
+      const peer = s.peer;
+      const set = (configId: string, value: string) => Promise.race([peer.call<unknown>("session/set_config_option", { sessionId: id, configId, value }), halted]);
+      const options = await set("model", ask.model);
       if (ask.effort !== "") {
-        await s.peer.call("session/set_config_option", { sessionId: s.id, configId: "thought_level", value: ask.effort });
+        await set("thought_level", Agy.level(options, ask.effort));
       }
-      const prompt = s.peer.call<unknown>("session/prompt", { sessionId: s.id, prompt: Agy.prompt(blocks) });
+      const prompt = peer.call<unknown>("session/prompt", { sessionId: id, prompt: Agy.prompt(blocks) });
       prompt.catch(() => {});
-      const got = await Promise.race([prompt, quiet, stopped]);
-      if (got === "stop" || got === "quiet") {
-        s.peer.notify("session/cancel", { sessionId: s.id });
-        await Promise.race([prompt.catch(() => {}), Bun.sleep(5e3)]);
-        return got === "stop" ? {} : { text: t.spoke ? BUSY : "Antigravity CLI gave no word in " + FIRST / 60e3 + " minutes: Ki's agent file may name a tool it doesn't have", why: "agy was quiet", stop: "down", off: true };
-      }
+      const got = await Promise.race([prompt, halted]).catch(async (err: unknown) => {
+        if (err instanceof Halted) {
+          peer.notify("session/cancel", { sessionId: id });
+          await Promise.race([prompt.catch(() => {}), Bun.sleep(5e3)]);
+        }
+        throw err;
+      });
       Agy.used(ask, got);
-      const stop = str(get(got, "stopReason"));
-      if (stop === "end_turn") {
+      const stopped = str(get(got, "stopReason"));
+      if (stopped === "end_turn") {
         Agy.flush(t);
         return { ok: true, text: t.replies.join("\n\n") };
       }
-      return stop === "cancelled" ? {} : { text: "Antigravity CLI stopped: " + text_of(stop, "no reason given"), why: "stopReason " + text_of(stop), stop: "down" };
+      return stopped === "cancelled" ? {} : { text: "Antigravity CLI stopped: " + text_of(stopped, "no reason given"), why: "stopReason " + text_of(stopped), stop: "down" };
     } catch (err) {
+      if (why === "stop") {
+        return {};
+      }
+      if (why === "quiet") {
+        return { text: t.spoke ? BUSY : "Antigravity CLI gave no word in " + FIRST / 60e3 + " minutes: Ki's agent file may name a tool it doesn't have", why: "agy was quiet", stop: "down", off: true };
+      }
       return Agy.failed(ask, err);
     } finally {
       clearTimeout(timer);
-      await Agy.close(s);
+      signal.removeEventListener("abort", stop);
+      if (s !== null) {
+        await Agy.close(s);
+      }
     }
+  }
+
+  // the value of a thinking level the model offers, by agy's name for it
+  // (Agy.models) or its value
+  export function level(options: unknown, effort: string): string {
+    const levels = list(get(list(get(options, "configOptions")).find((o) => get(o, "id") === "thought_level"), "options"));
+    return text_of(get(levels.find((o) => get(o, "name") === effort), "value"), effort);
   }
 
   // what a call that failed ends as: a quota or rate limit's wait, a sign-in
@@ -302,7 +362,7 @@ export namespace Agy {
     if (err instanceof Refused && QUOTA.test(why)) {
       return { limit: { until: Agy.reset(why), why } };
     }
-    if (err instanceof Refused && (why === SIGN_IN || /auth|sign.?in|log.?in|credential/i.test(why))) {
+    if (err instanceof Refused && (why === SIGN_IN || SIGNED_OUT.test(why))) {
       Agy.signed(false);
       return { text: SIGN_IN, why, stop: "down", off: true };
     }
@@ -404,32 +464,45 @@ export namespace Agy {
   }
 
   // agy's list of models, as the Google AI plan signed in has them: each
-  // one's thinking levels as its model ids end in them, its room as agy
-  // tells it
+  // one's thinking levels by agy's names for them, the one it starts at, and
+  // its room, as agy tells them once the model is set
   export async function models(): Promise<Listed[]> {
-    const s = await Agy.open(KI, "", () => {});
+    const s = await Agy.open(KI, "", false, () => {});
     try {
-      // (it tells the room right after it made the session)
+      // (it tells the room of the model a session starts on right after it made it)
       for (const end = Date.now() + 5e3; s.size === 0 && Date.now() < end; ) {
-        await Bun.sleep(100);
+        await Bun.sleep(50);
       }
-      const options = list(get(s.models, "configOptions"));
-      const values = (id: string) => list(get(options.find((o) => get(o, "id") === id), "options")).map((o) => text_of(get(o, "value")));
-      const level = text_of(get(options.find((o) => get(o, "id") === "thought_level"), "currentValue"));
-      const ids = list(get(get(s.models, "models"), "availableModels")).map((m) => text_of(get(m, "modelId")));
-      return values("model").map((model) => {
-        const efforts = LEVELS.filter((l) => ids.includes(model + "-" + l));
-        return { label: model, id: model, efforts, effort: efforts.includes(level) ? level : efforts[Math.floor(efforts.length / 2)] ?? "", input: s.size };
-      });
+      const first = { model: text_of(get(list(get(s.models, "configOptions")).find((o) => get(o, "id") === "model"), "currentValue")), size: s.size };
+      const out: Listed[] = [];
+      for (const model of Agy.values(s.models, "model")) {
+        s.size = model === first.model ? first.size : 0;
+        const options = await s.peer.call<unknown>("session/set_config_option", { sessionId: s.id, configId: "model", value: model });
+        // (another's room it tells as the model is set, if at all)
+        for (const end = Date.now() + 2e3; s.size === 0 && Date.now() < end; ) {
+          await Bun.sleep(50);
+        }
+        const levels = list(get(list(get(options, "configOptions")).find((o) => get(o, "id") === "thought_level"), "options"));
+        const names = levels.map((o) => text_of(get(o, "name"), text_of(get(o, "value"))));
+        const at = text_of(get(list(get(options, "configOptions")).find((o) => get(o, "id") === "thought_level"), "currentValue"));
+        const effort = text_of(get(levels.find((o) => get(o, "value") === at), "name"), names[0] ?? "");
+        out.push({ label: model, id: model, efforts: names, effort: names.includes(effort) ? effort : names[0] ?? "", input: s.size });
+      }
+      return out;
     } finally {
       await Agy.close(s);
     }
   }
 
+  // the values a session's option (model, thought_level) offers
+  export function values(made: unknown, id: string): string[] {
+    return list(get(list(get(made, "configOptions")).find((o) => get(o, "id") === id), "options")).map((o) => text_of(get(o, "value"))).filter((v) => v !== "");
+  }
+
   export async function cli(args: string[]): Promise<void> {
     const out = (text: string) => console.log(text.charAt(0).toUpperCase() + text.slice(1));
     if (args.includes("logout")) {
-      const s = await Agy.start(KI, () => {}, out);
+      const s = await Agy.start(KI, false, () => {}, out);
       Agy.signed(false);
       await s.peer.call("logout", {}).finally(() => Agy.close(s));
       console.log("Signed out of Google.");
@@ -441,7 +514,7 @@ export namespace Agy {
       const login = Bun.spawn([bin, "acp", "--login", "--disable-telemetry"], { cwd: Agy.home(), env: Agy.env(), stdio: ["inherit", "inherit", "inherit"] });
       await login.exited;
     }
-    const s = await Agy.open(KI, "", () => {}, out).catch((err: unknown) => {
+    const s = await Agy.open(KI, "", false, () => {}, out).catch((err: unknown) => {
       if (err_why(err) !== SIGN_IN) {
         throw err;
       }

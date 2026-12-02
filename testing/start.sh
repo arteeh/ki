@@ -2,7 +2,7 @@
 set -eu
 R=/rig
 B=http://127.0.0.1:8788
-HOSTS="api.anthropic.com claude.com platform.claude.com console.anthropic.com claude.ai api.openai.com auth.openai.com chatgpt.com openrouter.ai downloads.claude.ai github.com"
+HOSTS="api.anthropic.com claude.com platform.claude.com console.anthropic.com claude.ai api.openai.com auth.openai.com chatgpt.com openrouter.ai downloads.claude.ai github.com storage.googleapis.com"
 mkdir -p $R/logs
 up() { for _ in $(seq 300); do grep -q "$2" "$R/logs/$1" 2> /dev/null && return; sleep 0.2; done; echo "$1: no \"$2\" in 60 s"; tail -20 "$R/logs/$1"; exit 1; }
 
@@ -12,6 +12,21 @@ rm -rf /app && mkdir /app
 tar -C /src --exclude=./node_modules --exclude=./.git -cf - . | tar -C /app -xf -
 ln -s /deps/node_modules /app/node_modules
 (cd /app && bun run web > $R/logs/web.log 2>&1)
+
+# the fake Antigravity CLI (testing/fake/agy.ts), served as Google's download
+# and pinned for this computer in /app's harnesses.json alone: Ki downloads,
+# checks and runs it as it would Google's
+mkdir -p /tmp/agy /mirror/storage.googleapis.com/ki-rig
+printf '#!/bin/sh\nexec bun /app/testing/fake/agy.ts "$@"\n' > /tmp/agy/antigravity && chmod +x /tmp/agy/antigravity
+tar -C /tmp/agy -czf /mirror/storage.googleapis.com/ki-rig/cli.tar.gz antigravity
+bun -e '
+const fs = require("node:fs");
+const hash = (alg, f) => new Bun.CryptoHasher(alg).update(fs.readFileSync(f)).digest("hex");
+const tgz = "/mirror/storage.googleapis.com/ki-rig/cli.tar.gz";
+const pins = JSON.parse(fs.readFileSync("/app/harnesses.json", "utf8"));
+pins.agy.files["linux-" + process.arch] = [{ url: "https://storage.googleapis.com/ki-rig/cli.tar.gz", sha256: hash("sha256", tgz), sha512: hash("sha512", tgz), out: hash("sha256", "/tmp/agy/antigravity") }];
+fs.writeFileSync("/app/harnesses.json", JSON.stringify(pins, null, 2));
+'
 
 if [ ! -f $R/certs/server.pem ]; then
   mkdir -p $R/certs && cd $R/certs
@@ -32,9 +47,6 @@ if [ ! -f ~/.ki/config.json ]; then
   echo '{ "anthropic": "sk-ant-api03-rig-fake-key", "openai": "sk-proj-rig-fake-key", "openrouter": "sk-or-v1-rig-fake-key" }' > ~/.ki/keys.json
   echo '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-fake","refreshToken":"sk-ant-ort01-rig-fake","expiresAt":4102444800000,"scopes":["user:inference","user:profile","user:sessions:claude_code"],"subscriptionType":"max"}}' > ~/.ki/harnesses/claude/home/.credentials.json
   ki serve chatgpt login > $R/logs/chatgpt-login.log
-  # the fake Antigravity CLI (testing/fake/agy.ts) as the version Ki pins
-  agy=~/.ki/harnesses/agy/$(bun -e 'console.log((await Bun.file("/app/harnesses.json").json()).agy.version)')
-  mkdir -p $agy && printf '#!/bin/sh\nexec bun /app/testing/fake/agy.ts "$@"\n' > $agy/agy && chmod +x $agy/agy
   echo fake-code | ki serve google login > $R/logs/google-login.log
 fi
 

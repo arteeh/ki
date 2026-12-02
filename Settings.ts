@@ -172,7 +172,9 @@ export namespace Settings {
       }
       kept[name] = key;
     }
-    const why = Settings.check(next, new Set([...Object.keys(set), ...(profiles === undefined ? [] : ["profiles"])]));
+    // a model removed, or a profile deleted, leaves no pick or profile naming it
+    const repaired = Object.hasOwn(set, "models") || profiles !== undefined ? config.config_repair(next) : next;
+    const why = Settings.check(repaired, new Set([...Object.keys(set), ...(profiles === undefined ? [] : ["profiles"])]));
     if (why !== null) {
       return refuse(400, why.error, why.key);
     }
@@ -182,7 +184,7 @@ export namespace Settings {
       }
       if (Object.keys(set).length > 0 || profiles !== undefined) {
         const mode = snap.file === null ? 0o600 : fs.statSync(config.FILE_PATH).mode & 0o777;
-        write_whole(config.FILE_PATH, JSON.stringify(next, null, 2) + "\n", mode);
+        write_whole(config.FILE_PATH, JSON.stringify(repaired, null, 2) + "\n", mode);
       }
       config.config_reload();
     } catch (err) {
@@ -226,7 +228,15 @@ export namespace Settings {
       return { error: "No list of models has " + unknown + ".", key: "models" };
     }
     try {
-      config.config_make(file);
+      const { offer } = config.config_make(file);
+      // a pick set here is one offered as it is, not one mended (Config.ts config_run)
+      for (const key of ["pick", "compactor"].filter((k) => changed.has(k))) {
+        const text = config.config_value(file, key);
+        const [vendor, model, effort, speed] = text.split(":");
+        if (text !== "" && Pick.first(text, offer) === undefined && Pick.read({ vendor, model, effort, speed }, offer) === null) {
+          throw new Error("config: " + key + " is not offered as it is");
+        }
+      }
     } catch (err) {
       const text = err_why(err).replace(/^config: /, "");
       const key = text.startsWith("profile") ? "profiles" : config.SETTINGS.find((s) => text.startsWith(s.key + " "))?.key;

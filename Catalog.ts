@@ -7,8 +7,10 @@ import { COMPANY, Pick, type Company, type Listed, type Lists, type Pick as Pick
 import type { Vendor } from "./AskAI.ts";
 import { write_whole } from "./Write.ts";
 
-// the vendors' lists of models (#229), read again once they are this old
+// the vendors' lists of models (#229), read again once they are this old,
+// or a while after one couldn't be read
 const HOUR = 3600e3;
+const AGAIN = 600e3;
 const WAIT = 20e3;
 
 const ROUTER = "https://openrouter.ai/api/v1";
@@ -18,9 +20,9 @@ const ANTHROPIC = "https://api.anthropic.com/v1/models?limit=1000";
 // (its effort docs), OpenAI's medium (its reasoning docs)
 const DEFAULT: Partial<Record<Company, string>> = { anthropic: "high", openai: "medium" };
 
-// when the lists were read last, the one reading now, and who is told
-// of a model gone
-const STATE = { at: 0, reading: null as Promise<void> | null, told: (_: string) => {} };
+// when the lists are due to be read again, the one reading now, the
+// routes usable as they were read, and who is told of a model gone
+const STATE = { due: 0, reading: null as Promise<void> | null, usable: "", told: (_: string) => {} };
 
 export namespace Catalog {
 
@@ -29,24 +31,29 @@ export namespace Catalog {
     STATE.told = tell;
   }
 
-  // read again if older than an hour; one reading at a time
+  // read again when due, or as soon as a route signs in or out; one
+  // reading at a time
   export function fresh(): Promise<void> {
-    if (STATE.reading === null && Date.now() - STATE.at >= HOUR) {
+    if (STATE.reading === null && (Date.now() >= STATE.due || config.config_usable().join() !== STATE.usable)) {
       STATE.reading = Catalog.read().finally(() => (STATE.reading = null));
     }
     return STATE.reading ?? Promise.resolve();
   }
 
-  // every list Ki can read now; one that can't be read keeps what it had
+  // every list Ki can read now; each that can't be read keeps what it had
+  // last, and is tried again AGAIN later
   export async function read(): Promise<void> {
+    STATE.usable = config.config_usable().join();
     const was = config.LISTS;
-    const router = await Catalog.router().catch(() => null);
+    let failed = false;
+    const got = <T>(p: Promise<T>) => p.catch(() => ((failed = true), null));
+    const router = await got(Catalog.router());
     const routed: Lists = { own: was.own, router: router ?? was.router };
-    const [api, plan, codex, agy] = await Promise.all([Catalog.anthropic(routed).catch(() => null), Catalog.claude_code(routed).catch(() => null), Catalog.codex(routed).catch(() => null), Catalog.agy().catch(() => null)]);
+    const [api, plan, codex, agy] = await Promise.all([got(Catalog.anthropic(routed)), got(Catalog.claude_code(routed)), got(Catalog.codex(routed)), got(Catalog.agy())]);
     const own = { ...was.own, ...(api === null ? {} : { "claude-api": api }), ...(plan === null ? {} : { "claude-sub": plan }), ...(codex === null ? {} : { "openai-sub": codex }), ...(agy === null ? {} : { "google-sub": agy }) };
     const now: Lists = { own, router: routed.router };
     const gone = Catalog.gone(was, now, { "claude-api": api !== null, "claude-sub": plan !== null, "openai-sub": codex !== null, "google-sub": agy !== null }, router !== null);
-    STATE.at = Date.now();
+    STATE.due = Date.now() + (failed ? AGAIN : HOUR);
     config.config_lists(now, gone);
     if (gone.length > 0) {
       STATE.told(gone.join(", ") + (gone.length === 1 ? " left its vendor's list of models: Ki no longer offers it." : " left their vendors' lists of models: Ki no longer offers them."));

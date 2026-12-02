@@ -1,6 +1,8 @@
 // bun release/harnesses.js: pins each harness (the vendors' programs the plan
 // vendors run, Harness.ts) at the vendor's current version and writes
-// harnesses.json, which the next build ships: Claude Code at the version the
+// harnesses.json, which the next build ships (each download's sha256, and
+// out, its program's as installed, which Ki checks before it runs one):
+// Claude Code at the version the
 // installed claude-agent-sdk is made for, Codex's app server (with the host
 // its code mode runs in) and Antigravity CLI at their latest; and
 // CodexTypes.ts, the protocol types of that Codex that Codex.ts uses. Run in
@@ -34,33 +36,45 @@ async function json(url) {
 async function claude() {
   const sdk = JSON.parse(fs.readFileSync(path.join(ROOT, "node_modules/@anthropic-ai/claude-agent-sdk/package.json"), "utf8"));
   const version = sdk.claudeCodeVersion;
-  const zst = await json(CLAUDE + "/" + version + "/manifest.zst.json");
+  const [zst, bin] = await Promise.all(["manifest.zst.json", "manifest.json"].map((m) => json(CLAUDE + "/" + version + "/" + m)));
   const files = {};
   for (const key of KEYS) {
     const p = zst.platforms[key];
-    if (p !== undefined) files[key] = [{ url: CLAUDE + "/" + version + "/" + key + "/" + p.binary, sha256: p.checksum }];
+    if (p !== undefined) files[key] = [{ url: CLAUDE + "/" + version + "/" + key + "/" + p.binary, sha256: p.checksum, out: bin.platforms[key].checksum }];
   }
   return { version, files };
 }
 
 // the app server, and the code-mode host beside it, which the GPT-6 models
-// call tools through
+// call tools through; each program's sha256 as its sigstore bundle signs it,
+// or, with none (macOS, Windows), as its .zst unpacks
 async function codex() {
   const rel = await json(CODEX);
   const version = rel.tag_name.replace(/^rust-v/, "");
   const asset = (name) => rel.assets.find((a) => a.name === name);
   const files = {};
   for (const key of KEYS) {
-    const one = (program) => {
+    const one = async (program) => {
       const bin = asset(program + "-" + RUST[key] + ".zst");
       const sig = asset(program + "-" + RUST[key].replace(/\.exe$/, "") + ".sigstore");
       if (bin === undefined) throw new Error("Codex " + version + " has no " + program + " for " + key);
-      return { url: bin.browser_download_url, sha256: bin.digest.replace(/^sha256:/, ""), ...(sig === undefined ? {} : { sigstore: sig.browser_download_url }) };
+      const sha256 = bin.digest.replace(/^sha256:/, "");
+      return { url: bin.browser_download_url, sha256, out: await codex_out(bin.browser_download_url, sha256, sig), ...(sig === undefined ? {} : { sigstore: sig.browser_download_url }) };
     };
-    files[key] = [one("codex-app-server"), { ...one("codex-code-mode-host"), as: "codex-code-mode-host" }];
+    files[key] = [await one("codex-app-server"), { ...(await one("codex-code-mode-host")), as: "codex-code-mode-host" }];
   }
   await codex_types(rel, version);
   return { version, files };
+}
+
+async function codex_out(url, sha256, sig) {
+  if (sig !== undefined) {
+    const bundle = await json(sig.browser_download_url);
+    return JSON.parse(Buffer.from(bundle.rekorBundle.Payload.body, "base64").toString()).spec.data.hash.value;
+  }
+  const zst = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  if (crypto.createHash("sha256").update(zst).digest("hex") !== sha256) throw new Error(url + "'s sha256 isn't GitHub's");
+  return crypto.createHash("sha256").update(Bun.zstdDecompressSync(zst)).digest("hex");
 }
 
 // the types of these, from Codex's own `codex app-server generate-ts`, and
@@ -99,7 +113,7 @@ async function codex_types(rel, version) {
 }
 
 // Google's manifest names only its latest; each download is checked against
-// its sha512 there, and its sha256 pinned
+// its sha512 there, and its sha256 pinned, with the program's in it
 async function agy() {
   const files = {};
   let version = null;
@@ -112,15 +126,25 @@ async function agy() {
     version = m.version;
     const body = await fetch(m.url);
     if (!body.ok) throw new Error(m.url + ": HTTP " + body.status);
-    const [h256, h512] = [crypto.createHash("sha256"), crypto.createHash("sha512")];
-    for await (const chunk of body.body) {
-      h256.update(chunk);
-      h512.update(chunk);
-    }
-    if (h512.digest("hex") !== m.sha512) throw new Error(m.url + " doesn't match the sha512 in Google's manifest");
-    files[key] = [{ url: m.url, sha256: h256.digest("hex"), sha512: m.sha512 }];
+    const got = new Uint8Array(await body.arrayBuffer());
+    if (crypto.createHash("sha512").update(got).digest("hex") !== m.sha512) throw new Error(m.url + " doesn't match the sha512 in Google's manifest");
+    const sha256 = crypto.createHash("sha256").update(got).digest("hex");
+    files[key] = [{ url: m.url, sha256, sha512: m.sha512, out: m.url.endsWith(".tar.gz") ? agy_out(got) : sha256 }];
   }
   return { version, files };
+}
+
+// the program in an Antigravity CLI tar.gz (Harness.ts unpacks the same)
+function agy_out(tgz) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ki-agy-"));
+  try {
+    fs.writeFileSync(path.join(tmp, "cli.tar.gz"), tgz);
+    const tar = Bun.spawnSync(["tar", "-xzf", path.join(tmp, "cli.tar.gz"), "-C", tmp, "antigravity"]);
+    if (tar.exitCode !== 0) throw new Error("tar: " + tar.stderr.toString());
+    return crypto.createHash("sha256").update(fs.readFileSync(path.join(tmp, "antigravity"))).digest("hex");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 // what checks Codex's sigstore bundles: Sigstore's public Fulcio CA and

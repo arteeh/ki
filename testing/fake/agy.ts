@@ -64,6 +64,8 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
   s.cancel = () => stop.abort();
   const agent = fs.readFileSync(path.join(s.cwd, ".agents", "agents", "ki.md"), "utf8");
   const system = agent.replace(/^---[\s\S]*?\n---\n/, "");
+  // (its own tools, as the agent file names them: search_web, or none)
+  const own = /^tools:((?:\n {2}- .*)*)/m.exec(agent)?.[1].split("\n  - ").slice(1) ?? [];
   const tools = s.mcp === "" ? [] : list(get(await mcp(s.mcp, "tools/list", {}), "tools")).map((t) => str(get(t, "name")) ?? "");
   const texts = parts.map((p) => str(get(p, "text")) ?? "").filter((t) => t !== "");
   let latest = (texts.at(-1)?.replace(/<chat>[\s\S]*<\/chat>/, "").split(/^A new message from [^:\n]+:$/m).pop() ?? "").trim();
@@ -114,6 +116,10 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
     for (const [name, input] of order.calls) {
       const callId = "call_" + String(Math.floor(Math.random() * 1e18));
       const args = rec(input) ? input : {};
+      if (name === "web_search" && !own.includes("search_web")) {
+        results.push("search_web: no such tool");
+        continue;
+      }
       if (name === "web_search") {
         const query = str(args.query) ?? "";
         const call = { toolCallId: callId, name: "search_web", args: { query }, kind: "search", title: JSON.stringify(query) + " on Web", rawInput: { query } };

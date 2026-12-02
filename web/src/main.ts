@@ -30,9 +30,12 @@ const KEYS = (navigator as Navigator & { virtualKeyboard?: EventTarget & { overl
 // the keyboard as Ki keeps it (#226): its height over the chat, as the API
 // last told it, and whether it is up. Without the API it is up while the
 // screen is more than a toolbar shorter than the tallest seen at this width.
-// high: how high it was last, up, to tell when it rises (#230)
-const KEYBOARD = { up: false, over: 0, tall: 0, wide: 0, high: 0 };
+// high: how high it was last, up; rose: when it last came up, down before
+// (#230). It rises for RISE after that; a change later (a toolbar shown or
+// hidden, the keyboard told again or resized) is no rise
+const KEYBOARD = { up: false, over: 0, tall: 0, wide: 0, high: 0, rose: 0 };
 const TOOLBAR = 120;
+const RISE = 1000;
 
 const ME_WAIT = 4000;
 // "on" or "off": notifications as the user last had them on this device
@@ -415,7 +418,10 @@ function keyboard(): boolean {
   document.body.style.setProperty("--keys", KEYBOARD.over + "px");
   const was = KEYBOARD.high;
   KEYBOARD.high = KEYBOARD.up ? high : 0;
-  return KEYBOARD.high > was;
+  if (was === 0 && KEYBOARD.up) {
+    KEYBOARD.rose = performance.now();
+  }
+  return KEYBOARD.high > was && performance.now() - KEYBOARD.rose < RISE;
 }
 
 function chat(): void {
@@ -553,6 +559,7 @@ function chat(): void {
           set.delete(of);
         }
       }
+      opened_keep();
     }
   }, true);
   addEventListener("resize", resized);
@@ -1329,9 +1336,26 @@ async function import_copy(file: File): Promise<Blob> {
 
 const MARKUP = new WeakMap<Element, string>();
 
-// the tool rows opened, by their call; the calls of groups opened (#210)
-const OPENED = new Set<string>();
-const GROUPED = new Set<string>();
+// the tool rows opened, by their call; the calls of groups opened (#210);
+// the latest KEPT_OPEN of each kept through a reload (#231)
+const OPENED = new Set<string>(opened_read("opened"));
+const GROUPED = new Set<string>(opened_read("grouped"));
+const KEPT_OPEN = 500;
+
+function opened_read(which: string): string[] {
+  try {
+    const got: unknown = JSON.parse(sessionStorage.getItem(kept(which)) ?? "[]");
+    return Array.isArray(got) ? got.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function opened_keep(): void {
+  for (const [which, set] of [["opened", OPENED], ["grouped", GROUPED]] as const) {
+    sessionStorage.setItem(kept(which), JSON.stringify([...set].slice(-KEPT_OPEN)));
+  }
+}
 
 // classes a row's state turns on and off, not what row it is
 const PASSING = new Set(["writing", "queued", "typing", "running"]);
@@ -1555,7 +1579,11 @@ function paint(): void {
   Box.box_sizes($("#log .tail"));
   // an open group's calls as it is now: those that came since it was opened
   // keep it open too (#210)
+  const grouped = GROUPED.size;
   document.querySelectorAll<HTMLElement>("#log details.group[open][data-ofs]").forEach((d) => d.dataset.ofs?.split(" ").forEach((of) => GROUPED.add(of)));
+  if (GROUPED.size !== grouped) {
+    opened_keep();
+  }
   $("#log").classList.toggle("still", v.on !== v.agent);
   frames();
   foot();
@@ -2429,9 +2457,9 @@ function settings_draw(page: Page, keep: Keep | null = null): void {
     for (const c of Html.COMPANIES) {
       const wrap = form.querySelector<HTMLElement>(`.mwrap[data-l="m:${c.company}"]`);
       const models = blocks.get(c.company) ?? [];
-      const off = (m: string) => c.company === "openrouter" && zdr() && page.lists.router.find((r) => r.label === m)?.zdr === false;
+      const off = (m: string) => c.company === "openrouter" && zdr() && page.lists.router.find((r) => r.label === m)?.zdr !== true;
       if (wrap !== null) {
-        wrap.innerHTML = Html.mlist_html("m:" + c.company, models.map((m) => ({ value: m, text: m, off: off(m) })), Html.block_add(page.lists, c.company, zdr(), models));
+        wrap.innerHTML = Html.mlist_html("m:" + c.company, models.map((m) => ({ value: m, text: m, off: off(m) })), Html.block_add(page.lists, c.company, zdr(), models), rows.get("models")?.from === "env");
       }
     }
     (focus === undefined ? null : form.querySelector<HTMLElement>(focus))?.focus();
