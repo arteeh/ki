@@ -1047,6 +1047,14 @@ function lost(up: boolean): void {
 }
 
 function hear(msg: View.Server): void {
+  if (SLIDE_HOLD) {
+    DEFERRED.push(msg);
+    return;
+  }
+  hear_now(msg);
+}
+
+function hear_now(msg: View.Server): void {
   if (msg.$ === "error" && v.refused !== null) {
     const old = v.refused.old;
     if (old && msg.build !== undefined) {
@@ -1546,6 +1554,16 @@ function draw(stick: boolean): void {
   }
 }
 
+function paint_now(stick: boolean): void {
+  if (P.frame !== 0) {
+    cancelAnimationFrame(P.frame);
+    P.frame = 0;
+  }
+  SCROLL.stick = SCROLL.stick && stick;
+  paint();
+  mine_show();
+}
+
 function paint(): void {
   if ($("#log").hidden) {
     P.frame = 0;
@@ -1773,7 +1791,7 @@ function travel(n: number): void {
     if (want !== null && trip === TRIP) {
       LAY = null;
       lay(want, 0, true);
-      route();
+      moved(want.length - depth(P.at).length, route);
     }
   }, TRAVEL);
 }
@@ -1841,20 +1859,65 @@ function home(): string {
   return last !== null && (v.team.length === 0 || v.team.some((m) => m.id === last && m.archived === 0)) ? last : first();
 }
 
+const VEIL = Object.assign(document.createElement("div"), { id: "veil", hidden: true });
+document.body.append(VEIL);
+const SLIDE: KeyframeAnimationOptions = { duration: 160, easing: "cubic-bezier(.2, .8, .2, 1)" };
+const DEFERRED: View.Server[] = [];
+let SLIDING: Animation[] = [];
+let SLIDE_HOLD = false;
+let SLIDE_END = 0;
+
+function slide_done(): void {
+  clearTimeout(SLIDE_END);
+  SLIDE_END = 0;
+  SLIDING.splice(0).forEach((a) => a.cancel());
+  VEIL.hidden = true;
+  if (!SLIDE_HOLD) {
+    return;
+  }
+  SLIDE_HOLD = false;
+  for (const msg of DEFERRED.splice(0)) {
+    hear_now(msg);
+  }
+}
+
 // a change of screen, in a short slide on a phone (in going down a level,
 // out going up) or a fade when wide, where the browser has view
 // transitions and motion isn't reduced
 function moved(levels: number, change: () => void): void {
+  slide_done();
   if (STILL.matches) {
     change();
     return;
   }
   if (!WIDE.matches) {
     change();
-    const screen = document.body.classList.contains("list") ? $("#list") : $("main:not([hidden])");
-    requestAnimationFrame(() => {
-      if (screen.getClientRects().length) screen.animate([{ opacity: 0.35, translate: (Math.sign(levels) * 32) + "px 0" }, { opacity: 1, translate: "0" }], { duration: 180, easing: "ease-out" });
-    });
+    if (levels === 0) {
+      const pane = document.body.classList.contains("tree") ? $("#tree section.on") : $("main:not([hidden])");
+      if (pane.getClientRects().length > 0) {
+        SLIDING = [pane.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: "ease-out" })];
+      }
+      return;
+    }
+    const body = document.body.classList;
+    const ready = body.contains("list") || (!body.contains("account") && !body.contains("tree") && $("#log .rows").childElementCount > 0);
+    const parts = body.contains("list") ? [$("#list")] : [$("header"), $("main:not([hidden])"), ...(body.contains("account") || body.contains("tree") ? [] : [$("footer")])];
+    const from = (Math.sign(levels) * 24) + "px 0";
+    VEIL.hidden = false;
+    SLIDE_HOLD = ready;
+    const veil = VEIL.animate([{ opacity: 0.65 }, { opacity: 0 }], SLIDE);
+    veil.onfinish = () => {
+      if (SLIDING.includes(veil)) {
+        SLIDING = [];
+        slide_done();
+      }
+    };
+    SLIDE_END = window.setTimeout(() => {
+      if (SLIDING.includes(veil)) {
+        slide_done();
+      }
+    }, 200);
+    SLIDING = [veil, ...parts.filter((el) => el.getClientRects().length > 0).map((el) => el.animate([{ translate: from }, { translate: "0" }], SLIDE))];
     return;
   }
   if (!document.startViewTransition) {
@@ -1944,6 +2007,9 @@ function route(): void {
   $("#tree").hidden = !tree;
   const at = location.pathname + location.search + location.hash;
   if (!chat && at !== P.at) {
+    if (page) {
+      $("#account").innerHTML = "";
+    }
     scrollTo(0, 0);
   }
   P.at = at;
@@ -1985,7 +2051,7 @@ function route(): void {
   }
   in_use();
   notes_close();
-  draw(chat && SCROLL.end);
+  paint_now(chat && SCROLL.end);
 }
 
 function popped(ev: PopStateEvent): void {
