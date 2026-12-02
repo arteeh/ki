@@ -52,7 +52,7 @@ export namespace Catalog {
     const [api, plan, codex, agy] = await Promise.all([got(Catalog.anthropic(routed)), got(Catalog.claude_code(routed)), got(Catalog.codex(routed)), got(Catalog.agy())]);
     const own = { ...was.own, ...(api === null ? {} : { "claude-api": api }), ...(plan === null ? {} : { "claude-sub": plan }), ...(codex === null ? {} : { "openai-sub": codex }), ...(agy === null ? {} : { "google-sub": agy }) };
     const now: Lists = { own, router: routed.router };
-    const gone = Catalog.gone(was, now, { "claude-api": api !== null, "claude-sub": plan !== null, "openai-sub": codex !== null, "google-sub": agy !== null }, router !== null);
+    const gone = Catalog.gone(was, now);
     STATE.due = Date.now() + (failed ? AGAIN : HOUR);
     config.config_lists(now, gone);
     if (gone.length > 0) {
@@ -60,17 +60,12 @@ export namespace Catalog {
     }
   }
 
-  // the models the user has on that a list read now no longer has, though
-  // it had them, nor any other list of their company read now
-  export function gone(was: Lists, now: Lists, read: Partial<Record<Vendor, boolean>>, router: boolean): string[] {
-    const models = config.OFFER.models;
-    return models.filter((label) => {
+  // A list that failed to refresh still counts: `now` keeps its last good copy.
+  export function gone(was: Lists, now: Lists): string[] {
+    return config.OFFER.models.filter((label) => {
       const c = Pick.company(label, was);
-      const lists = (Object.keys(read) as Vendor[]).filter((v) => read[v] === true && COMPANY[v] === c);
-      const had = (l: Lists) => [...lists.map((v) => l.own[v]?.some((m) => m.label === label) === true), router && (c === "openrouter" ? l.router.some((m) => m.label === label) : Pick.routed(c, label, l) !== undefined)];
-      const before = had(was);
-      const after = had(now);
-      return before.some((x, k) => x && !after[k]) && !after.some(Boolean);
+      const has = (l: Lists) => (Object.keys(l.own) as Vendor[]).some((v) => COMPANY[v] === c && l.own[v]?.some((m) => m.label === label)) || (c === "openrouter" ? l.router.some((m) => m.label === label) : Pick.routed(c, label, l) !== undefined);
+      return has(was) && !has(now);
     });
   }
 

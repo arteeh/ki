@@ -564,8 +564,12 @@ reload=""
 f=$(unit ki-device)
 if grep -qs ki-made "$f"; then
   case $os in
-    linux) grep -q '^KillMode=' "$f" || { awk '{ print } /^\[Service\]$/ { print "KillMode=process" }' "$f" > "$f.new" && mv "$f.new" "$f" && systemctl --user daemon-reload; } || true;;
-    darwin) grep -q AbandonProcessGroup "$f" || { awk '$0 == "</dict>" && !d { print "  <key>AbandonProcessGroup</key><true/>"; d = 1 } { print }' "$f" > "$f.new" && mv "$f.new" "$f" && reload=ki-device; } || true;;
+    linux)
+      grep -qx 'KillMode=process' "$f" || { awk '/^KillMode=/ { next } { print } /^\[Service\]$/ { print "KillMode=process" }' "$f" > "$f.new" && mv "$f.new" "$f"; } || fail "cannot set device-only shutdown in $f; not restarting services."
+      if up ki-device; then
+        systemctl --user daemon-reload && [ "$(systemctl --user show ki-device -p KillMode --value)" = process ] || fail "ki-device does not have KillMode=process; not restarting services."
+      fi;;
+    darwin) grep -q AbandonProcessGroup "$f" || { awk '$0 == "</dict>" && !d { print "  <key>AbandonProcessGroup</key><true/>"; d = 1 } { print }' "$f" > "$f.new" && mv "$f.new" "$f" && reload=ki-device; } || fail "cannot update $f; not restarting services.";;
   esac
 fi
 
