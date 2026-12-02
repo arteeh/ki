@@ -282,6 +282,8 @@ body:is(.account, .tree) footer > :not(#toast) { display: none; }
 #slash .hint { flex: none; color: var(--soft); }
 #slash .about { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mid); }
 .composer .field { position: relative; flex: 1; min-width: 0; outline: 0; color: var(--ink); font: 16px/1.5 var(--sans); padding: 7px 0; max-height: calc(var(--seen) * .4); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: wrap; cursor: text; }
+/* Keep glyph edges inside the clip even when the composer lands on a fractional pixel. */
+:is(.composer .field, #slash b) { margin-inline: -1px; padding-inline: 1px; }
 .composer .field.blank::before { content: attr(data-placeholder); position: absolute; color: var(--soft); pointer-events: none; }
 .field .item { position: relative; display: inline-block; width: 96px; height: 72px; max-width: 100%; margin: 2px 2px; padding: 0; vertical-align: bottom; overflow: hidden; border: 1px solid var(--hair); border-radius: 8px; background: var(--block); }
 .field .item:has(> :is(img, video)) { box-sizing: content-box; }
