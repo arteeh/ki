@@ -406,8 +406,8 @@ const pack = () => {
   // (a scroll event coming after the end, from where it ended, is no slide)
   left = tree.scrollLeft;
   goal = null;
-  if (stay !== null && stay !== to + 1) return slide(stay);
-  stay = null;
+  if (landing !== null && landing !== to + 1) return slide(landing);
+  landing = null;
   hold(to + 1);
   if (to === L) return moving || redo();
   shut(true);
@@ -496,34 +496,33 @@ addEventListener("resize", show, { signal });
 // number of levels, moves one (scroll-snap-stop: always doesn't stop it)
 const hold = (c: number | null) => heads.forEach((h, j) => h.classList.toggle("far", c !== null && Math.abs(j - c) > 1));
 const slide = (c: number) => {
-  stay = null;
+  landing = null;
   goal = Math.max(0, Math.min(cols.length - 1, c));
   hold(null);
   done();
   tree.scrollTo({ left: goal * step(), behavior: calm.matches ? "instant" : "smooth" });
 };
-// a touch that went more up or down than sideways but moved the tree
-// sideways slides back to the level it started on once its fling has
-// ended (a slide during it stops between two levels): Chrome gives a
-// touch that first goes a little sideways to the sideways scroll, whose
-// fling snaps a level over. (As the touch ends, the page may not see yet
-// that it moved the tree: one that went more up or down is held to its
-// level all the same, till the next touch or slide)
-let touch: { x: number; y: number; left: number } | null = null, stay: number | null = null;
+// Chrome can snap a mostly vertical swipe sideways, or snap a quick
+// sideways swipe back. Correct its landing after the native fling ends.
+let touch: { x: number; y: number; left: number; time: number } | null = null, landing: number | null = null;
 tree.addEventListener("touchstart", (e) => {
-  stay = null;
+  landing = null;
   down = true;
   // (a touch on a tree still sliding: one level from where it is)
   hold(Math.round(tree.scrollLeft / step()));
-  touch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, left: tree.scrollLeft } : null;
+  touch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, left: tree.scrollLeft, time: e.timeStamp } : null;
 }, { passive: true, signal });
 tree.addEventListener("touchend", (e) => {
   const t = e.changedTouches[0], s = touch;
   down = e.touches.length > 0;
   touch = null;
   if (!s) return;
-  const c = Math.round(s.left / step());
-  Math.abs(s.left - c * step()) < 1 && Math.abs(t.clientY - s.y) > Math.abs(t.clientX - s.x) && (stay = c);
+  const w = step(), c = Math.round(s.left / w), dx = s.x - t.clientX;
+  if (Math.abs(s.left - c * w) >= 1) return;
+  if (Math.abs(t.clientY - s.y) > Math.abs(dx)) landing = c;
+  else if (Math.abs(dx) >= w / 3 && e.timeStamp - s.time <= 350) {
+    landing = Math.max(0, Math.min(cols.length - 1, c + Math.sign(dx)));
+  }
 }, { passive: true, signal });
 tree.addEventListener("touchcancel", (e) => {
   down = e.touches.length > 0;
