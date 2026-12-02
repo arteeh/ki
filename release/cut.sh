@@ -6,7 +6,7 @@
 # never published). VERSION decides what it cuts:
 #   N (18, 19, ...): a release, from origin/main as checked out in
 #     ~/Projects/uniichat-wt/release, published as Latest;
-#   N.rcM (40.rc1, ...): a release candidate, from origin/rc as checked out
+#   N.betaM or N.rcM: a pre-release, from origin/rc as checked out
 #     in ~/Projects/uniichat-wt/rc, published as a pre-release, never Latest,
 #     so nothing installs it but its own install line.
 #   1. checks: worktree clean; to publish, = origin/main (origin/rc) and tag $VER unused
@@ -36,10 +36,10 @@ cd "$REL"
 VER=$(sed -n 's/^export const VERSION = "\([^"]*\)";$/\1/p' Update.ts)
 if [[ "$VER" =~ ^[1-9][0-9]*$ ]]; then
   RC="" MAIN=~/Projects/uniichat-wt/release BRANCH=main
-elif [[ "$VER" =~ ^[1-9][0-9]*\.rc[1-9][0-9]*$ ]]; then
+elif [[ "$VER" =~ ^[1-9][0-9]*\.(beta|rc)[1-9][0-9]*$ ]]; then
   RC=1 MAIN=~/Projects/uniichat-wt/rc BRANCH=rc
 else
-  echo "Update.ts VERSION '$VER' is neither a release number (18, 19, ...) nor a release candidate (40.rc1, 40.rc2, ...)"; exit 1
+  echo "Update.ts VERSION '$VER' is not a release or pre-release version (52, 52.beta1, 52.rc1)"; exit 1
 fi
 # whether $REL is $MAIN, the worktree that publishes
 MAINS=""; [ "$(pwd -P)" != "$(cd "$MAIN" 2>/dev/null && pwd -P)" ] || MAINS=1
@@ -148,7 +148,9 @@ echo "== publish"
 git -C "$REL" tag -a "$TAG" -m "ki $VER" HEAD
 git -C "$REL" push origin "$TAG" 2>&1 | tail -1
 LATEST=(--latest); [ -z "$RC" ] || LATEST=(--prerelease --latest=false)
-timeout 1800 $GH release create "$TAG" -R arteeh/ki --verify-tag "${LATEST[@]}" --title "$VER" --notes-file "$B/notes.md" \
+TITLE=$VER
+if [[ "$VER" =~ ^([0-9]+)\.beta([0-9]+)$ ]]; then TITLE="${BASH_REMATCH[1]} Beta ${BASH_REMATCH[2]}"; fi
+timeout 1800 $GH release create "$TAG" -R arteeh/ki --verify-tag "${LATEST[@]}" --title "$TITLE" --notes-file "$B/notes.md" \
   install.sh install.ps1 SHA256SUMS install.sh.sig install.ps1.sig SHA256SUMS.sig ki-$VER-*.tar.gz ki-$VER-windows-*.zip 2>&1 | tail -1
 if [ -z "$RC" ]; then
   curl -sI https://github.com/arteeh/ki/releases/latest | grep -i '^location'

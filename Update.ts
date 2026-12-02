@@ -1,16 +1,13 @@
 import * as crypto from "node:crypto";
 import KEY from "./release/ki.pub" with { type: "text" };
 
-export const VERSION = "51";
+export const VERSION = "52.beta1";
 
-// a release candidate (N.rcM, a pre-release on the rc branch) is only ever
-// installed by hand, with its own release's install line: `ki update`
-// never moves to or from one
-export const RC = /\.rc[0-9]+$/.test(VERSION);
+const PRE = /\.(?:beta|rc)[0-9]+$/;
+export const PRERELEASE = PRE.test(VERSION);
 
-export const BASE = "https://github.com/arteeh/ki/releases/" + (RC ? "download/" + VERSION : "latest/download");
+export const BASE = "https://github.com/arteeh/ki/releases/" + (PRERELEASE ? "download/" + VERSION : "latest/download");
 
-// a release candidate's own install line, else the latest release's
 export function install_cmd(win: boolean): string {
   return win ? "irm " + BASE + "/install.ps1 | iex" : "curl -fsSL " + BASE + "/install.sh | sh";
 }
@@ -92,14 +89,12 @@ export function unsigned(data: Uint8Array, sig: string, file: string, key = KEY)
   return crypto.verify(null, signed, verifier, inner[1]) ? null : "the signature doesn't match";
 }
 
-// why the installer of release `ver` mustn't replace this ki, or null:
-// it's never older, and a release never moves to a release candidate or
-// back
+// Reject downgrades and moves between release and pre-release builds.
 export function refused(ver: string): string | null {
-  if (/\.rc[0-9]+$/.test(ver) !== RC) {
-    return ver + " is " + (RC ? "not a release candidate" : "a release candidate");
+  if (PRE.test(ver) !== PRERELEASE) {
+    return ver + " is " + (PRERELEASE ? "not a pre-release" : "a pre-release");
   }
-  const n = (v: string): number[] => v.split(".").map((p) => Number(p.replace(/^rc/, "")));
+  const n = (v: string): number[] => v.split(".").map((p) => Number(p.replace(/^(?:beta|rc)/, "")));
   const [a, b] = [n(ver), n(VERSION)];
   if (a.some(Number.isNaN)) {
     return "it installs no known version (" + ver + ")";

@@ -69,8 +69,8 @@ async function update(): Promise<void> {
   if (BUN) {
     fail("this ki runs from source (bun): update it with git.");
   }
-  if (Update.RC) {
-    fail("ki " + Update.VERSION + " is a release candidate: `ki update` doesn't move from it. Install another release by its own install line (https://github.com/arteeh/ki/releases).");
+  if (Update.PRERELEASE) {
+    fail("ki " + Update.VERSION + " is a pre-release: `ki update` doesn't move from it. Install another release by its own install line (https://github.com/arteeh/ki/releases).");
   }
   const name = WIN ? "install.ps1" : "install.sh";
   const url = Update.BASE + "/" + name;

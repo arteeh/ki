@@ -2,7 +2,7 @@
 # Windows PowerShell 5.1):
 #   irm https://github.com/arteeh/ki/releases/latest/download/install.ps1 | iex
 # (or this release's own: .../releases/download/@VER@/install.ps1, the only
-# line for a release candidate, N.rcM: its `ki update` refuses)
+# line for a pre-release, N.betaM or N.rcM: its `ki update` refuses)
 #
 # Like install.sh: downloads ki-<ver>-windows-<arch>.zip from this
 # release, checks its sha256, and puts its ki.exe at $env:KI_BIN (default
@@ -462,7 +462,7 @@
     Remove-Item -LiteralPath (Join-Path $conf 'check.json'), (Join-Path $dir 'check.json') -Force -ErrorAction SilentlyContinue
 
     Write-Host ""
-    Write-Host ("  ki $Ver" + $(if ($Ver -match '\.rc') { ' (release candidate)' } else { '' }) + " is installed at $bin.")
+    Write-Host ("  ki $Ver" + $(if ($Ver -match '\.(beta|rc)[0-9]+$') { ' (pre-release)' } else { '' }) + " is installed at $bin.")
     Write-Host "  Server: ki serve -d   Device: ki device -d <url>"
     # the user PATH, as written (REG_EXPAND_SZ, %VARS% kept), then a
     # setting's change told to Windows, so new terminals find ki: unless
