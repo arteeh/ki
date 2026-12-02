@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Out } from "./Agent.ts";
@@ -41,12 +42,11 @@ const PWSH  = "$ProgressPreference = 'SilentlyContinue'; $OutputEncoding = [Cons
 export const SCRATCH = (process.env.KI_DIR ?? "~/.ki").replace(/[\\/]+$/, "") + "/scratch";
 
 // this device's mark on its calls' processes, the same after a restart
-// (#228): two devices of one user on one computer have their own
-const RUN = Bun.hash(SCRATCH).toString(36);
+// (#228): two devices of one user on one computer have their own, as do
+// two of one ki folder with another server or name (adopt)
+let RUN = Bun.hash(SCRATCH).toString(36);
 const UID = String(process.getuid?.() ?? "");
 const PS  = process.platform === "darwin" ? ["ps", "-wwE", "-U", UID, "-o", "pid=,pgid=,command="] : ["ps", "-wwe", "-u", UID, "-o", "pid=,pgid=,args=", "e"];
-
-const SHELLS = new Map<Bun.Subprocess, string>();
 
 export type Bg = { id: string; agent: string; command: string; since: number };
 
@@ -54,26 +54,30 @@ export const JOB = "[Job ";
 
 // the shells that outlasted their call, by job id, and what the device does
 // when one changes or ends (Device.ts): its report, under an id it keeps
-// till the server has it
-export const JOBS = { running: new Map<string, Bg>(), n: 0, changed: () => {}, ended: (_job: Bg, _text: string, _id: string) => {} };
+// till the server has it, and the mark of the job's record
+export const JOBS = { running: new Map<string, Bg>(), n: 0, changed: () => {}, ended: (_job: Bg, _text: string, _id: string, _mark: string) => {} };
 
 // jobs ended with their agent: nothing is left to tell
 const KILLED = new Set<string>();
 
-// a call's shell on Unix (#228): its output goes straight to its log file
-// ($3), and once that output closes, its exit code to its exit file ($4),
-// so neither needs the device that started it
-const WRAP = '{ "$1" -c "$2"; echo "$?" > "$4.part"; } 2>&1 | cat >> "$3"; mv -f "$4.part" "$4"';
+// a call's shell on Unix (#228): it runs its command ($1 -c $2) only once
+// the device says its record is kept; its output goes straight to its log
+// file ($3) and, once that output closes, its exit code to its exit file
+// ($4), so neither needs the device that started it
+const WRAP = 'read -r go; [ "$go" = go ] || exit 1; exec < /dev/null; { "$1" -c "$2"; echo "$?" > "$4.part"; } 2>&1 | cat >> "$3"; mv -f "$4.part" "$4"';
+const GO = "go\n";
 
-// how often a log is read as it grows, and an adopted job looked at
+// how often a log is read as it grows, an adopted job's end looked for,
+// and, every LIST looks, its processes listed
 const TAIL = 50;
 const LOOK = 500;
+const LIST = 60;
 
 // a shell's processes, proven its own (#212): on Unix its process group,
 // while its shell runs or a process in it still has the shell's mark in
 // its environment; on Windows the job object it was in before its command
 // ran (win: null if Windows gave none). pid: its group's (on Windows its
-// relay's); proc: while this device runs it, null for a job a restarted
+// relay's); proc: while this device runs it, null for one a restarted
 // device took up again (#228)
 type Group = { pid: number; proc: Bun.Subprocess | null; mark: string; win: WinJob | null };
 
@@ -84,15 +88,26 @@ type Held = "ours" | "none" | "unknown";
 // every job by its id while it may still hold processes, its shell gone or
 // not: stop_job stops it by that id; stopping: till its stop_job ends,
 // whether that stopped it, which its report then says; stopped: once it did
-type Tracked = Group & { job: Bg; stopping?: Promise<boolean>; stopped?: true };
+type Tracked = { g: Group; job: Bg; kept: Kept; stopping?: Promise<boolean>; stopped?: true };
 
-// a job's record on disk (#228): what a restarted device takes it up again
-// by, and once it ended its report, till the server has that; began: its
-// call's start
-type Kept = { job: Bg; pid: number; mark: string; exit: string; log: string; began: number; report?: { id: string; text: string } };
+// a call's record on disk (#228), by its shell's mark, kept from before its
+// command runs till nothing of it runs and its report, if any, reached the
+// server: what a restarted device takes it up again by. win: Windows gave it
+// a job object; job: once it moved to the background, named: its log renamed
+// for that; report: once it ended, till the server has it; reported: the
+// server had it while what the job started still ran
+type Kept = { mark: string; agent: string; command: string; pid: number; began: number; win: boolean; job?: Bg; named?: boolean; report?: { id: string; text: string }; reported?: true };
+
+// every shell's group, by its agent, while it may hold processes
+const SHELLS = new Map<Group, string>();
 const TRACKED = new Map<string, Tracked>();
 const FINISHED = new Map<string, string>();
 const RECENT = 256;
+
+// the records' folder, one for each server and device name (adopt), and
+// the lock that keeps it this device's
+const RECORDS = { dir: "", lock: null as net.Server | null };
+const MARK = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const GONE = 3000;
 
@@ -223,38 +238,40 @@ export namespace Machine {
   }
 
   export async function shell(cwd: string, command: string, ms: number, signal: AbortSignal): Promise<Out> {
-    SHELLS.forEach((_, p) => Machine.group_may_hold_job(p) || SHELLS.delete(p));
-    for (const [id, t] of TRACKED) {
-      if (!JOBS.running.has(id) && t.stopping === undefined && Machine.gone(t)) {
-        Machine.untrack(id);
-      }
-    }
+    Machine.tidy();
     const agent = path.basename(cwd);
     const start = performance.now();
     const mark = crypto.randomUUID();
     const jobs = Machine.jobs_dir();
     const log = { file: path.join(jobs, "." + mark + ".log"), ok: true };
-    const exit = path.join(jobs, "." + mark + ".exit");
+    const exit = Machine.exit_of(mark);
     try {
-      fs.mkdirSync(jobs, { recursive: true });
+      fs.mkdirSync(Machine.records(), { recursive: true });
       fs.writeFileSync(log.file, "");
     } catch (err) {
       return { text: "The call's output can't be written to " + jobs + " (" + err_why(err) + "): nothing was run.", fail: true };
     }
     const proc = Machine.spawn_in_group_marked(cwd, command, agent, mark, log.file, exit);
     const group: Group = { pid: proc.pid, proc, mark, win: WIN ? Win.job(proc.pid, mark) : null };
-    if (proc.stdin !== undefined) {
+    let kept: Kept = { mark, agent, command, pid: proc.pid, began: Date.now(), win: group.win !== null };
+    try {
+      Machine.keep(kept);
+    } catch (err) {
       void proc.stdin.end();
-    }
-    const out = clip();
-    SHELLS.set(proc, agent);
-    const kill = () => {
-      if (!WIN || Machine.group_may_hold_job(proc)) {
-        Machine.kill(-proc.pid);
+      if (group.win !== null) {
+        Win.close(group.win);
       }
-    };
+      fs.rm(log.file, { force: true }, () => {});
+      return { text: "The call's record can't be written to " + Machine.records() + " (" + err_why(err) + "): nothing was run.", fail: true };
+    }
+    void proc.stdin.write(GO);
+    void proc.stdin.end();
+    const out = clip();
+    SHELLS.set(group, agent);
+    const kill = () => Machine.end_own(group);
     signal.addEventListener("abort", kill, { once: true });
-    const read = Machine.tail(log.file, out, proc.exited);
+    // (on Windows the relay stays on while what the command started runs)
+    const read = Machine.tail(log.file, out, WIN ? Machine.closed(exit, proc) : proc.exited);
     const ended = await Machine.within(read, ms);
     signal.removeEventListener("abort", kill);
     const took = () => (performance.now() - start) / 1000;
@@ -268,22 +285,52 @@ export namespace Machine {
         log.ok = false;
       }
       const where = "output in " + log.file + (log.ok ? "" : " (in a file of its own: it couldn't be named for the job)");
-      const t: Tracked = { ...group, job };
-      Machine.keep({ job, pid: proc.pid, mark, exit, log: log.file, began: Date.now() - took() * 1000 });
+      kept = { ...kept, job, named: log.ok };
+      try {
+        Machine.keep(kept);
+      } catch (err) {
+        console.error("ki: job " + job.id + "'s record can't be written (" + err_why(err) + "): a restart of this device loses it");
+      }
+      const t: Tracked = { g: group, job, kept };
       JOBS.running.set(job.id, job);
       TRACKED.set(job.id, t);
       JOBS.changed();
       void read.then(() => Machine.job_end(t, out));
       return { text: Machine.shown(out) + MOVED + Math.round(took()) + " s as job " + job.id + ", pid " + proc.pid + ", " + where + "; it reports back when it ends)", fail: false };
     }
-    if (group.win !== null) {
-      Win.close(group.win);
+    if (!WIN) {
+      await proc.exited;
     }
-    await proc.exited;
     const code = signal.aborted ? "stopped" : Machine.exit(exit, proc) ?? "ended";
     fs.rm(log.file, { force: true }, () => {});
-    fs.rm(exit, { force: true }, () => {});
+    if (Machine.held(group) === "none") {
+      Machine.let_go(group);
+    }
     return { text: Machine.shown(out) + "(" + code + " in " + took().toFixed(1) + " s)", fail: code !== "exit 0" };
+  }
+
+  // the shells nothing of runs any more, and the jobs among them, let go
+  export function tidy(): void {
+    for (const [id, t] of TRACKED) {
+      if (!JOBS.running.has(id) && t.stopping === undefined && Machine.gone(t.g)) {
+        Machine.untrack(id);
+      }
+    }
+    for (const g of SHELLS.keys()) {
+      if (Machine.gone(g) && ![...TRACKED.values()].some((t) => t.g === g)) {
+        Machine.let_go(g);
+      }
+    }
+  }
+
+  // a shell of which nothing runs: its job object closed, its record gone
+  // but for a report the server doesn't have yet
+  export function let_go(g: Group): void {
+    SHELLS.delete(g);
+    if (g.win !== null) {
+      Win.close(g.win);
+    }
+    Machine.release(g.mark);
   }
 
   export function shown(out: { text: () => string }): string {
@@ -295,16 +342,58 @@ export namespace Machine {
     return path.join(Machine.home(SCRATCH), "jobs");
   }
 
-  // a job's record, jN.json beside its log (#228)
-  export function keep(kept: Kept): void {
-    write_whole(path.join(Machine.jobs_dir(), kept.job.id + ".json"), JSON.stringify(kept));
+  export function records(): string {
+    return RECORDS.dir || Machine.jobs_dir();
   }
 
-  function kept_of(id: string): Kept | null {
+  export function exit_of(mark: string): string {
+    return path.join(Machine.jobs_dir(), "." + mark + ".exit");
+  }
+
+  // a call's log: its job's, once renamed for it
+  export function log_of(kept: Kept): string {
+    return path.join(Machine.jobs_dir(), kept.job !== undefined && kept.named === true ? kept.job.id + ".log" : "." + kept.mark + ".log");
+  }
+
+  export function keep(kept: Kept): void {
+    write_whole(path.join(Machine.records(), kept.mark + ".json"), JSON.stringify(kept));
+  }
+
+  // a record as it was kept, if it is one: a restarted device signals and
+  // deletes by it, so its ids and names are checked
+  export function kept_of(mark: string): Kept | null {
+    let x: unknown = null;
     try {
-      return JSON.parse(fs.readFileSync(path.join(Machine.jobs_dir(), id + ".json"), "utf8")) as Kept;
-    } catch {
+      x = MARK.test(mark) ? JSON.parse(fs.readFileSync(path.join(Machine.records(), mark + ".json"), "utf8")) : null;
+    } catch {}
+    const [agent, command, pid, began, win, job, report] = ["agent", "command", "pid", "began", "win", "job", "report"].map((k) => get(x, k));
+    const named = (s: unknown) => typeof s === "string" && s !== "" && s !== "." && s !== ".." && s === path.basename(s);
+    const bg = job === undefined ? undefined : { id: text_of(get(job, "id")), agent: text_of(get(job, "agent")), command: text_of(get(job, "command")), since: Number(get(job, "since")) };
+    const told = report === undefined ? undefined : { id: text_of(get(report, "id")), text: text_of(get(report, "text")) };
+    const ok = get(x, "mark") === mark && named(agent) && typeof command === "string" && typeof pid === "number" && Number.isInteger(pid) && pid > 0 && typeof began === "number" && typeof win === "boolean"
+      && (bg === undefined || (/^j\d+$/.test(bg.id) && bg.agent === agent && bg.command === command && Number.isFinite(bg.since)))
+      && (told === undefined || (MARK.test(told.id) && typeof get(report, "text") === "string"));
+    if (!ok || typeof agent !== "string" || typeof command !== "string" || typeof pid !== "number" || typeof began !== "number" || typeof win !== "boolean") {
       return null;
+    }
+    return { mark, agent, command, pid, began, win, ...(bg === undefined ? {} : { job: bg, named: get(x, "named") === true }), ...(told === undefined ? {} : { report: told }), ...(get(x, "reported") === true ? { reported: true as const } : {}) };
+  }
+
+  // a record gone, with its exit file, and a call's log no job named
+  export function forget(mark: string): void {
+    const kept = Machine.kept_of(mark);
+    fs.rmSync(path.join(Machine.records(), mark + ".json"), { force: true });
+    fs.rmSync(Machine.exit_of(mark), { force: true });
+    if (kept !== null && kept.job === undefined) {
+      fs.rmSync(Machine.log_of(kept), { force: true });
+    }
+  }
+
+  // a record no longer needed, unless it holds a report the server doesn't
+  // have yet
+  export function release(mark: string): void {
+    if (Machine.kept_of(mark)?.report === undefined) {
+      Machine.forget(mark);
     }
   }
 
@@ -312,75 +401,173 @@ export namespace Machine {
   // record till the server has it (reported)
   export async function job_end(t: Tracked, out: { text: () => string }): Promise<void> {
     const id = t.job.id;
-    const kept = kept_of(id);
     JOBS.running.delete(id);
     JOBS.changed();
-    if (KILLED.delete(id) || kept === null) {
-      Machine.reported(id);
+    if (KILLED.delete(id)) {
+      Machine.untrack(id);
       return;
     }
     const stopped = t.stopped ?? await (t.stopping ?? false);
-    const left = stopped ? "none" : Machine.held(t);
+    const left = stopped ? "none" : Machine.held(t.g);
     const still = left === "ours" ? " (its shell ended, but what it started still runs: stop_job " + id + " ends it)" : left === "unknown" ? " (Ki can't verify that all its processes ended)" : "";
-    if (left === "none" || (WIN && t.win === null)) {
+    const exit = Machine.exit_of(t.g.mark);
+    const code = stopped ? "stopped by stop_job" : Machine.exit(exit, t.g.proc) ?? "ended with no exit code (ended from outside its shell)";
+    // (its exit file was written as its command ended, maybe while no device ran)
+    const end = stopped ? Date.now() : fs.statSync(exit, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
+    const text = code + " in " + Math.round(Math.max(0, end - t.kept.began) / 1000) + " s" + still + ", output in " + Machine.log_of(t.kept) + Machine.fenced(Machine.shown(out));
+    const report = { id: crypto.randomUUID(), text };
+    t.kept = { ...t.kept, report };
+    try {
+      Machine.keep(t.kept);
+    } catch (err) {
+      console.error("ki: job " + id + "'s report can't be kept (" + err_why(err) + "): a restart of this device before the server has it loses it");
+    }
+    if (left === "none" || (WIN && t.g.win === null)) {
       Machine.untrack(id, left === "none");
     }
-    const code = stopped ? "stopped by stop_job" : Machine.exit(kept.exit, t.proc) ?? "ended with no exit code (ended from outside its shell)";
-    const text = code + " in " + Math.round((Date.now() - kept.began) / 1000) + " s" + still + ", output in " + kept.log + Machine.fenced(Machine.shown(out));
-    const report = { id: crypto.randomUUID(), text };
-    Machine.keep({ ...kept, report });
-    JOBS.ended(t.job, text, report.id);
+    JOBS.ended(t.job, text, report.id, t.g.mark);
   }
 
-  // the server has a job's report: its record goes, its log stays
-  export function reported(id: string): void {
-    const kept = kept_of(id);
-    fs.rmSync(path.join(Machine.jobs_dir(), id + ".json"), { force: true });
-    if (kept !== null) {
-      fs.rmSync(kept.exit, { force: true });
-    }
-  }
-
-  // the jobs a device left (#228), at its start: one that still runs is
-  // running again, one that ended meanwhile reports, a report the server
-  // never confirmed is sent again
-  export function adopt(): void {
-    let files: string[] = [];
-    try {
-      files = fs.readdirSync(Machine.jobs_dir()).filter((f) => /^j\d+\.json$/.test(f));
-    } catch {
+  // the server has a job's report: its record goes, its log stays; while
+  // what the job started still runs the record stays, without the report,
+  // so a restarted device can still stop it
+  export function reported(mark: string): void {
+    const kept = Machine.kept_of(mark);
+    if (kept?.report === undefined) {
       return;
     }
-    for (const f of files) {
-      const kept = kept_of(f.slice(0, -".json".length));
-      if (kept === null) {
-        continue;
+    const t = [...TRACKED.values()].find((x) => x.g.mark === mark);
+    if (t === undefined) {
+      Machine.forget(mark);
+      return;
+    }
+    const { report: _, ...rest } = kept;
+    t.kept = { ...rest, reported: true };
+    try {
+      Machine.keep(t.kept);
+    } catch {}
+  }
+
+  // the calls a device of this server and name left (#228), at its start:
+  // a job that still runs is running again, one that ended meanwhile
+  // reports, a report the server never confirmed is sent again under its
+  // id; whatever still runs of them is this device's to stop again. One
+  // device at a time takes them up
+  export async function adopt(ns: string): Promise<void> {
+    RUN = Bun.hash(SCRATCH + "\n" + ns).toString(36);
+    RECORDS.dir = path.join(Machine.jobs_dir(), ns);
+    try {
+      fs.mkdirSync(RECORDS.dir, { recursive: true, mode: 0o700 });
+    } catch (err) {
+      console.error("ki: " + RECORDS.dir + " can't be made (" + err_why(err) + "): no call is kept for a restart");
+      return;
+    }
+    if (!await Machine.lock()) {
+      console.error("ki: another ki device of this server and name runs on " + RECORDS.dir + ": the calls a device left there stay its");
+      return;
+    }
+    for (const f of fs.readdirSync(RECORDS.dir)) {
+      const kept = f.endsWith(".json") ? Machine.kept_of(f.slice(0, -".json".length)) : null;
+      if (kept !== null) {
+        Machine.take_up(kept);
       }
-      const id = kept.job.id;
-      if (kept.report !== undefined) {
-        JOBS.ended(kept.job, kept.report.text, kept.report.id);
-        continue;
-      }
-      const t: Tracked = { pid: kept.pid, proc: null, mark: kept.mark, win: WIN ? Win.open(kept.mark) : null, job: kept.job };
-      TRACKED.set(id, t);
-      JOBS.running.set(id, kept.job);
-      const out = clip();
-      // (on Windows a job object that can't be found has no process left)
-      const done = WIN && t.win === null ? Promise.resolve() : Machine.watch(t, kept.exit);
-      void Machine.tail(kept.log, out, done).then(() => Machine.job_end(t, out));
     }
   }
 
-  // an adopted job's end: its exit file, or none of its processes left
-  export async function watch(t: Tracked, exit: string): Promise<void> {
-    while (!fs.existsSync(exit) && Machine.held(t) !== "none") {
+  // this device's hold on its records, for as long as it runs: false if
+  // another device holds them
+  export async function lock(): Promise<boolean> {
+    const at = WIN ? "\\\\.\\pipe\\ki-jobs-" + Bun.hash(RECORDS.dir).toString(36) : path.join(RECORDS.dir, ".lock");
+    const listen = () => new Promise<net.Server>((ok, fail) => {
+      const server = net.createServer((c) => c.destroy());
+      server.once("error", fail);
+      server.listen(at, () => ok(server));
+    });
+    try {
+      RECORDS.lock = await listen();
+    } catch (err) {
+      if (err_code(err) !== "EADDRINUSE") {
+        return true;
+      }
+      const held = WIN || await new Promise<boolean>((ok) => {
+        const c = net.connect(at);
+        c.once("connect", () => (c.destroy(), ok(true)));
+        c.once("error", () => ok(false));
+      });
+      if (held) {
+        return false;
+      }
+      fs.rmSync(at, { force: true });
+      RECORDS.lock = await listen().catch(() => null);
+      if (RECORDS.lock === null) {
+        return false;
+      }
+    }
+    RECORDS.lock.unref();
+    return true;
+  }
+
+  // a call taken up again: a job that runs, running again; else what is
+  // left of a call or job, kept while it still runs, and its report sent
+  // again if the server never had it
+  export function take_up(kept: Kept): void {
+    // (a relay holds its job object while a process of it runs: one that
+    // can't be opened again has none)
+    const win = WIN && kept.win ? Win.open(kept.mark) : null;
+    const g: Group = { pid: kept.pid, proc: null, mark: kept.mark, win };
+    const none = WIN && kept.win && win === null;
+    if (kept.job !== undefined && kept.report === undefined && kept.reported !== true) {
+      const t: Tracked = { g, job: kept.job, kept };
+      SHELLS.set(g, kept.agent);
+      TRACKED.set(kept.job.id, t);
+      JOBS.running.set(kept.job.id, kept.job);
+      const out = clip();
+      void Machine.tail(Machine.log_of(kept), out, none ? Promise.resolve() : Machine.watch(g)).then(() => Machine.job_end(t, out));
+      return;
+    }
+    if (!none && Machine.held(g) !== "none") {
+      SHELLS.set(g, kept.agent);
+      if (kept.job !== undefined) {
+        TRACKED.set(kept.job.id, { g, job: kept.job, kept });
+      } else {
+        void Machine.watch(g).then(() => Machine.held(g) === "none" && Machine.let_go(g));
+      }
+    } else {
+      Machine.release(kept.mark);
+    }
+    if (kept.job !== undefined && kept.report !== undefined) {
+      JOBS.ended(kept.job, kept.report.text, kept.report.id, kept.mark);
+    }
+  }
+
+  // an adopted job's end: its exit file, else none of its processes left
+  // (on Windows, without a job object, only its exit file tells)
+  export async function watch(g: Group): Promise<void> {
+    const exit = Machine.exit_of(g.mark);
+    for (let n = 1; !fs.existsSync(exit); n++) {
+      if (WIN ? g.win !== null && Win.running(g.win) === 0 : !Machine.alive(-g.pid) || (n % LIST === 0 && Machine.held(g) === "unknown")) {
+        return;
+      }
       await Bun.sleep(LOOK);
+    }
+  }
+
+  // a relay's output closed: its exit file is there, or it ended
+  export async function closed(exit: string, proc: Bun.Subprocess): Promise<void> {
+    while (!Machine.ended(proc) && !fs.existsSync(exit)) {
+      await Promise.race([Bun.sleep(TAIL), proc.exited]);
     }
   }
 
   // a log as it grows, into out, till done and read to its end
   export async function tail(file: string, out: { add: (str: string) => void }, done: Promise<unknown>): Promise<void> {
-    const fd = fs.openSync(file, "r");
+    let fd: number;
+    try {
+      fd = fs.openSync(file, "r");
+    } catch {
+      await done.catch(() => {});
+      return;
+    }
     const text = new TextDecoder();
     const buf = Buffer.alloc(64 * 1024);
     let at = 0;
@@ -426,7 +613,7 @@ export namespace Machine {
   }
 
   // how a call's shell ended: by its exit file, a signal's code as its
-  // name; else, a shell of this device's, by how it ended; null if unknown
+  // name; else, a shell of this device's that ended, by how; null if unknown
   export function exit(file: string, proc: Bun.Subprocess | null): string | null {
     let code = NaN;
     try {
@@ -436,21 +623,21 @@ export namespace Machine {
       const sig = WIN || code <= 128 ? undefined : Object.entries(os.constants.signals).find(([, n]) => n === code - 128)?.[0];
       return sig === undefined ? "exit " + code : "killed by " + sig;
     }
-    if (proc === null) {
+    if (proc === null || !Machine.ended(proc)) {
       return null;
     }
     return proc.signalCode ? "killed by " + proc.signalCode : "exit " + String(proc.exitCode);
   }
 
   // mark: the shell's own, in its environment; on Unix it runs in WRAP, on
-  // Windows its relay, ki itself (relay), waits for its stdin to end, in its
-  // job object by then
-  export function spawn_in_group_marked(cwd: string, cmd: string, agent: string, mark: string, log: string, exit: string): Bun.Subprocess<"ignore" | "pipe", "ignore", "ignore"> {
+  // Windows its relay, ki itself (relay): each waits for the device's word
+  // on its stdin, in its job object by then
+  export function spawn_in_group_marked(cwd: string, cmd: string, agent: string, mark: string, log: string, exit: string): Bun.Subprocess<"pipe", "ignore", "ignore"> {
     const env = { ...process.env, KI_RUN: RUN, KI_AGENT: agent, KI_SHELL: mark };
     return Bun.spawn(WIN ? command() : ["/bin/sh", "-c", WRAP, "ki", SHELL, cmd, log, exit], {
       cwd         : cwd,
-      env         : WIN ? { ...env, KI_RELAY: JSON.stringify([cmd, log, exit]) } : env,
-      stdin       : WIN ? "pipe" : "ignore",
+      env         : WIN ? { ...env, KI_RELAY: JSON.stringify([cmd, log, exit, mark]) } : env,
+      stdin       : "pipe",
       stdout      : "ignore",
       stderr      : "ignore",
       detached    : !WIN,
@@ -458,13 +645,18 @@ export namespace Machine {
     });
   }
 
-  // a call's relay on Windows (#228): runs its shell, its output to its log
-  // as it comes and, once that output closes, its exit code to its exit
-  // file; ki with KI_RELAY set is this (Cli.ts)
+  // a call's relay on Windows (#228): runs its shell once the device's word
+  // comes, its output to its log as it comes and, once that output closes,
+  // its exit code to its exit file; it holds its job object, so a device
+  // started again finds it, till nothing else of it runs. ki with KI_RELAY
+  // set is this (Cli.ts)
   export async function relay(given: string): Promise<never> {
-    const [cmd, log, exit] = JSON.parse(given) as string[];
+    const [cmd, log, exit, mark] = JSON.parse(given) as string[];
     delete process.env.KI_RELAY;
-    await Bun.stdin.text();
+    if (await Bun.stdin.text() !== GO) {
+      process.exit(1);
+    }
+    const job = Win.open(mark);
     const fd = fs.openSync(log, "a");
     const proc = Bun.spawn([SHELL, "-NoProfile", "-NonInteractive", "-Command", PWSH + cmd], { stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true });
     await Promise.all([proc.stdout, proc.stderr].map(async (s) => {
@@ -475,6 +667,9 @@ export namespace Machine {
     await proc.exited;
     fs.writeFileSync(exit + ".part", String(proc.exitCode ?? 1));
     fs.renameSync(exit + ".part", exit);
+    while (job !== null && (Win.running(job) ?? 0) > 1) {
+      await Bun.sleep(LOOK);
+    }
     process.exit(0);
   }
 
@@ -488,10 +683,8 @@ export namespace Machine {
     }
   }
 
-  export function group_may_hold_job(proc: Bun.Subprocess): boolean {
-    const ended = proc.exitCode !== null || proc.signalCode !== null;
-    // Windows has no groups, and an ended shell's id may be reused
-    return !ended || (!WIN && !Machine.alive(proc.pid) && Machine.alive(-proc.pid));
+  export function ended(proc: Bun.Subprocess): boolean {
+    return proc.exitCode !== null || proc.signalCode !== null;
   }
 
   export function alive(pid: number): boolean {
@@ -523,7 +716,7 @@ export namespace Machine {
       return { text: "Job " + id + " isn't yours: nothing was stopped.", fail: true };
     }
     if (t === undefined) {
-      const logged = /^j\d+$/.test(id) && fs.existsSync(path.join(Machine.home(SCRATCH), "jobs", id + ".log"));
+      const logged = /^j\d+$/.test(id) && fs.existsSync(path.join(Machine.jobs_dir(), id + ".log"));
       if (owner !== undefined) {
         return ended;
       }
@@ -532,7 +725,7 @@ export namespace Machine {
     if (t.stopping !== undefined) {
       return { text: "Job " + id + " is being stopped already.", fail: true };
     }
-    const now = Machine.held(t);
+    const now = Machine.held(t.g);
     if (now === "none") {
       Machine.untrack(id);
       return ended;
@@ -545,9 +738,9 @@ export namespace Machine {
     t.stopping = new Promise<boolean>((ok) => (done = ok));
     const until = Date.now() + GONE;
     let left: Held = now;
-    for (; left !== "none" && Date.now() <= until; left = Machine.held(t)) {
+    for (; left !== "none" && Date.now() <= until; left = Machine.held(t.g)) {
       if (left === "ours") {
-        Machine.end_group(t);
+        Machine.end_group(t.g);
       }
       await Bun.sleep(100);
     }
@@ -561,27 +754,35 @@ export namespace Machine {
     return { text: "Stopped job " + id + ": " + t.job.command.replace(/\s+/g, " ").trim().slice(0, 100), fail: false };
   }
 
+  // this user's processes: pid, group and command line with environment
+  export function ps(): string[][] {
+    return Bun.spawnSync(PS).stdout.toString().split("\n").map((line) => line.trim().split(/\s+/));
+  }
+
   // whether processes of a shell still run: on Unix its group while its
-  // shell runs, or while a process in it has its mark; once its shell
-  // ended an empty group's id may be another's, a marked process never is
-  export function held(g: Group): Held {
+  // shell runs, or while a process in it has its mark (rows: ps, listed
+  // already); once its shell ended an empty group's id may be another's, a
+  // marked process never is
+  export function held(g: Group, rows?: string[][]): Held {
     if (WIN) {
       const n = g.win === null ? null : Win.running(g.win);
       return n === null ? "unknown" : n > 0 ? "ours" : "none";
     }
-    if (g.proc !== null && g.proc.exitCode === null && g.proc.signalCode === null) {
+    if (g.proc !== null && !Machine.ended(g.proc)) {
       return "ours";
     }
     if (!Machine.alive(-g.pid)) {
       return "none";
     }
-    const rows = Bun.spawnSync(PS).stdout.toString().split("\n").map((line) => line.trim().split(/\s+/));
-    return rows.some((words) => words[1] === String(g.pid) && words.includes("KI_SHELL=" + g.mark)) ? "ours" : "unknown";
+    return (rows ?? Machine.ps()).some((words) => words[1] === String(g.pid) && words.includes("KI_SHELL=" + g.mark)) ? "ours" : "unknown";
   }
 
   // nothing of it runs, as far as is known without listing processes
   export function gone(g: Group): boolean {
-    return WIN ? g.win !== null && Win.running(g.win) === 0 : (g.proc === null || g.proc.exitCode !== null || g.proc.signalCode !== null) && !Machine.alive(-g.pid);
+    if (WIN) {
+      return g.win !== null ? Win.running(g.win) === 0 : g.proc !== null && Machine.ended(g.proc);
+    }
+    return (g.proc === null || Machine.ended(g.proc)) && !Machine.alive(-g.pid);
   }
 
   export function end_group(g: Group): void {
@@ -592,15 +793,26 @@ export namespace Machine {
     }
   }
 
+  // a shell's processes ended, only once proven its own: never a group id
+  // another's may be by now; on Windows without a job object, its relay's
+  // tree while it runs
+  export function end_own(g: Group, rows?: string[][]): void {
+    if (Machine.held(g, rows) === "ours") {
+      Machine.end_group(g);
+    } else if (WIN && g.win === null && g.proc !== null && !Machine.ended(g.proc)) {
+      Machine.kill(g.proc.pid);
+    }
+  }
+
   export function untrack(id: string, finished = true): void {
     const t = TRACKED.get(id);
     if (t === undefined) {
       return;
     }
-    if (t.win !== null) {
-      Win.close(t.win);
-    }
     TRACKED.delete(id);
+    if (!JOBS.running.has(id)) {
+      Machine.release(t.g.mark);
+    }
     if (finished) {
       FINISHED.set(id, t.job.agent);
       if (FINISHED.size > RECENT) {
@@ -624,23 +836,22 @@ export namespace Machine {
   }
 
   export function sweep(agent: string, jobs = false): number | null {
-    const running = [...TRACKED.values()].filter((t) => JOBS.running.has(t.job.id));
+    const running = [...TRACKED.values()].filter((t) => t.job.agent === agent && JOBS.running.has(t.job.id));
     if (jobs) {
-      running.forEach((t) => t.job.agent === agent && KILLED.add(t.job.id));
-      // a job taken up again after a restart is no shell of this device's
-      running.forEach((t) => t.job.agent === agent && t.proc === null && Machine.end_group(t));
+      running.forEach((t) => KILLED.add(t.job.id));
     }
-    for (const [proc, who] of SHELLS) {
-      if (who === agent && (jobs || !running.some((t) => t.proc === proc)) && Machine.group_may_hold_job(proc)) {
-        Machine.kill(-proc.pid);
+    const rows = WIN ? [] : Machine.ps();
+    for (const [g, who] of SHELLS) {
+      if (who === agent && (jobs || !running.some((t) => t.g === g))) {
+        Machine.end_own(g, rows);
       }
     }
     if (WIN) {
       return null; // no ps: a process that left its shell's tree lives on
     }
     const marks = ["KI_RUN=" + RUN, "KI_AGENT=" + agent];
-    const kept = new Set(jobs ? [] : running.map((t) => String(t.pid)));
-    const found = Bun.spawnSync(PS).stdout.toString().split("\n").map((line) => line.trim().split(/\s+/)).filter((words) => marks.every((m) => words.includes(m)) && !kept.has(words[1]));
+    const kept = new Set(jobs ? [] : running.map((t) => String(t.g.pid)));
+    const found = rows.filter((words) => marks.every((m) => words.includes(m)) && !kept.has(words[1]));
     found.forEach((words) => Machine.kill(Number(words[0])));
     return found.length;
   }

@@ -38,7 +38,9 @@ export async function run(given: string | undefined): Promise<void> {
   console.log("ki device " + name + " on " + url + ", work dir " + work);
   const query = "?tab=" + crypto.randomUUID() + "&wire=" + WIRE + "&device=" + encodeURIComponent(name) + "&work=" + encodeURIComponent(work) + "&scratch=" + encodeURIComponent(SCRATCH) + (WIN ? "&shell=PowerShell" : "");
   const jobs = new Map<string, AbortController>();
-  const outs = new Map<string, { $: "out"; id: string; job: string; out: object } | { $: "done"; id: string; agent: string; text: string; job: string }>();
+  const outs = new Map<string, { $: "out"; id: string; job: string; out: object } | { $: "done"; id: string; agent: string; text: string }>();
+  // each report's job record (Machine.ts), by the report's id
+  const marks = new Map<string, string>();
   let ws: WebSocket | null = null;
   let quitting = false;
   let refused: boolean | null = null;
@@ -78,10 +80,18 @@ export async function run(given: string | undefined): Promise<void> {
       } else if (msg.$ === "jobs") {
         jobs.forEach((abort, id) => msg.ids.includes(id) || abort.abort());
       } else if (msg.$ === "ack") {
-        const done = outs.get(msg.id);
-        outs.delete(msg.id);
-        if (done?.$ === "done") {
-          Machine.reported(done.job);
+        const out = outs.get(msg.id);
+        // a report the server couldn't take goes again, under its id
+        const mark = marks.get(msg.id);
+        if (out?.$ === "done" && msg.error !== undefined) {
+          console.error("ki: the server couldn't take a job's report (" + msg.error + "): it goes again in " + SLOW / 1000 + " s");
+          setTimeout(() => outs.get(out.id) === out && send(out), SLOW);
+        } else {
+          outs.delete(msg.id);
+          marks.delete(msg.id);
+          if (mark !== undefined) {
+            Machine.reported(mark);
+          }
         }
       } else if (msg.$ === "error" && !joined) {
         const old = (msg.wire ?? 0) > WIRE;
@@ -122,12 +132,13 @@ export async function run(given: string | undefined): Promise<void> {
     send(act);
   };
   JOBS.changed = () => send({ $: "running", id: crypto.randomUUID(), jobs: [...JOBS.running.values()] });
-  JOBS.ended = (job, text, id) => {
-    const done = { $: "done" as const, id, agent: job.agent, text: JOB + job.id + "] " + name + ": " + text, job: job.id };
+  JOBS.ended = (job, text, id, mark) => {
+    const done = { $: "done" as const, id, agent: job.agent, text: JOB + job.id + "] " + name + ": " + text };
     outs.set(done.id, done);
+    marks.set(done.id, mark);
     send(done);
   };
-  Machine.adopt();
+  await Machine.adopt(Bun.hash(url + "\n" + name).toString(36));
   on_stop(() => {
     if (quitting) {
       return;

@@ -68,7 +68,10 @@ svc() {
   w=$1; shift
   case $os in
     linux) case $w in stop) systemctl --user stop "$@";; *) systemctl --user reset-failed "$@" 2>/dev/null || true; systemctl --user "$w" --no-block "$@";; esac;;
-    darwin) for s; do case $w in stop) launchctl kill TERM "gui/$(id -u)/$s";; *) launchctl kickstart -k "gui/$(id -u)/$s";; esac; done;;
+    darwin) for s; do case $w in stop) launchctl kill TERM "gui/$(id -u)/$s";; *) case " ${reload:-} " in
+      *" $s "*) launchctl bootout "gui/$(id -u)/$s" 2>/dev/null; launchctl bootstrap "gui/$(id -u)" "$(unit "$s")";;
+      *) launchctl kickstart -k "gui/$(id -u)/$s";;
+    esac;; esac; done;;
   esac
 }
 # whether this runs in service $1's process tree (its cgroup; on macOS
@@ -553,6 +556,19 @@ if [ -d "$cur" ]; then
   esac
 fi
 
+# a device service ki made before 52 ends what its calls started as it
+# stops; from now on it ends alone (#228), before any stop or restart
+# here: on Linux once systemd reads it again, on macOS once launchd loads
+# it again (reload: its restart below does)
+reload=""
+f=$(unit ki-device)
+if grep -qs ki-made "$f"; then
+  case $os in
+    linux) grep -q '^KillMode=' "$f" || { awk '{ print } /^\[Service\]$/ { print "KillMode=process" }' "$f" > "$f.new" && mv "$f.new" "$f" && systemctl --user daemon-reload; } || true;;
+    darwin) grep -q AbandonProcessGroup "$f" || { awk '$0 == "</dict>" && !d { print "  <key>AbandonProcessGroup</key><true/>"; d = 1 } { print }' "$f" > "$f.new" && mv "$f.new" "$f" && reload=ki-device; } || true;;
+  esac
+fi
+
 # no server may run on the data while it moves: the services that run
 # stop till it's done (not ki's own from its own shell: that stop would
 # end this; unii's are left above). A layout step alone stops the server
@@ -730,16 +746,6 @@ if [ -n "$fresh" ]; then
 fi
 # the move is done
 rm -f "$dir/.renaming"
-# a device service ki made before 52 ends what its calls started as it
-# stops; from now on it ends alone (#228): on Linux from the restart
-# below, on macOS once launchd loads it again (at login, or ki device -d)
-f=$(unit ki-device)
-if grep -qs ki-made "$f"; then
-  case $os in
-    linux) grep -q '^KillMode=' "$f" || { awk '{ print } /^\[Service\]$/ { print "KillMode=process" }' "$f" > "$f.new" && mv "$f.new" "$f" && systemctl --user daemon-reload; } || true;;
-    darwin) grep -q AbandonProcessGroup "$f" || { awk '$0 == "</dict>" && !d { print "  <key>AbandonProcessGroup</key><true/>"; d = 1 } { print }' "$f" > "$f.new" && mv "$f.new" "$f"; } || true;;
-  esac
-fi
 # last: run from a ki service's shell (ki update), its restart ends
 # this, so that one goes last, and the temp dir before
 first="" last=""
