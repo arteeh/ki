@@ -1,5 +1,6 @@
 import { ClaudeSub } from "./ClaudeSub.ts";
 import { Codex } from "./Codex.ts";
+import { Agy } from "./Agy.ts";
 import * as config from "./Config.ts";
 import { get, list, str } from "./Json.ts";
 import { COMPANY, Pick, type Company, type Listed, type Lists, type Pick as Picked } from "./Pick.ts";
@@ -41,10 +42,10 @@ export namespace Catalog {
     const was = config.LISTS;
     const router = await Catalog.router().catch(() => null);
     const routed: Lists = { own: was.own, router: router ?? was.router };
-    const [api, plan, codex] = await Promise.all([Catalog.anthropic(routed).catch(() => null), Catalog.claude_code(routed).catch(() => null), Catalog.codex(routed).catch(() => null)]);
-    const own = { ...was.own, ...(api === null ? {} : { "claude-api": api }), ...(plan === null ? {} : { "claude-sub": plan }), ...(codex === null ? {} : { "openai-sub": codex }) };
+    const [api, plan, codex, agy] = await Promise.all([Catalog.anthropic(routed).catch(() => null), Catalog.claude_code(routed).catch(() => null), Catalog.codex(routed).catch(() => null), Catalog.agy().catch(() => null)]);
+    const own = { ...was.own, ...(api === null ? {} : { "claude-api": api }), ...(plan === null ? {} : { "claude-sub": plan }), ...(codex === null ? {} : { "openai-sub": codex }), ...(agy === null ? {} : { "google-sub": agy }) };
     const now: Lists = { own, router: routed.router };
-    const gone = Catalog.gone(was, now, { "claude-api": api !== null, "claude-sub": plan !== null, "openai-sub": codex !== null }, router !== null);
+    const gone = Catalog.gone(was, now, { "claude-api": api !== null, "claude-sub": plan !== null, "openai-sub": codex !== null, "google-sub": agy !== null }, router !== null);
     STATE.at = Date.now();
     config.config_lists(now, gone);
     if (gone.length > 0) {
@@ -133,6 +134,14 @@ export namespace Catalog {
     const models = await Promise.race([Codex.models(), Bun.sleep(WAIT * 3).then(() => { throw new Error("Codex gave no models list"); })]);
     // (OpenRouter's room for a model is the API's, more than a plan's)
     return models.map((m) => ({ ...Catalog.meta("openai", m, lists), input: m.input }));
+  }
+
+  // Antigravity CLI's, signed in to a Google AI plan
+  export async function agy(): Promise<Listed[] | null> {
+    if (!config.config_usable().includes("google-sub")) {
+      return null;
+    }
+    return Promise.race([Agy.models(), Bun.sleep(WAIT * 3).then(() => { throw new Error("Antigravity CLI gave no models list"); })]);
   }
 
   // what a vendor's list leaves out, from OpenRouter's entry for it: its

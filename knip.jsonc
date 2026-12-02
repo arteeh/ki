@@ -1,7 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  // what Build.ts compiles, the page's script (bun run web), and the test rig's fake models and its copy of the harnesses' downloads; Build.ts itself comes from the build script
-  "entry": ["Cli.ts", "web/src/main.ts", "testing/fake/server.ts", "testing/fake/fake.ts", "testing/fake/mirror.ts"],
+  // what Build.ts compiles, the page's script (bun run web), and the test rig's fake models (agy.ts: its Antigravity CLI) and its copy of the harnesses' downloads; Build.ts itself comes from the build script
+  "entry": ["Cli.ts", "web/src/main.ts", "testing/fake/server.ts", "testing/fake/fake.ts", "testing/fake/mirror.ts", "testing/fake/agy.ts"],
   "project": ["*.ts", "web/src/*.ts", "testing/fake/*.ts"],
   // the default leaves out a namespace's members, and every module's functions are in one
   "include": ["files", "dependencies", "devDependencies", "unlisted", "binaries", "unresolved", "exports", "nsExports", "types", "nsTypes", "enumMembers", "namespaceMembers", "duplicates"],

@@ -28,10 +28,14 @@ up fake.log "fake up"
 
 if [ ! -f ~/.ki/config.json ]; then
   mkdir -p ~/.ki/harnesses/claude/home
-  echo '{ "owner": "tester@example.com", "vendors": "claude-sub,claude-api,openai-sub,openai-api,openrouter-api", "models": "fable-5.2,opus-5.5,sonnet-5.5,haiku-5.5,gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-terra,gpt-6-luna", "pick": "claude-sub:sonnet-5.5:low:slow", "compactor": "claude-sub:haiku-5.5:low:slow", "agents": "claude-sub:sonnet-5.5:low:slow" }' > ~/.ki/config.json
+  echo '{ "owner": "tester@example.com", "vendors": "claude-sub,claude-api,openai-sub,openai-api,google-sub,openrouter-api", "models": "fable-5.2,opus-5.5,sonnet-5.5,haiku-5.5,gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-terra,gpt-6-luna,gemini-4-neon,gemini-4-argon,gemini-3.8-flash", "pick": "claude-sub:sonnet-5.5:low:slow", "compactor": "claude-sub:haiku-5.5:low:slow", "agents": "claude-sub:sonnet-5.5:low:slow" }' > ~/.ki/config.json
   echo '{ "anthropic": "sk-ant-api03-rig-fake-key", "openai": "sk-proj-rig-fake-key", "openrouter": "sk-or-v1-rig-fake-key" }' > ~/.ki/keys.json
   echo '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-fake","refreshToken":"sk-ant-ort01-rig-fake","expiresAt":4102444800000,"scopes":["user:inference","user:profile","user:sessions:claude_code"],"subscriptionType":"max"}}' > ~/.ki/harnesses/claude/home/.credentials.json
   ki serve chatgpt login > $R/logs/chatgpt-login.log
+  # the fake Antigravity CLI (testing/fake/agy.ts) as the version Ki pins
+  agy=~/.ki/harnesses/agy/$(bun -e 'console.log((await Bun.file("/app/harnesses.json").json()).agy.version)')
+  mkdir -p $agy && printf '#!/bin/sh\nexec bun /app/testing/fake/agy.ts "$@"\n' > $agy/agy && chmod +x $agy/agy
+  echo fake-code | ki serve google login > $R/logs/google-login.log
 fi
 
 setsid ki serve 8788 > $R/logs/serve.log 2>&1 &

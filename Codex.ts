@@ -11,6 +11,7 @@ import type { Listed } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import { live_push, type Live } from "./View.ts";
 import { err_why } from "./Err.ts";
+import { Gone, json_rpc, type Msg } from "./JsonRpc.ts";
 import { get, list, str } from "./Json.ts";
 import { VERSION } from "./Update.ts";
 
@@ -18,8 +19,6 @@ import { VERSION } from "./Update.ts";
 // for all of Ki's calls, over JSON-RPC on its stdio; each agent's thread
 // holds only Ki's system prompt and tools: a call sends Ki's view as one
 // turn, then reverts it, so the next reads the same start from the cache
-
-type Msg = { id?: number | string; method?: string; params?: unknown; result?: unknown; error?: { message?: string } };
 
 // a thread's: its notifications, and the tool calls it asks Ki to run
 type Hear = { note: (m: Msg) => void; call: (p: DynamicToolCallParams) => Promise<DynamicToolCallResponse> };
@@ -40,8 +39,6 @@ type App = {
 type Thread = { id: string; key: string; who: string; busy: boolean; turns: number };
 
 type Out = Partial<End> & { limit?: { usage: boolean; why: string } };
-
-class Died extends Error {}
 
 // what Codex runs with: its update check, analytics, its own tools beyond
 // web search (shell, apps, plugins, browser, computer use, goals, images,
@@ -150,60 +147,19 @@ export namespace Codex {
     }
     const auth = Codex.auth_time();
     const proc = Bun.spawn([bin, ...Codex.flags(CONFIG)], { cwd: home, env: { ...process.env, CODEX_HOME: home }, stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
-    const waits = new Map<number, { ok: (x: unknown) => void; fail: (err: Error) => void }>();
     const threads = new Map<string, Hear>();
     const notes = new Set<(m: Msg) => void>();
-    let n = 0;
-    let gone = false;
-    const send = (msg: object) => {
-      if (!gone) {
-        void proc.stdin.write(JSON.stringify(msg) + "\n");
-        void proc.stdin.flush();
-      }
+    const heard = (m: Msg) => {
+      threads.get(str(get(m.params, "threadId")) ?? "")?.note(m);
+      notes.forEach((hear) => hear(m));
     };
-    const call = <T>(method: string, params: unknown): Promise<T> => {
-      if (gone) {
-        return Promise.reject(new Died(DIED));
-      }
-      const id = ++n;
-      send({ id, method, params });
-      return new Promise<T>((ok, fail) => waits.set(id, { ok: ok as (x: unknown) => void, fail }));
-    };
-    const exited = (async () => {
-      for await (const line of AskAI.lines(proc.stdout)) {
-        let m: Msg;
-        try {
-          m = JSON.parse(line) as Msg;
-        } catch {
-          continue;
-        }
-        if (m.method !== undefined && m.id !== undefined) {
-          const id = m.id;
-          void Codex.answer(threads, m).then((result) => send({ id, result }), (err: unknown) => send({ id, error: { code: -32603, message: err_why(err) } }));
-        } else if (m.method !== undefined) {
-          threads.get(str(get(m.params, "threadId")) ?? "")?.note(m);
-          notes.forEach((hear) => hear(m));
-        } else if (typeof m.id === "number") {
-          const wait = waits.get(m.id);
-          waits.delete(m.id);
-          if (m.error !== undefined) {
-            wait?.fail(new Error(m.error.message ?? "Codex refused it"));
-          } else {
-            wait?.ok(m.result);
-          }
-        }
-      }
-    })().catch(() => {}).finally(() => {
-      gone = true;
-      waits.forEach((w) => w.fail(new Died(DIED)));
-      waits.clear();
-      threads.forEach((t) => t.note({ method: "ki/exited" }));
-    });
+    const { call, notify, exited } = json_rpc(proc, heard, (m) => Codex.answer(threads, m));
+    void exited.then(() => threads.forEach((t) => t.note({ method: "ki/exited" })));
     const app: App = { call, pool: [], threads, notes, exited, kill: () => proc.kill(), auth };
     try {
       const init: InitializeParams = { clientInfo: { name: "ki", title: "Ki", version: VERSION }, capabilities: { experimentalApi: true, requestAttestation: false } };
       await call("initialize", init);
-      send({ method: "initialized" });
+      notify("initialized", {});
     } catch (err) {
       proc.kill();
       throw err;
@@ -262,7 +218,7 @@ export namespace Codex {
         try {
           return await Codex.thread_run(ask, emit, log, signal, limit, acted, () => (seen = []));
         } catch (err) {
-          if (!(err instanceof Died) || said || signal.aborted || tries > 0) {
+          if (!(err instanceof Gone) || said || signal.aborted || tries > 0) {
             throw err;
           }
         }
@@ -458,7 +414,7 @@ export namespace Codex {
       const turn = await ended;
       if (turn === null) {
         stop();
-        throw new Died(DIED);
+        throw new Gone(DIED);
       }
       return { turn: id, out: signal.aborted ? {} : Codex.outcome(ask, turn, replies, failed) };
     } finally {

@@ -402,10 +402,11 @@ const SETTING: Record<string, [string, string]> = {
 export const COMPANIES: Array<{ company: Company; title: string; routes: Array<[Vendor, string]> }> = [
   { company: "anthropic", title: "Anthropic", routes: [["claude-sub", "Claude plan"], ["claude-api", "API"]] },
   { company: "openai", title: "OpenAI", routes: [["openai-sub", "ChatGPT plan"], ["openai-api", "API"]] },
+  { company: "google", title: "Google", routes: [["google-sub", "Google AI plan"]] },
   { company: "openrouter", title: "OpenRouter", routes: [["openrouter-api", "API"]] },
 ];
 
-const SIGN_IN: Partial<Record<Vendor, string>> = { "claude-sub": "ki serve claude login", "openai-sub": "ki serve chatgpt login" };
+const SIGN_IN: Partial<Record<Vendor, string>> = { "claude-sub": "ki serve claude login", "openai-sub": "ki serve chatgpt login", "google-sub": "ki serve google login" };
 
 const KEY: Record<string, [string, string]> = {
   anthropic  : ["Anthropic key", "For claude-api."],

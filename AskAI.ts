@@ -1,4 +1,5 @@
 import { Agent } from "./Agent.ts";
+import { Agy } from "./Agy.ts";
 import { ClaudeSub } from "./ClaudeSub.ts";
 import { Codex } from "./Codex.ts";
 import { stream_lines } from "./Clip.ts";
@@ -14,7 +15,7 @@ import type { At } from "./View.ts";
 
 export type Kind = "user" | "work" | "mind" | "reply" | "tool" | "echo" | "note" | "team";
 
-export type Vendor = "claude-api" | "openai-api" | "openai-sub" | "claude-sub" | "openrouter-api";
+export type Vendor = "claude-api" | "openai-api" | "openai-sub" | "claude-sub" | "google-sub" | "openrouter-api";
 
 export type Img = { type: string; data: string };
 
@@ -114,15 +115,13 @@ export const AGAIN = 60e3;
 // plan's limits last a week at most)
 const WEEK = 7 * 86400e3;
 
-// how long a vendor keeps a cache entry unused, in ms, as single flight
-// counts it: claude-api's and claude-sub's marks are all an hour's
-// (Anthropic.ts HOUR; Claude Code's own by ClaudeSub.ts ENV); OpenAI's
-// default is 30 minutes, and Codex (openai-sub) tells none
-const TTL: Record<Vendor, number> = {
-  "claude-api" : 3600e3,
-  "openai-api" : 1800e3,
-  "openai-sub" : 1800e3,
-  "claude-sub" : 3600e3,
+// how long an API vendor keeps a cache entry unused, in ms, as single flight
+// counts it (the plans' harnesses cache on their own): claude-api's marks
+// are an hour's (Anthropic.ts HOUR), OpenAI's default is 30 minutes,
+// OpenRouter's an hour's (OpenAI.ts router_body)
+const TTL: Partial<Record<Vendor, number>> = {
+  "claude-api"     : 3600e3,
+  "openai-api"     : 1800e3,
   "openrouter-api" : 3600e3,
 };
 
@@ -366,7 +365,7 @@ export namespace AskAI {
       if (ask.model === "") {
         throw new Error("No model is offered here: add one in Settings, under Models");
       }
-      return ask.vendor === "claude-sub" ? ClaudeSub.ask(ask, on) : ask.vendor === "openai-sub" ? Codex.ask(ask, on) : Agent.ask(ask, on);
+      return ask.vendor === "claude-sub" ? ClaudeSub.ask(ask, on) : ask.vendor === "openai-sub" ? Codex.ask(ask, on) : ask.vendor === "google-sub" ? Agy.ask(ask, on) : Agent.ask(ask, on);
     } catch (err) {
       return { wake: () => {}, stop: () => {}, done: Promise.resolve(AskAI.end(err_why(err))) };
     }
@@ -411,7 +410,7 @@ export namespace AskAI {
 
   export async function single_flight(ask: Ask): Promise<Flight> {
     const keys = AskAI.prefix_keys(ask);
-    const ttl = TTL[ask.vendor];
+    const ttl = TTL[ask.vendor] ?? 0;
     for (;;) {
       const now = Date.now();
       const k = keys.findLastIndex((key) => AskAI.warm_or_writing(key, now));

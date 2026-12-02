@@ -36,7 +36,7 @@ const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 const QUEUE: Array<Order & { match: string }> = [];
 const LOG: Seen[] = [];
 const CACHED = new Set<string>();
-const LIMITED: Partial<Record<Vendor, number>> = {};
+const LIMITED: Partial<Record<Vendor | "google-sub", number>> = {};
 const REFUSE = new Set<string>();
 const EMAIL = "tester@example.com";
 const ACCOUNT = crypto.randomUUID();
@@ -509,8 +509,26 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
   return claude ? anthropic(vendor, name, sent, used) : openai(vendor, name, sent, used);
 }
 
+// a call of agy's (agy.ts), which asks the fake for its next answer here,
+// for the text its prompt or its last tool results end in
+function agy(asked: unknown): Response {
+  const [model, system, latest, first] = ["model", "system", "latest", "first"].map((k) => str(get(asked, k)) ?? "");
+  const segs = list(get(asked, "segs")).map(String);
+  const until = LIMITED["google-sub"] ?? 0;
+  const order: Order = until > Date.now() ? { what: "error", kind: "usage-limit", reset: until } : pick(latest, TASK.test(first.replace(/<chat>[\s\S]*<\/chat>/, "")));
+  if (order.what === "error" && order.kind === "usage-limit") {
+    LIMITED["google-sub"] = order.reset;
+  }
+  LOG.push({ n: LOG.length + 1, at: new Date().toISOString(), vendor: "google-sub", path: "agy acp", model, answer: JSON.stringify(order), system, tools: list(get(asked, "tools")).map(String), said: [], latest, headers: {}, body: asked });
+  LOG.splice(0, LOG.length - 200);
+  return json(200, { order, used: cache(segs, segs.map((_, k) => k)) });
+}
+
 async function control(req: Request): Promise<Response> {
   const url = new URL(req.url);
+  if (req.method === "POST" && url.pathname === "/agy") {
+    return agy(await req.json());
+  }
   if (req.method === "POST" && url.pathname === "/queue") {
     QUEUE.push((await req.json()) as Order & { match: string });
     return json(200, { queued: QUEUE.length });
@@ -518,7 +536,7 @@ async function control(req: Request): Promise<Response> {
   if (url.pathname === "/clear") {
     QUEUE.length = 0;
     REFUSE.clear();
-    Object.keys(LIMITED).forEach((k) => delete LIMITED[k as Vendor]);
+    Object.keys(LIMITED).forEach((k) => delete LIMITED[k as Vendor | "google-sub"]);
     return json(200, {});
   }
   const match = url.searchParams.get("match") ?? "";

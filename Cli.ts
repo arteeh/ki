@@ -210,6 +210,7 @@ const TREE: Cmd = { use: "ki", about: "Ki: open your server's address in a brows
     ] },
     plan("claude", "your Claude plan (claude-sub)", async () => (await import("./ClaudeSub.ts")).ClaudeSub),
     plan("chatgpt", "your ChatGPT plan (openai-sub)", async () => (await import("./Codex.ts")).Codex),
+    plan("google", "your Google AI plan (google-sub)", async () => (await import("./Agy.ts")).Agy),
   ] },
   { use: "update", about: "install the newest release", run: update },
   { use: "version", about: "this ki's version", run: () => console.log("ki " + Update.VERSION) },

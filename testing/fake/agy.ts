@@ -1,0 +1,233 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { get, list, rec, str } from "../../Json.ts";
+import { CONTROL, type Order } from "./server.ts";
+
+// the rig's Antigravity CLI (google-sub, #202): `agy acp` as Ki runs it,
+// answering as the fake server says (server.ts agy), Ki's tools called
+// through Ki's MCP server as agy calls them; `agy acp --login` takes any
+// code. Its shapes are agy 1.5.13's, seen 2026-11-20 on a real Google AI
+// Pro plan (initialize, session/new, its updates and its prompt's result);
+// its errors' words are the fake's own, as no live limit or expired
+// sign-in has been seen yet
+
+type Rpc = { jsonrpc: "2.0"; id?: number; method?: string; params?: unknown; result?: unknown; error?: { code: number; message: string } };
+
+const HOME = process.env.HOME ?? "/tmp";
+const SIGNED = path.join(HOME, ".gemini", "fake-sign-in.json");
+const STATE = path.join(HOME, ".gemini", "antigravity-cli");
+
+// each model and the thinking levels agy offers it
+const MODELS: Array<[string, string, string[]]> = [
+  ["gemini-4-neon", "Gemini 4 Neon", ["low", "medium", "high", "xhigh"]],
+  ["gemini-4-argon", "Gemini 4 Argon", ["low", "medium", "high"]],
+  ["gemini-3.8-flash", "Gemini 3.8 Flash", ["low", "medium", "high"]],
+  ["gpt-oss-120b-medium", "GPT-OSS 120B (Medium)", []],
+];
+const LEVEL: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" };
+const ROOM = 1048576;
+
+const sessions = new Map<string, { cwd: string; mcp: string; model: string; level: string; cancel: () => void }>();
+
+function send(m: Omit<Rpc, "jsonrpc">): void {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
+}
+
+function update(sessionId: string, u: object): void {
+  send({ method: "session/update", params: { sessionId, update: u } });
+}
+
+function options(model: string, level: string): object[] {
+  const levels = MODELS.find(([id]) => id === model)?.[2] ?? [];
+  return [
+    { id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: MODELS.map(([value, name]) => ({ value, name })) },
+    { id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: level, options: levels.map((value) => ({ value, name: LEVEL[value] })) },
+  ];
+}
+
+async function mcp(url: string, method: string, params: object): Promise<unknown> {
+  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  return get(await res.json(), "result");
+}
+
+function chunks(text: string): string[] {
+  return text.match(/(\S+\s*){1,3}|\s+/g) ?? [""];
+}
+
+async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<void> {
+  const s = sessions.get(sessionId);
+  if (s === undefined) {
+    send({ id, error: { code: -32602, message: "session not found" } });
+    return;
+  }
+  const stop = new AbortController();
+  s.cancel = () => stop.abort();
+  const agent = fs.readFileSync(path.join(s.cwd, ".agents", "agents", "ki.md"), "utf8");
+  const system = agent.replace(/^---[\s\S]*?\n---\n/, "");
+  const tools = s.mcp === "" ? [] : list(get(await mcp(s.mcp, "tools/list", {}), "tools")).map((t) => str(get(t, "name")) ?? "");
+  const texts = parts.map((p) => str(get(p, "text")) ?? "").filter((t) => t !== "");
+  let latest = (texts.at(-1)?.replace(/<chat>[\s\S]*<\/chat>/, "").split(/^A new message from [^:\n]+:$/m).pop() ?? "").trim();
+  const usage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 0 };
+  for (;;) {
+    const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, system, tools, latest, first: texts[0] ?? "", segs: [system, tools.join(), ...texts] }) });
+    const { order, used } = (await res.json()) as { order: Order; used: { input: number; read: number; write: number } };
+    usage.inputTokens += used.input;
+    usage.cachedReadTokens += used.read;
+    usage.cachedWriteTokens += used.write;
+    update(sessionId, { sessionUpdate: "usage_update", used: used.input + used.read + used.write, size: ROOM });
+    if (order.what === "error") {
+      const words: Record<string, string> = {
+        "usage-limit"     : "You have exhausted your quota on this model. Your quota will reset after " + Math.max(1, Math.ceil((order.reset - Date.now()) / 1e3)) + "s.",
+        "rate-limit"      : "Resource exhausted: too many requests, please retry later.",
+        "prompt-too-long" : "The request has too many input tokens for this model.",
+        overloaded        : "The model is overloaded. Please try again later.",
+        "auth-expired"    : "Authentication required",
+      };
+      send({ id, error: { code: -32000, message: words[order.kind] } });
+      return;
+    }
+    if (order.what === "stall") {
+      await new Promise((ok) => {
+        setTimeout(ok, order.ms);
+        stop.signal.addEventListener("abort", ok);
+      });
+    }
+    if (stop.signal.aborted) {
+      send({ id, result: { stopReason: "cancelled", usage } });
+      return;
+    }
+    const think = order.what === "reply" || order.what === "tool" ? order.think : undefined;
+    if (think !== undefined) {
+      await Bun.sleep(3000);
+      chunks(think || "Thinking it over.").forEach((text) => update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }));
+    }
+    if (order.what !== "tool") {
+      for (const text of chunks(order.what === "reply" ? order.text : "ok")) {
+        update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+        await Bun.sleep(15);
+      }
+      usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
+      send({ id, result: { stopReason: "end_turn", usage } });
+      return;
+    }
+    const results: string[] = [];
+    for (const [name, input] of order.calls) {
+      const callId = "call_" + String(Math.floor(Math.random() * 1e18));
+      const args = rec(input) ? input : {};
+      if (name === "web_search") {
+        const query = str(args.query) ?? "";
+        const call = { toolCallId: callId, name: "search_web", args: { query }, kind: "search", title: JSON.stringify(query) + " on Web", rawInput: { query } };
+        update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
+        await Bun.sleep(1000);
+        update(sessionId, { sessionUpdate: "tool_call_update", status: "completed", ...call });
+        results.push("searched " + query);
+        continue;
+      }
+      const raw = { ...args, toolSummary: "Calling " + name };
+      const call = { toolCallId: callId, name: "mcp_ki_" + name, args: raw, kind: "other", title: "Run mcp_ki_" + name, rawInput: raw };
+      update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
+      const out = await mcp(s.mcp, "tools/call", { name, arguments: raw });
+      const text = list(get(out, "content")).map((c) => str(get(c, "text")) ?? "").join("\n");
+      update(sessionId, { sessionUpdate: "tool_call_update", status: get(out, "isError") === true ? "failed" : "completed", ...call, content: [{ type: "content", content: { type: "text", text } }] });
+      results.push(text);
+      await Bun.sleep(order.pace ?? 0);
+    }
+    latest = results.join("\n");
+  }
+}
+
+function login(): void {
+  process.stdout.write("Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?client_id=fake\n\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\n");
+  const code = fs.readFileSync(0, "utf8").split("\n")[0].trim();
+  if (code === "") {
+    console.log("login cancelled: no authorization code was entered");
+    return;
+  }
+  fs.mkdirSync(path.dirname(SIGNED), { recursive: true });
+  fs.writeFileSync(SIGNED, JSON.stringify({ email: "tester@example.com" }));
+  console.log("Logged in.");
+}
+
+async function call(m: Rpc): Promise<void> {
+  const id = m.id ?? 0;
+  const p = m.params;
+  const sessionId = str(get(p, "sessionId")) ?? "";
+  switch (m.method) {
+    case "initialize": {
+      send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, sessionCapabilities: { close: {} }, mcpCapabilities: { http: true }, auth: { logout: {} } }, agentInfo: { name: "Antigravity ACP Server", version: "fake" }, authMethods: [{ id: "oauth-personal", name: "Log in with Google" }] } });
+      return;
+    }
+    case "session/new": {
+      if (!fs.existsSync(SIGNED)) {
+        send({ id, error: { code: -32000, message: "Authentication required" } });
+        return;
+      }
+      const sid = crypto.randomUUID();
+      const cwd = str(get(p, "cwd")) ?? process.cwd();
+      const http = list(get(p, "mcpServers")).find((s) => get(s, "type") === "http");
+      sessions.set(sid, { cwd, mcp: str(get(http, "url")) ?? "", model: "gemini-3.8-flash", level: "high", cancel: () => {} });
+      fs.mkdirSync(path.join(STATE, "conversations"), { recursive: true });
+      fs.writeFileSync(path.join(STATE, "conversations", sid + ".db"), "");
+      fs.mkdirSync(path.join(STATE, "brain", sid), { recursive: true });
+      const available = MODELS.flatMap(([model, name, levels]) => (levels.length === 0 ? [{ modelId: model, name }] : levels.map((l) => ({ modelId: model + "-" + l, name: name + " (" + LEVEL[l] + ")" }))));
+      send({ id, result: { sessionId: sid, models: { availableModels: available, currentModelId: "gemini-3.8-flash-high" }, configOptions: options("gemini-3.8-flash", "high"), _meta: { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier" } } } } });
+      update(sid, { sessionUpdate: "usage_update", used: 0, size: ROOM });
+      return;
+    }
+    case "session/set_config_option": {
+      const s = sessions.get(sessionId);
+      const value = str(get(p, "value")) ?? "";
+      const model = MODELS.find(([m]) => m === (get(p, "configId") === "model" ? value : s?.model));
+      if (s === undefined || model === undefined) {
+        send({ id, error: { code: -32602, message: "Unknown model " + JSON.stringify(value) } });
+        return;
+      }
+      if (get(p, "configId") === "thought_level" && !model[2].includes(value)) {
+        send({ id, error: { code: -32602, message: "Thinking level " + JSON.stringify(value) + " is not offered for model " + JSON.stringify(model[1]) } });
+        return;
+      }
+      if (get(p, "configId") === "model") {
+        s.model = value;
+      } else {
+        s.level = value;
+      }
+      send({ id, result: { configOptions: options(s.model, s.level) } });
+      return;
+    }
+    case "session/prompt": {
+      await prompt(id, sessionId, list(get(p, "prompt")));
+      return;
+    }
+    case "session/cancel": {
+      sessions.get(sessionId)?.cancel();
+      return;
+    }
+    case "session/close": {
+      sessions.delete(sessionId);
+      send({ id, result: {} });
+      return;
+    }
+    case "logout": {
+      fs.rmSync(SIGNED, { force: true });
+      send({ id, result: {} });
+      return;
+    }
+  }
+  if (m.id !== undefined) {
+    send({ id, error: { code: -32601, message: "Method not found: " + String(m.method) } });
+  }
+}
+
+if (process.argv.includes("--login")) {
+  login();
+} else if (process.argv[2] === "acp") {
+  let buf = "";
+  for await (const chunk of process.stdin) {
+    buf += new TextDecoder().decode(chunk as Uint8Array);
+    for (let k = buf.indexOf("\n"); k >= 0; k = buf.indexOf("\n")) {
+      const line = buf.slice(0, k);
+      buf = buf.slice(k + 1);
+      void call(JSON.parse(line) as Rpc);
+    }
+  }
+}

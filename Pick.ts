@@ -34,24 +34,26 @@ export type Listed = { label: string; id: string; efforts: string[]; effort: str
 // OpenRouter's public one (every model it routes, by OpenRouter's ids)
 export type Lists = { own: Partial<Record<Vendor, Listed[]>>; router: Listed[] };
 
-export type Company = "anthropic" | "openai" | "openrouter";
+export type Company = "anthropic" | "openai" | "google" | "openrouter";
 
-export const VENDORS: Vendor[] = ["claude-api", "openai-api", "openai-sub", "claude-sub", "openrouter-api"];
+export const VENDORS: Vendor[] = ["claude-api", "openai-api", "openai-sub", "claude-sub", "google-sub", "openrouter-api"];
 
 export const COMPANY: Record<Vendor, Company> = {
   "claude-api"     : "anthropic",
   "claude-sub"     : "anthropic",
   "openai-api"     : "openai",
   "openai-sub"     : "openai",
+  "google-sub"     : "google",
   "openrouter-api" : "openrouter",
 };
 
 // a plan's route offers only what its own list has
-const PLANS: Vendor[] = ["claude-sub", "openai-sub"];
+const PLANS: Vendor[] = ["claude-sub", "openai-sub", "google-sub"];
 
 // each company's models on OpenRouter, by id: anthropic/claude-opus-5.5 is
-// Anthropic's opus-5.5
-const ROUTED: Record<Company, string> = { anthropic: "anthropic/claude-", openai: "openai/", openrouter: "" };
+// Anthropic's opus-5.5; Google's plan has only its own (#202: Gemini paid
+// per token is OpenRouter's)
+const ROUTED: Partial<Record<Company, string>> = { anthropic: "anthropic/claude-", openai: "openai/", openrouter: "" };
 
 // what a model nobody's list has yet is taken to offer, till one loads
 const UNKNOWN = { efforts: ["low", "medium", "high", "xhigh", "max"], effort: "medium", input: 272e3 };
@@ -95,13 +97,14 @@ export namespace Pick {
     if (label.includes("/")) {
       return "openrouter";
     }
-    const has = (c: Company) => VENDORS.some((v) => COMPANY[v] === c && lists.own[v]?.some((m) => m.label === label)) || lists.router.some((m) => m.label === ROUTED[c] + label);
-    return has("anthropic") ? "anthropic" : has("openai") ? "openai" : /^(gpt|o\d|codex|chatgpt)/.test(label) ? "openai" : "anthropic";
+    const has = (c: Company) => VENDORS.some((v) => COMPANY[v] === c && lists.own[v]?.some((m) => m.label === label)) || Pick.routed(c, label, lists) !== undefined;
+    return has("anthropic") ? "anthropic" : has("openai") ? "openai" : has("google") ? "google" : /^(gpt|o\d|codex|chatgpt)/.test(label) ? "openai" : /^gemini/.test(label) ? "google" : "anthropic";
   }
 
   // OpenRouter's entry for a company's model, as that company names it
   export function routed(company: Company, label: string, lists: Lists): Listed | undefined {
-    const m = lists.router.find((r) => r.label === ROUTED[company] + label);
+    const prefix = ROUTED[company];
+    const m = prefix === undefined ? undefined : lists.router.find((r) => r.label === prefix + label);
     return m === undefined ? undefined : { ...m, label };
   }
 
@@ -135,7 +138,8 @@ export namespace Pick {
       return lists.router.filter((m) => !zdr || m.zdr !== false);
     }
     const own = VENDORS.filter((v) => COMPANY[v] === company).flatMap((v) => lists.own[v] ?? []);
-    const routed = lists.router.filter((m) => m.label.startsWith(ROUTED[company])).map((m) => ({ ...m, label: m.label.slice(ROUTED[company].length) }));
+    const prefix = ROUTED[company];
+    const routed = prefix === undefined ? [] : lists.router.filter((m) => m.label.startsWith(prefix)).map((m) => ({ ...m, label: m.label.slice(prefix.length) }));
     return [...own, ...routed].filter((m, k, all) => all.findIndex((x) => x.label === m.label) === k);
   }
 

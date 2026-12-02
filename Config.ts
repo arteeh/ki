@@ -66,12 +66,13 @@ export const SETTINGS: Setting[] = [
 const USABLE: Record<Vendor, string> = {
   "claude-sub"     : "signed in to Claude",
   "openai-sub"     : "signed in to ChatGPT",
+  "google-sub"     : "signed in to Google",
   "claude-api"     : "Anthropic key set",
   "openai-api"     : "OpenAI key set",
   "openrouter-api" : "OpenRouter key set",
 };
 
-const NONE     = "Not signed in and no API key: sign in with `ki serve claude login` (or `ki serve chatgpt login`) on the server, or set a key in Settings";
+const NONE     = "Not signed in and no API key: sign in with `ki serve claude login` (or `ki serve chatgpt login`, `ki serve google login`) on the server, or set a key in Settings";
 const NONE_WHY = "not signed in, no key";
 
 export const VARS: Record<string, string> = {
@@ -213,7 +214,8 @@ export function config_keep(vendors: string[]): void {
 // them: claude-sub signed in, openai-sub signed in, claude-api and
 // openai-api with a key. Claude Code keeps its sign-in in its config dir:
 // .credentials.json, or (macOS, in the keychain) only its account in
-// .claude.json; Codex in its home's auth.json
+// .claude.json; Codex in its home's auth.json; Antigravity CLI where Ki
+// can't tell, so Ki marks it signed in as it last saw (Agy.signed)
 export function config_usable(): Vendor[] {
   const field = (file: string, ...keys: string[]): unknown => {
     let at: unknown;
@@ -230,7 +232,8 @@ export function config_usable(): Vendor[] {
   const home = HARNESSES + "/claude/home";
   const claude = field(home + "/.credentials.json", "claudeAiOauth") != null || field(home + "/.claude.json", "oauthAccount") != null;
   const chatgpt = field(HARNESSES + "/codex/home/auth.json", "tokens") != null;
-  const has: Record<Vendor, boolean> = { "claude-sub": claude, "openai-sub": chatgpt, "claude-api": KEYS.anthropic !== "", "openai-api": KEYS.openai !== "", "openrouter-api": KEYS.openrouter !== "" };
+  const google = fs.existsSync(HARNESSES + "/agy/home/.ki-signed-in");
+  const has: Record<Vendor, boolean> = { "claude-sub": claude, "openai-sub": chatgpt, "google-sub": google, "claude-api": KEYS.anthropic !== "", "openai-api": KEYS.openai !== "", "openrouter-api": KEYS.openrouter !== "" };
   return (Object.keys(USABLE) as Vendor[]).filter((v) => has[v]);
 }
 

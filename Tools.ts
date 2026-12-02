@@ -240,6 +240,7 @@ export namespace Tools {
     const url = new URL(req.url);
     const [, key, who, ...rest] = url.pathname.split("/");
     const prefix = url.searchParams.get("prefix") ?? "";
+    const drop = url.searchParams.get("drop") ?? "";
     const tools = CHATS.get(key);
     const caller = tools?.seats.has(who) === true;
     const msg: unknown = await req.json().catch(() => ({}));
@@ -267,7 +268,7 @@ export namespace Tools {
         return new Response(null, { status: 202 });
       }
       const no = { error: { code: -32601, message: "no method " + String(method) } };
-      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix).then(
+      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop).then(
         (result) => (result === null ? no : { result }),
         (err: unknown) => ({ error: { code: -32603, message: err_why(err) } }),
       );
@@ -281,8 +282,9 @@ export namespace Tools {
   }
 
   // prefix: what the caller puts before each tool's name for the model,
-  // in the same NAME_MOST characters (#190)
-  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = ""): Promise<object | null> {
+  // in the same NAME_MOST characters (#190); drop: an argument the caller
+  // adds to every call of its own (Antigravity's toolSummary)
+  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = ""): Promise<object | null> {
     switch (method) {
       case "initialize": {
         const protocolVersion = params.protocolVersion ?? "2025-06-18";
@@ -300,7 +302,8 @@ export namespace Tools {
       }
       case "tools/call": {
         const name = String(params.name);
-        const args = rec(params.arguments) ? params.arguments : {};
+        const args = rec(params.arguments) ? { ...params.arguments } : {};
+        delete args[drop];
         const has = Tools.list(tools.seats.get(who)?.subs === null).some((t) => t.name === name);
         const mcp = has || tools.seats.get(who)?.mcp === false ? null : Mcp.find(Tools.held(tools, who), name);
         Mcp.used(tools.mcp);
