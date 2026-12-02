@@ -506,7 +506,9 @@ const slide = (c: number) => {
 // sideways slides back to the level it started on once its fling has
 // ended (a slide during it stops between two levels): Chrome gives a
 // touch that first goes a little sideways to the sideways scroll, whose
-// fling snaps a level over
+// fling snaps a level over. (As the touch ends, the page may not see yet
+// that it moved the tree: one that went more up or down is held to its
+// level all the same, till the next touch or slide)
 let touch: { x: number; y: number; left: number } | null = null, stay: number | null = null;
 tree.addEventListener("touchstart", (e) => {
   stay = null;
@@ -521,7 +523,7 @@ tree.addEventListener("touchend", (e) => {
   touch = null;
   if (!s) return;
   const c = Math.round(s.left / step());
-  Math.abs(s.left - c * step()) < 1 && tree.scrollLeft !== s.left && Math.abs(t.clientY - s.y) > Math.abs(t.clientX - s.x) && (stay = c);
+  Math.abs(s.left - c * step()) < 1 && Math.abs(t.clientY - s.y) > Math.abs(t.clientX - s.x) && (stay = c);
 }, { passive: true, signal });
 tree.addEventListener("touchcancel", (e) => {
   down = e.touches.length > 0;
