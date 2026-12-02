@@ -53,6 +53,7 @@ export type Ask = Pick & {
   taken?    : Say[];
   limits?   : number;
   who?      : string;
+  chat?     : string;
   // ask for the model's reasoning text, to show it (Show thinking as the
   // run starts); else the model reasons all the same, its text left out
   minds?    : boolean;
@@ -405,7 +406,7 @@ export namespace AskAI {
   export function prefix_keys(ask: Ask): string[] {
     const last = ask.blocks.slice(0, -1).findLastIndex((b) => b.mark);
     // OpenAI caches per session (OpenAI.session)
-    const head = [ask.vendor, ask.model, ask.effort, ask.speed, OpenAI.system(ask), ask.searches > 0, ask.vendor.startsWith("openai") || ask.vendor === "openrouter-api" ? OpenAI.sharer(ask) : null];
+    const head = [ask.vendor, ask.model, ask.effort, ask.speed, OpenAI.system(ask), ask.searches > 0, ask.vendor === "openrouter-api" ? OpenAI.session(ask) : ask.vendor.startsWith("openai") ? OpenAI.sharer(ask) : null];
     let key = Bun.hash(JSON.stringify(head));
     return ask.blocks.slice(0, last + 1).map((b) => String((key = Bun.hash(b.text, key))));
   }

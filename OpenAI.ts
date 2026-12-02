@@ -66,7 +66,8 @@ export namespace OpenAI {
   }
 
   export function session(ask: Ask): string {
-    return "ki-" + Bun.hash(JSON.stringify([OpenAI.sharer(ask), ask.model, OpenAI.system(ask)])).toString(36);
+    const key = ask.vendor === "openrouter-api" ? [ask.chat, ask.agent === true, ask.who] : [OpenAI.sharer(ask), ask.model, OpenAI.system(ask)];
+    return "ki-" + Bun.hash(JSON.stringify(key)).toString(36);
   }
 
   export function sharer(ask: Ask): string {

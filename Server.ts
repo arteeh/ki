@@ -248,7 +248,7 @@ export namespace Chat {
 
   // hello: the first agent of a new install, which says hello in its empty chat
   export function open(id: string, tools: Tools, hello = false): Chat {
-    const mem = Memory.load(AGENTS + "/" + id, () => ({ system: Prompts.prompt("compact", { Name: Team.get(id)?.name ?? "" }), own: Prompts.prompt("compact-agent", { Name: Team.get(id)?.name ?? "" }), searches: 0, server: "" }), Owner.act_put);
+    const mem = Memory.load(AGENTS + "/" + id, () => ({ chat: id, system: Prompts.prompt("compact", { Name: Team.get(id)?.name ?? "" }), own: Prompts.prompt("compact-agent", { Name: Team.get(id)?.name ?? "" }), searches: 0, server: "" }), Owner.act_put);
     const cut = mem.work;
     const main = Run.make<Pending, Msg>(id, {
       pick   : () => chat.pick,
@@ -331,7 +331,7 @@ export namespace Chat {
   }
 
   export function share(chat: Chat, system: { system: string; own?: string }): Share {
-    return { ...Pick.ask(chat.pick, config.OFFER.catalog), ...system, searches: 0, server: "" };
+    return { ...Pick.ask(chat.pick, config.OFFER.catalog), ...system, chat: chat.id, searches: 0, server: "" };
   }
 
   // in the order they came, a message whose skill is read from its device
@@ -1244,7 +1244,7 @@ export namespace Chat {
     const pick = Chat.sub_pick(chat, sub);
     Chat.sub_picked(chat, sub, pick);
     const fresh = !log.some((root) => root.kind === "tool" || root.kind === "reply");
-    return { ...Pick.ask(pick, config.OFFER.catalog), system: Prompts.prompt("sub"), own, blocks, searches: SEARCHES, server: Tools.at(chat.tools, sub.name), agent: true, who: sub.name, used, minds: config.THINKING, fresh };
+    return { ...Pick.ask(pick, config.OFFER.catalog), system: Prompts.prompt("sub"), chat: chat.id, own, blocks, searches: SEARCHES, server: Tools.at(chat.tools, sub.name), agent: true, who: sub.name, used, minds: config.THINKING, fresh };
   }
 
   export function sub_put(chat: Chat, run: Talk, msg: Log, sent: boolean): Msg {

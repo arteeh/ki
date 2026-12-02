@@ -58,7 +58,7 @@ const db_file = path.join(dir, "ki.db");
 const due = layout < LAYOUT && there(agents) && there(db_file);
 const older = layout < 52 && (due || ["layout", "claude-sub", "chatgpt.json"].some((f) => there(path.join(dir, f))));
 // (the Claude plan's sign-in moves with no server running on it)
-if (checking) process.exit(due || (older && there(path.join(dir, "claude-sub"))) ? 3 : 0);
+if (checking) process.exit(older || due ? 3 : 0);
 if (older && !due) own52();
 if (!due) {
   if (!there(path.join(dir, "layout")) && there(agents) && !there(db_file)) say(dir + " has agents but no ki.db: left as it is.");
@@ -268,14 +268,21 @@ function own52() {
   const own = object && typeof conf.claude_sub === "string" ? at(conf.claude_sub) : null;
   const claude = own ?? old;
   const chatgpt = object && typeof conf.chatgpt === "string" ? at(conf.chatgpt) : path.join(dir, "chatgpt.json");
-  const signed = there(chatgpt);
+  const owned = (p) => {
+    const rel = path.relative(dir, p);
+    if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) return false;
+    let at = dir;
+    return rel.split(path.sep).every((part) => { at = path.join(at, part); return !fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink(); });
+  };
+  const movable = owned(claude) && owned(home) && ![claude, home].some((p, i) => path.resolve([home, claude][i]).startsWith(path.resolve(p) + path.sep)) && path.resolve(claude) !== path.resolve(home);
+  const signed = owned(chatgpt) && there(chatgpt);
   if (object) {
     const was = JSON.stringify(conf);
     const field = (f, ...keys) => { try { return keys.reduce((x, k) => x?.[k], JSON.parse(read(f) ?? "null")); } catch { return undefined; } };
     const keys = field(path.join(dir, "keys.json")) ?? {};
     const usable = [
-      ...(field(path.join(claude, ".credentials.json"), "claudeAiOauth") != null || field(path.join(claude, ".claude.json"), "oauthAccount") != null ? ["claude-sub"] : []),
-      ...(typeof field(chatgpt, "tokens", "refresh_token") === "string" ? ["openai-sub"] : []),
+      ...(movable && [[".credentials.json", "claudeAiOauth"], [".claude.json", "oauthAccount"]].some(([file, key]) => owned(path.join(claude, file)) && field(path.join(claude, file), key) != null) ? ["claude-sub"] : []),
+      ...(signed && typeof field(chatgpt, "tokens", "refresh_token") === "string" ? ["openai-sub"] : []),
       ...(typeof keys.anthropic === "string" && keys.anthropic !== "" ? ["claude-api"] : []),
       ...(typeof keys.openai === "string" && keys.openai !== "" ? ["openai-api"] : []),
     ];
@@ -309,10 +316,8 @@ function own52() {
   }
   if (signed && chatgpt === path.join(dir, "chatgpt.json")) fs.rmSync(chatgpt);
   if (signed) said.push("Your ChatGPT plan now runs OpenAI's own Codex, which signs in by itself: run ki serve chatgpt login once more.");
-  const inside = (p) => !path.relative(path.resolve(dir), p).startsWith("..") && !path.isAbsolute(path.relative(path.resolve(dir), p));
-  const empty = (d) => { try { return fs.readdirSync(d).every((f) => empty(path.join(d, f))); } catch { return false; } };
-  const link = there(claude) && fs.lstatSync(claude).isSymbolicLink();
-  if (there(claude) && (!inside(claude) || link)) {
+  const empty = (d) => { try { return !fs.lstatSync(d).isSymbolicLink() && fs.readdirSync(d).every((f) => empty(path.join(d, f))); } catch { return false; } };
+  if (!movable) {
     said.push("Claude Code's sign-in in " + claude + " stays there, unread: it may be another Claude Code's. Sign Ki's in with ki serve claude login.");
   } else if (there(claude) && there(home) && !empty(home)) {
     said.push("Ki's Claude Code already has a sign-in in " + home + ": the one in " + claude + " stays there, unread.");
@@ -321,8 +326,9 @@ function own52() {
     fs.mkdirSync(path.dirname(home), { recursive: true });
     try {
       fs.renameSync(claude, home);
-    } catch {
-      fs.cpSync(claude, home, { recursive: true });
+    } catch (err) {
+      if (err.code !== "EXDEV") throw err;
+      fs.cpSync(claude, home, { recursive: true, verbatimSymlinks: true });
       try { fs.rmSync(claude, { recursive: true, force: true }); } catch {}
     }
     said.push("Your Claude plan's sign-in moved, with Claude Code's state, to " + home + ".");

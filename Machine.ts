@@ -456,15 +456,9 @@ export namespace Machine {
   export async function adopt(ns: string): Promise<void> {
     RUN = Bun.hash(SCRATCH + "\n" + ns).toString(36);
     RECORDS.dir = path.join(Machine.jobs_dir(), ns);
-    try {
-      fs.mkdirSync(RECORDS.dir, { recursive: true, mode: 0o700 });
-    } catch (err) {
-      console.error("ki: " + RECORDS.dir + " can't be made (" + err_why(err) + "): no call is kept for a restart");
-      return;
-    }
+    fs.mkdirSync(RECORDS.dir, { recursive: true, mode: 0o700 });
     if (!await Machine.lock()) {
-      console.error("ki: another ki device of this server and name runs on " + RECORDS.dir + ": the calls a device left there stay its");
-      return;
+      throw new Error("another ki device of this server and name holds " + RECORDS.dir);
     }
     for (const f of fs.readdirSync(RECORDS.dir)) {
       const kept = f.endsWith(".json") ? Machine.kept_of(f.slice(0, -".json".length)) : null;
@@ -487,7 +481,7 @@ export namespace Machine {
       RECORDS.lock = await listen();
     } catch (err) {
       if (err_code(err) !== "EADDRINUSE") {
-        return true;
+        throw err;
       }
       const held = WIN || await new Promise<boolean>((ok) => {
         const c = net.connect(at);

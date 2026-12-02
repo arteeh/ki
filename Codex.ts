@@ -343,7 +343,7 @@ export namespace Codex {
   // call's would be, else a new one; its others, started otherwise, deleted.
   // A call without searches has no web search
   export async function thread(app: App, ask: Ask, tools: Tool[]): Promise<Thread> {
-    const who = JSON.stringify([ask.server, OpenAI.sharer(ask), ask.who ?? ""]);
+    const who = JSON.stringify([ask.chat, ask.agent === true, ask.who]);
     const key = JSON.stringify([who, ask.model, OpenAI.system(ask), tools, ask.searches > 0]);
     const idle = app.pool.find((t) => t.key === key && !t.busy);
     if (idle !== undefined) {
