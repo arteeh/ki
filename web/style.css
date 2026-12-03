@@ -624,11 +624,11 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .set.block .madd { height: 32px; font-size: 14px; }
 .set .from { margin: 6px 0 0; font-size: 13px; color: var(--mid); }
 .set .reset { margin-left: 4px; padding: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; cursor: pointer; }
-.set :is(.err, .warn) { margin: 6px 0 0; font-size: 13.5px; }
+.set .err { margin: 6px 0 0; font-size: 13.5px; }
 .set .err, .settings .why, .owned > .why { color: var(--red); }
 .settings .warn { color: var(--red); font-size: 13.5px; }
 .settings .warn:empty { display: none; }
-.set :is(.err, .warn):empty, .settings .why:empty { display: none; }
+.set .err:empty, .settings .why:empty { display: none; }
 .settings .save { position: sticky; bottom: 0; display: flex; gap: 12px; align-items: center; justify-content: flex-end; padding: 14px 0 max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--hair); background: var(--paper); }
 .settings .save .why { flex: 1; margin: 0; font-size: 13.5px; }
 .settings .go { min-width: 96px; background: var(--ink); color: var(--paper); }
@@ -655,7 +655,8 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .mlist :is(.grip, .out) { flex: none; width: 36px; height: 36px; border-radius: 8px; color: var(--mid); font-size: 18px; }
 .mlist .grip { cursor: grab; touch-action: none; }
 @media (hover: hover) { .mlist :is(.grip, .out):is(:hover, :focus-visible) { background: var(--hover); color: var(--ink); } } @media (hover: none) { .mlist :is(.grip, .out):is(:active, :focus-visible) { background: var(--hover); color: var(--ink); } }
-.set .field .madd, .set .madd { box-sizing: border-box; width: 100%; height: 40px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 9px; background: var(--paper); color: var(--ink); font: 16px var(--sans); }
+.set .field .madd, .set .madd, .profiles .pnew { box-sizing: border-box; width: 100%; height: 40px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 9px; background: var(--paper); color: var(--ink); font: 16px var(--sans); }
+@media (hover: hover) { .set .field :is(.madd, .pnew):hover, .set .madd:hover { background: var(--hover); } } @media (hover: none) { .set .field :is(.madd, .pnew):active, .set .madd:active { background: var(--hover); } }
 .models-dialog { width: min(440px, calc(100vw - 32px)); max-height: min(580px, 85dvh); padding: 18px; border: 1px solid var(--frame); border-radius: 14px; background: var(--paper); color: var(--ink); }
 .models-dialog[open] { display: flex; flex-direction: column; gap: 12px; }
 .models-dialog::backdrop { background: rgb(0 0 0 / .4); }
@@ -666,7 +667,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .models-dialog .model-results button { display: block; width: 100%; padding: 10px; min-height: 44px; text-align: left; color: inherit; overflow-wrap: anywhere; }
 .models-dialog .model-results button:is(:hover, :focus-visible):enabled { background: var(--hover); }
 .models-dialog .model-results button:disabled { color: var(--soft); }
-.profiles .pnew { width: 100%; height: 40px; margin-top: 6px; }
+.profiles .pnew { margin-top: 6px; }
 @media (pointer: coarse) { .mlist :is(.grip, .out), .set.block .mlist :is(.grip, .out) { width: 44px; height: 44px; } .set.block .mlist li { min-height: 44px; } .set .field .madd, .set .madd, .set.block .madd, .set.block .set .field input, .profiles .name input, .profiles .pdel, .profiles .pnew { height: 44px; } .set.block .opt, .set .row { min-height: 44px; } }
 
 body.tree { height: 100dvh; } html:has(> body.tree) { overscroll-behavior-y: contain; }

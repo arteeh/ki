@@ -195,7 +195,7 @@ function row_make(row: View.Row): string {
         const mate = TEAM.get(row.from);
         const gist = Md.md_flat(Call.report_read(row.text)?.text ?? row.text);
         const head = `<summary><span class="ic">${face_html(mate?.picture ?? "")}</span><b>${esc(mate?.name ?? row.who)}</b><span class="arg">${esc(gist)}</span></summary>`;
-        return `<details class="msg tool line said${queued}"${at}>${head}<div class="full">${body}${pics}</div></details>`;
+        return `<details class="msg tool line${queued}"${at}>${head}<div class="full">${body}${pics}</div></details>`;
       }
       const open = `<div class="msg ${row.kind}${queued}"${at}${who}>`;
       const html = `${open}${fold}${pics}</div>`;
@@ -498,19 +498,8 @@ function setting_html(r: Row): string {
     const box = `<input id="set-${r.key}" class="switch" type="checkbox" role="switch" name="${r.key}" value="on"${r.value === "on" ? " checked" : ""}>`;
     return `<div class="set" data-key="${esc(r.key)}"><div class="row"><label for="set-${r.key}">${esc(name)}${about === "" ? "" : `<small>${esc(about)}</small>`}</label>${box}</div>${from_html(r)}<p class="err"></p></div>`;
   }
-  const id = "set-" + r.key + (PICKS.includes(r.key) ? "-vendor" : "");
-  const label = `<label for="${id}">${esc(name)}${about === "" ? "" : `<small>${esc(about)}</small>`}</label>`;
-  return `<div class="set" data-key="${esc(r.key)}">${label}<div class="field">${control_html(r)}</div>${from_html(r)}<p class="err"></p></div>`;
-}
-
-function control_html(r: Row): string {
-  switch (r.key) {
-    case "pick":
-    case "compactor": {
-      return `<input type="hidden" name="${r.key}" value="${esc(r.value)}"><div class="four"></div>`;
-    }
-  }
-  return `<input id="set-${r.key}" name="${r.key}" value="${esc(r.value)}" placeholder="${esc(r.def)}" spellcheck="false" autocapitalize="off">`;
+  const label = `<label for="set-${r.key}-vendor">${esc(name)}${about === "" ? "" : `<small>${esc(about)}</small>`}</label>`;
+  return `<div class="set" data-key="${esc(r.key)}">${label}<div class="field"><input type="hidden" name="${r.key}" value="${esc(r.value)}"><div class="four"></div></div>${from_html(r)}<p class="err"></p></div>`;
 }
 
 export function list(text: string): string[] {

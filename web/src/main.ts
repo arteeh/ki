@@ -2113,6 +2113,11 @@ function route(): void {
       void account();
     }
   }
+  for (const f of [...RENEW.dirty]) {
+    if (!f.isConnected) {
+      RENEW.dirty.delete(f);
+    }
+  }
   if (tree) {
     Tree.tree_show(tree_view() ? "VIEW" : "TREE", v.agent);
   } else {
@@ -2237,6 +2242,7 @@ async function agent_page(id: string | null): Promise<void> {
     follow();
   }
   RENEW.dirty.clear();
+  const pending = { n: 0 };
   form.oninput = (ev) => {
     RENEW.dirty.add(form);
     const t = ev.target as HTMLElement;
@@ -2249,7 +2255,11 @@ async function agent_page(id: string | null): Promise<void> {
   };
   form.onsubmit = (ev) => {
     ev.preventDefault();
-    void agent_save(form, a, ev.target as Element);
+    if (a === null) {
+      void agent_save(form, null, seq, pending);
+    } else if (document.activeElement instanceof HTMLElement && form.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
   };
   form.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && !ev.isComposing && ev.target instanceof HTMLInputElement && ev.target.type === "checkbox" && ev.target.getAttribute("role") === "switch") {
@@ -2259,7 +2269,12 @@ async function agent_page(id: string | null): Promise<void> {
   });
   // an agent's settings save as they change; a new one waits for Create
   if (a !== null) {
-    form.onchange = (ev) => void agent_save(form, a, ev.target as Element);
+    form.onchange = (ev) => {
+      const target = ev.target;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+        void agent_save(form, a, seq, pending, target);
+      }
+    };
   }
   const file = find(form, ".upfile", HTMLInputElement);
   find(form, ".upload", HTMLButtonElement).onclick = () => file.click();
@@ -2313,47 +2328,90 @@ async function picture_up(form: HTMLFormElement, file: File): Promise<void> {
     faces.insertAdjacentHTML("afterbegin", Html.face_pick_html(out.url, true));
     RENEW.dirty.add(form);
     why.textContent = "";
-    form.dispatchEvent(new Event("change"));
+    faces.querySelector("input")?.dispatchEvent(new Event("change", { bubbles: true }));
   } catch (err) {
     why.textContent = "Could not upload it: " + err_why(err);
   }
 }
 
-// one save at a time, each of the whole form as it is then; an error
-// shows under the field that was changed, the form left as typed
+type AgentSave = {
+  id: string | null;
+  seq: number;
+  key: string;
+  body: Record<string, string | boolean>;
+  form: HTMLFormElement;
+  pending: { n: number };
+};
+
+const AGENT_FIELDS = new Set(["name", "about", "picture", "prompt", "leader", "lines"]);
+
+// one save at a time: new agents post the whole form, existing agents
+// snapshot only the changed field so queued edits survive navigation and
+// never clobber concurrent edits or another page's DOM
 let AGENT_SAVES = Promise.resolve();
 
-function agent_save(form: HTMLFormElement, a: Html.Agent | null, at: Element): Promise<void> {
-  AGENT_SAVES = AGENT_SAVES.then(() => agent_save_now(form, a, at));
+function agent_save(form: HTMLFormElement, a: Html.Agent | null, seq: number, pending: { n: number }, target?: HTMLInputElement | HTMLTextAreaElement): Promise<void> {
+  let key = "";
+  let body: Record<string, string | boolean>;
+  if (a === null) {
+    const data = new FormData(form);
+    const text = (k: string) => text_of(data.get(k));
+    body = { name: text("name"), about: text("about"), picture: text("picture"), prompt: text("prompt"), lines: text("lines"), leader: data.get("leader") === "on" };
+    form.querySelectorAll(".err, .save .why").forEach((e) => (e.textContent = ""));
+  } else {
+    key = target?.name ?? "";
+    if (!AGENT_FIELDS.has(key) || target === undefined) {
+      return AGENT_SAVES;
+    }
+    body = key === "leader" ? { leader: (target as HTMLInputElement).checked } : { [key]: target.value };
+    const err = form.querySelector(`.set[data-key="${key}"] .err`) ?? (key === "picture" ? form.querySelector(".up .why") : null);
+    if (err !== null) {
+      err.textContent = "";
+    }
+  }
+  pending.n++;
+  RENEW.dirty.add(form);
+  const job: AgentSave = { id: a?.id ?? null, seq, key, body, form, pending };
+  AGENT_SAVES = AGENT_SAVES.then(() => agent_save_now(job));
   return AGENT_SAVES;
 }
 
-async function agent_save_now(form: HTMLFormElement, a: Html.Agent | null, at: Element): Promise<void> {
-  if (!form.isConnected) {
-    return;
-  }
-  const data = new FormData(form);
-  const text = (k: string) => text_of(data.get(k));
-  const body = { name: text("name"), about: text("about"), picture: text("picture"), prompt: text("prompt"), lines: text("lines"), leader: data.get("leader") === "on" };
-  const why = at.closest(".set")?.querySelector(".err") ?? form.querySelector(".save .why") ?? form.querySelector(".up .why");
-  form.querySelectorAll(".err").forEach((e) => (e.textContent = ""));
+async function agent_save_now(job: AgentSave): Promise<void> {
   RENEW.saving++;
-  const out = await View.post("/api/agents" + (a === null ? "" : "/" + a.id), body);
-  RENEW.saving--;
+  const out = await View.post("/api/agents" + (job.id === null ? "" : "/" + job.id), job.body).finally(() => RENEW.saving--);
+  job.pending.n = Math.max(0, job.pending.n - 1);
+  const still = job.seq === PAGE_SEQ && job.form.isConnected && (job.id === null ? location.pathname === "/new" : FORM.exec(location.pathname)?.[2] === job.id);
   if (out.error !== undefined) {
-    if (why === null) {
-      toast(text_of(out.error));
+    if (!job.form.isConnected) {
+      RENEW.dirty.delete(job.form);
+    }
+    if (still) {
+      const why = job.key === "picture" ? job.form.querySelector(".up .why") : job.form.querySelector(`.set[data-key="${job.key}"] .err`) ?? job.form.querySelector(".save .why");
+      if (why === null) {
+        toast(text_of(out.error));
+      } else {
+        why.textContent = text_of(out.error);
+      }
     } else {
-      why.textContent = text_of(out.error);
+      toast(text_of(out.error));
     }
     return;
   }
-  RENEW.dirty.delete(form);
-  if (a === null) {
-    go("/a/" + text_of(get(out.agent, "id")));
+  if (job.pending.n === 0 || !job.form.isConnected) {
+    RENEW.dirty.delete(job.form);
+  }
+  if (job.id === null) {
+    if (still) {
+      go("/a/" + text_of(get(out.agent, "id")));
+    }
     return;
   }
-  $("header .title").textContent = body.name;
+  if (still && typeof job.body.name === "string") {
+    const title = job.body.name.trim();
+    if (title !== "") {
+      $("header .title").textContent = title;
+    }
+  }
 }
 
 function archived_draw(): void {
@@ -2426,7 +2484,7 @@ async function account(): Promise<void> {
   }
 }
 
-async function notify_draw(seq: number): Promise<void> {
+async function notify_draw(seq: number, refocus = false): Promise<void> {
   const bell = await notify_state().catch(() => null);
   if (seq !== PAGE_SEQ || !PAGES.includes(location.pathname)) {
     return;
@@ -2435,6 +2493,9 @@ async function notify_draw(seq: number): Promise<void> {
   if (section === null) {
     return;
   }
+  const prev = section.querySelector<HTMLButtonElement>("#set-notify");
+  const had = prev !== null && document.activeElement === prev;
+  const nowhere = document.activeElement === null || document.activeElement === document.body;
   section.querySelector(".notify-row")?.remove();
   if (bell === null) {
     return;
@@ -2444,9 +2505,13 @@ async function notify_draw(seq: number): Promise<void> {
   const push = bell.push;
   if (button !== null && push !== null) {
     button.onclick = () => {
+      const owned = document.activeElement === button;
       button.disabled = true;
-      void notify(bell.state !== "on", push, seq);
+      void notify(bell.state !== "on", push, seq, owned);
     };
+  }
+  if (button !== null && !button.disabled && (had || (refocus && nowhere))) {
+    button.focus();
   }
 }
 
@@ -2526,7 +2591,7 @@ async function notify_keep(): Promise<void> {
   localStorage.setItem(NOTIFY, "on");
 }
 
-async function notify(on: boolean, push: Push, seq: number): Promise<void> {
+async function notify(on: boolean, push: Push, seq: number, refocus = false): Promise<void> {
   const what = on ? "on" : "off";
   const failed = (why: string) => "Could not turn notifications " + what + ": " + why;
   try {
@@ -2538,7 +2603,7 @@ async function notify(on: boolean, push: Push, seq: number): Promise<void> {
   } catch (err) {
     toast(failed(err_why(err)));
   }
-  void notify_draw(seq);
+  void notify_draw(seq, refocus);
 }
 
 // the browser asks first, while the tap that turned them on still counts
@@ -2575,11 +2640,13 @@ function settings_draw(page: Page): void {
   const form = $("#account form.settings", HTMLFormElement);
   for (const input of form.querySelectorAll("input")) input.enterKeyHint = "done";
   const row = (key: string) => page.settings.find((r) => r.key === key);
-  const profs = Object.entries(page.profiles ?? {}).map(([name, list]): [string, string[]] => [name, [...list]]);
+  type Prof = { id: number; name: string; list: string[] };
+  let next_prof = 1;
+  const profs: Prof[] = Object.entries(page.profiles ?? {}).map(([name, list]) => ({ id: next_prof++, name, list: [...list] }));
   const blocks = new Map(Html.COMPANIES.map((c) => [c.company, Html.list(row("models")?.value ?? "").filter((m) => Pick.company(m, page.lists) === c.company)]));
-  const original = new Map(profs.map((entry) => [entry, entry[0]]));
+  const acked = new Map<number, string>(profs.map((p) => [p.id, p.name]));
   const box = form.querySelector<HTMLElement>(".profiles .field");
-  const names = () => profs.map(([name]) => name.trim()).filter((name) => name !== "");
+  const names = () => profs.map((p) => p.name.trim()).filter((name) => name !== "");
   const zdr = () => form.querySelector<HTMLInputElement>(`input[name="zdr"]`)?.checked ?? row("zdr")?.value !== "off";
   const listed = (key: string) => {
     if (key === "models") {
@@ -2597,15 +2664,23 @@ function settings_draw(page: Page): void {
       if (value && four) {
         const next = document.createElement("template");
         next.innerHTML = Html.picks_html(key, catalog(), vendors, listed("models"), value.value, null, names());
-        for (const select of four.querySelectorAll("select")) {
-          if (!next.content.querySelector("#" + select.id)) select.remove();
+        const want = [...next.content.querySelectorAll("select")];
+        const keep = new Set(want.map((s) => s.id));
+        for (const select of [...four.querySelectorAll("select")]) {
+          if (!keep.has(select.id)) select.remove();
         }
-        for (const select of next.content.querySelectorAll("select")) {
+        let at: Element | null = four.firstElementChild;
+        for (const select of want) {
           const old = four.querySelector<HTMLSelectElement>("#" + select.id);
-          if (!old) four.append(select);
-          else {
+          const el = old ?? select;
+          if (old) {
             if (old.innerHTML !== select.innerHTML) old.innerHTML = select.innerHTML;
             old.value = select.value;
+          }
+          if (el === at) {
+            at = at.nextElementSibling;
+          } else {
+            four.insertBefore(el, at);
           }
         }
       }
@@ -2645,38 +2720,54 @@ function settings_draw(page: Page): void {
     const el = where?.querySelector(":scope > .err");
     if (el) el.textContent = why;
   };
-  const save = (key: string, value: string | null | Record<string, string[]>, area?: HTMLElement) => {
+  const save = (key: string, value: string | null | Prof[], area?: HTMLElement) => {
     dirty.add(key);
     RENEW.dirty.add(form);
     const rev = (revisions.get(key) ?? 0) + 1;
     revisions.set(key, rev);
     error(key, "", area);
-    const renames = key === "profiles" ? profs.flatMap(entry => {
-      const was = original.get(entry);
-      return was && was !== entry[0].trim() ? [[was, entry[0].trim()]] : [];
-    }) : [];
     chain = chain.then(async () => {
       if (revisions.get(key) !== rev) return;
       const secret = key.startsWith("key.");
-      const renamed = Object.fromEntries(Html.PICKS.flatMap(k => {
-        const name = renames.find(([was]) => was === row(k)?.value)?.[1];
-        return name ? [[k, name]] : [];
-      }));
-      const body = key === "profiles" ? { profiles: value, set: renamed } : secret ? { keys: { [key.slice(4)]: value } } : { set: { [key]: value } };
+      let body: object;
+      if (Array.isArray(value)) {
+        const renames = value.flatMap((p) => {
+          const was = acked.get(p.id);
+          return was !== undefined && was !== p.name ? [[was, p.name] as const] : [];
+        });
+        const renamed = Object.fromEntries(Html.PICKS.flatMap((k) => {
+          const name = renames.find(([was]) => was === row(k)?.value)?.[1];
+          return name ? [[k, name]] : [];
+        }));
+        body = { profiles: Object.fromEntries(value.map((p) => [p.name, p.list])), set: renamed };
+      } else {
+        body = secret ? { keys: { [key.slice(4)]: value } } : { set: { [key]: value } };
+      }
       RENEW.saving++;
       const out = await View.post("/api/settings", { version: page.version, ...body }).finally(() => RENEW.saving--);
       if (!out.ok) {
+        if (!form.isConnected) {
+          dirty.delete(key);
+          RENEW.dirty.delete(form);
+          return;
+        }
         if (revisions.get(key) === rev) error(key, text_of(out.error, "Could not save."), area);
         return;
       }
       const previous = page;
       page = out as Page;
-      if (!form.isConnected) return;
+      if (Array.isArray(value)) {
+        acked.clear();
+        for (const p of value) {
+          if (page.profiles && Object.hasOwn(page.profiles, p.name)) acked.set(p.id, p.name);
+        }
+      }
       if (revisions.get(key) === rev) {
         dirty.delete(key);
-        if (key === "profiles") for (const entry of profs) {
-          if (page.profiles && Object.hasOwn(page.profiles, entry[0].trim())) original.set(entry, entry[0].trim());
-        }
+      }
+      if (!dirty.size) RENEW.dirty.delete(form);
+      if (!form.isConnected) return;
+      if (revisions.get(key) === rev) {
         const section = area ?? form.querySelector<HTMLElement>(`.set[data-key~="${CSS.escape(key)}"]`);
         const from = section?.querySelector(":scope > .from");
         const k = page.keys.find((k) => "key." + k.name === key);
@@ -2699,34 +2790,31 @@ function settings_draw(page: Page): void {
         }
       }
       if (key === "models" && !dirty.has("profiles") && JSON.stringify(previous.profiles) !== JSON.stringify(page.profiles)) {
-        profs.splice(0, profs.length, ...Object.entries(page.profiles ?? {}));
-        for (const entry of profs) original.set(entry, entry[0]);
+        profs.splice(0, profs.length, ...Object.entries(page.profiles ?? {}).map(([name, list]) => ({ id: next_prof++, name, list: [...list] })));
+        acked.clear();
+        for (const p of profs) acked.set(p.id, p.name);
         profs_draw();
       }
-      if (!dirty.size) RENEW.dirty.delete(form);
-    }).catch((e: unknown) => error(key, err_why(e), area));
+    }).catch((e: unknown) => {
+      if (!form.isConnected) {
+        dirty.delete(key);
+        RENEW.dirty.delete(form);
+        return;
+      }
+      error(key, err_why(e), area);
+    });
   };
   const save_profiles = () => {
     const all = names();
     const twice = new Set(all).size !== all.length;
-    if (twice || all.length !== profs.length || profs.some(([,list]) => !list.length)) {
+    if (twice || all.length !== profs.length || profs.some((p) => !p.list.length)) {
       dirty.add("profiles");
       error("profiles", twice ? "Two profiles have the same name." : "");
       return;
     }
-    save("profiles", Object.fromEntries(profs.map(([name, list]) => [name.trim(), [...list]])));
+    save("profiles", profs.map((p) => ({ id: p.id, name: p.name.trim(), list: [...p.list] })));
   };
   form.onsubmit = (ev) => ev.preventDefault();
-  const timers = new Map<string, number>();
-  form.oninput = ev => {
-    const input = ev.target;
-    if (!(input instanceof HTMLInputElement) || !["text", "number"].includes(input.type) || !input.name) return;
-    clearTimeout(timers.get(input.name));
-    timers.set(input.name, window.setTimeout(() => {
-      timers.delete(input.name);
-      save(input.name, input.value.trim());
-    }, 400));
-  };
   form.onchange = (ev) => {
     const input = ev.target;
     if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) return;
@@ -2745,9 +2833,6 @@ function settings_draw(page: Page): void {
       return;
     }
     const key = input.name;
-    if (["number", "text"].includes(input.type) && !timers.has(key)) return;
-    clearTimeout(timers.get(key));
-    timers.delete(key);
     if (!key || (key.startsWith("key.") && !input.value.trim())) return;
     save(key, key === "vendors" ? listed(key).join(",") : input.type === "checkbox" ? input.checked ? "on" : "off" : input.value.trim(), input.closest<HTMLElement>(".set") ?? undefined);
     if (key === "zdr") blocks_draw();
@@ -2756,7 +2841,7 @@ function settings_draw(page: Page): void {
   };
   const profs_draw = (focus?: string) => {
     if (box !== null) {
-      box.innerHTML = Html.profiles_html(profs);
+      box.innerHTML = Html.profiles_html(profs.map((p): [string, string[]] => [p.name, p.list]));
       (focus === undefined ? null : box.querySelector<HTMLElement>(focus) ?? box.querySelector<HTMLElement>(".pnew"))?.focus();
     }
   };
@@ -2776,7 +2861,7 @@ function settings_draw(page: Page): void {
     picks();
     RENEW.dirty.add(form);
   };
-  const list_of = (key: string): string[] => (key.startsWith("m:") ? blocks.get(key.slice(2) as Company) ?? [] : profs[Number(key.slice(2))]?.[1] ?? []);
+  const list_of = (key: string): string[] => (key.startsWith("m:") ? blocks.get(key.slice(2) as Company) ?? [] : profs[Number(key.slice(2))]?.list ?? []);
   const at = (key: string, j: number) => `[data-l="${CSS.escape(key)}"]` + (j < 0 ? "" : `[data-j="${j}"]`);
   form.onclick = (ev) => {
     const b = (ev.target as HTMLElement).closest<HTMLButtonElement>("button");
@@ -2784,7 +2869,7 @@ function settings_draw(page: Page): void {
     if (b?.classList.contains("madd")) {
       choose(key);
     } else if (b?.classList.contains("pnew")) {
-      profs.push(["", []]);
+      profs.push({ id: next_prof++, name: "", list: [] });
       changed("p:" + (profs.length - 1), `.pname[data-i="${profs.length - 1}"]`);
     } else if (b?.classList.contains("pdel")) {
       profs.splice(i, 1);
@@ -2811,7 +2896,7 @@ function settings_draw(page: Page): void {
     const dialog = document.createElement("dialog");
     dialog.className = "models-dialog";
     dialog.setAttribute("aria-labelledby", "add-title");
-    dialog.innerHTML = `<div class="bar"><h2 id="add-title">Add model · ${Html.esc(company?.title ?? (profs[Number(key.slice(2))]?.[0] || "Profile"))}</h2><button class="chip" autofocus>Close</button></div><input type="search" placeholder="Filter models" aria-label="Filter models" enterkeyhint="done"><div class="model-results"></div>`;
+    dialog.innerHTML = `<div class="bar"><h2 id="add-title">Add model · ${Html.esc(company?.title ?? (profs[Number(key.slice(2))]?.name || "Profile"))}</h2><button class="chip" autofocus>Close</button></div><input type="search" placeholder="Filter models" aria-label="Filter models" enterkeyhint="done"><div class="model-results"></div>`;
     form.after(dialog);
     const search = find(dialog, "input", HTMLInputElement);
     const choices = find(dialog, ".model-results", HTMLElement);
@@ -2824,11 +2909,19 @@ function settings_draw(page: Page): void {
     search.onkeydown = ev => { if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); search.blur(); } };
     dialog.onclick = ev => {
       const b = (ev.target as HTMLElement).closest("button");
-      if (!b && ev.target !== dialog) return;
-      dialog.close();
-      if (b?.dataset.model) {
-        list.push(b.dataset.model);
-        changed(key, ".madd" + at(key, -1));
+      if (b) {
+        if (b.disabled) return;
+        dialog.close();
+        if (b.dataset.model) {
+          list.push(b.dataset.model);
+          changed(key, ".madd" + at(key, -1));
+        }
+        return;
+      }
+      if (ev.target !== dialog || ev.detail === 0) return;
+      const box = dialog.getBoundingClientRect();
+      if (ev.clientX < box.left || ev.clientX > box.right || ev.clientY < box.top || ev.clientY > box.bottom) {
+        dialog.close();
       }
     };
     dialog.onclose = () => dialog.remove();
@@ -2864,7 +2957,7 @@ function settings_draw(page: Page): void {
     if (name !== null) {
       const i = Number(name.dataset.i);
       dirty.add("profiles");
-      profs[i][0] = name.value;
+      profs[i].name = name.value;
     }
   });
   form.addEventListener("pointerdown", (ev) => {
