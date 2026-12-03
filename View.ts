@@ -14,13 +14,13 @@ export type Part = [number, number];
 // (#151); echo: a tool call's result, logged in the call's message (#188);
 // mind: the reasoning that came before it (#204); cmd: its first word
 // started a skill or set the goal as it was sent (#203)
-type Entry = { kind: Kind; text: string; echo?: string; date?: string; images?: string[]; of?: string; tool?: string; from?: string; pages?: number; mind?: string; cmd?: boolean };
+type Entry = { kind: Kind; text: string; echo?: string; date?: string; images?: string[]; of?: string; tool?: string; from?: string; pages?: number; mind?: string; cmds?: string[] };
 
 export type Queued = { kind: Kind; text: string };
 
 // hop and from: another agent's message, the hop it is on and whose it is;
 // origin: the chat its chain of messages started in
-export type Pending = Queued & { images: string[]; act?: string; hop?: number; from?: string; origin?: string; lead?: number; starter?: "goal-no" | "go-on" | "restarted" };
+export type Pending = Queued & { images: string[]; act?: string; hop?: number; from?: string; origin?: string; lead?: number; cmds?: string[]; starter?: "goal-no" | "go-on" | "restarted" };
 
 type Of = { tool: string; apart: boolean };
 
@@ -178,9 +178,9 @@ export type Server =
   | { $: "jobs"; ids: string[] }
   | { $: "job"; id: string; job: Job };
 
-// picked: the skill the composer's first word last matched in the / list,
-// though the list may have lost it since (#203)
-export type Sent = { text: string; images?: Blob[]; picked?: string };
+// picked: skills the composer picked from the / list, though the list may
+// have lost one since (#203, #238)
+export type Sent = { text: string; images?: Blob[]; picked?: string[] };
 
 export type Answer = { error?: string; status?: number; text?: string; going?: boolean };
 type Upload = BodyInit | AsyncIterable<string>;
@@ -225,7 +225,7 @@ export type Act =
 
 export type Row =
   | { $: "Sum"; id: number; n: number; msgs: number; text: string; full: string; rows: Row[] | null }
-  | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmd?: string }
+  | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmds?: string[] }
   | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase }
   | { $: "Group"; id: number | null; lines: Line[]; phase?: Phase }
   | { $: "Cap"; text: string; think?: true; earlier?: true; wait?: true }
@@ -649,13 +649,13 @@ export function view_act(v: View, act: Act): Client[] {
       if (text === "" && images.length === 0) {
         return view_stoppable(v) ? [{ $: "stop" }] : [];
       }
-      // only a / the message starts with, as typed: any other /word is
-      // text; a skill the list has or had picked, the server's to start, or
-      // to say it found none (#203)
       const word = act.text.startsWith("/") ? /^\/(\S+)(?:\s|$)/.exec(text) : null;
       const command = COMMANDS.find((c) => c.name === word?.[1]);
-      const skill = command === undefined && word !== null && (word[1] === act.picked || v.skills?.some((s) => s.name === word[1]) === true) ? word[1] : undefined;
-      const cmd = command?.name ?? skill;
+      const picked = new Set(act.picked ?? []);
+      const skills = command !== undefined ? [] : [...new Set(slash_tokens(text)
+        .map((t) => t.name)
+        .filter((n) => !COMMANDS.some((c) => c.name === n) && (picked.has(n) || v.skills?.some((s) => s.name === n) === true)))];
+      const cmd = command?.name ?? (skills.length > 0 ? skills.join(" ") : undefined);
       const blob = new Blob([...images, text]);
       const say: Client = { $: "say", sizes: images.map((b) => b.size), body: () => blob, ...(cmd === undefined ? {} : { cmd }) };
       const sent = command === undefined || word === null ? [say] : command.act(text.slice(word[0].length).trim(), say);
@@ -1311,21 +1311,61 @@ function whole_rows(id: number | null, entry: Entry, before: Entry | undefined):
   return rows;
 }
 
-// a message whose first word started a skill or set the goal shows it so
 function cmd_rows(entry: Entry, rows: Row[]): Row[] {
-  const cmd = entry.cmd === true ? /^\/\S+/.exec(entry.text)?.[0] : undefined;
-  return cmd === undefined ? rows : rows.map((r) => (r.$ === "Msg" ? { ...r, cmd } : r));
+  const cmds = entry.cmds;
+  return cmds === undefined || cmds.length === 0 ? rows : rows.map((r) => (r.$ === "Msg" ? { ...r, cmds } : r));
 }
 
-// the / list for the composer's text (#203): while it is one word after a
-// / at its start, Ki's commands and the skills whose names hold it, those
-// that start with it first
-export function view_slash(v: View, text: string): Slash[] {
-  const typed = /^\/(\S*)$/.exec(text)?.[1].toLowerCase();
-  if (typed === undefined) {
+export type SlashAt = { start: number; end: number; query: string; first: boolean };
+
+// active /token at a collapsed caret: preceded by start or whitespace,
+// holding no second / (#238); first: at the draft's start (/goal, /halt)
+export function slash_at(text: string, [a, b]: [number, number]): SlashAt | null {
+  if (a !== b) {
+    return null;
+  }
+  let start = a;
+  while (start > 0 && !/\s/.test(text[start - 1])) {
+    start--;
+  }
+  if (start === a || text[start] !== "/") {
+    return null;
+  }
+  let end = a;
+  while (end < text.length && !/\s/.test(text[end])) {
+    end++;
+  }
+  if (text.slice(start + 1, end).includes("/")) {
+    return null;
+  }
+  return { start, end, query: text.slice(start + 1, a), first: start === 0 };
+}
+
+// standalone /name tokens in text (preceded by start or whitespace,
+// followed by end or whitespace, no / inside)
+export function slash_tokens(text: string): Array<{ name: string; start: number; end: number }> {
+  const out: Array<{ name: string; start: number; end: number }> = [];
+  for (const m of text.matchAll(/(?:^|\s)(\/([^\s/]+))(?=$|\s)/g)) {
+    const token = m[1];
+    const name = m[2];
+    const start = m.index + m[0].length - token.length;
+    out.push({ name, start, end: start + token.length });
+  }
+  return out;
+}
+
+// the / list for the composer's text at its caret (#203, #238): Ki's
+// commands only at the draft's start, skills anywhere a standalone /token
+// is typed, those starting with the query first
+export function view_slash(v: View, text: string, caret: [number, number] = [text.length, text.length]): Slash[] {
+  const hit = slash_at(text, caret);
+  if (hit === null) {
     return [];
   }
-  const all = [...COMMANDS.map(({ name, about }) => ({ name, about })), ...(v.skills ?? []).filter((s) => !COMMANDS.some((c) => c.name === s.name))];
+  const typed = hit.query.toLowerCase();
+  const cmds = hit.first ? COMMANDS.map(({ name, about }) => ({ name, about })) : [];
+  const skills = (v.skills ?? []).filter((s) => !COMMANDS.some((c) => c.name === s.name));
+  const all = [...cmds, ...skills];
   const name = (s: Slash) => s.name.toLowerCase();
   return [...all.filter((s) => name(s).startsWith(typed)), ...all.filter((s) => !name(s).startsWith(typed) && name(s).includes(typed))];
 }

@@ -136,10 +136,16 @@ export function slash_html(s: View.Slash, k: number, on: boolean): string {
   return `<button type="button" role="option" id="${slash_id(k)}" tabindex="-1" class="${on ? "on" : ""}" aria-selected="${String(on)}" data-name="${esc(s.name)}"><b>/${esc(s.name)}</b>${hint}<span class="about">${esc(s.about.replace(/\s+/g, " "))}</span></button>`;
 }
 
-// the first word that started a skill or set the goal, in the accent (#203)
-function cmd_html(blocks: string[], cmd: string | undefined): string[] {
-  const at = "<p>" + esc(cmd ?? "");
-  return cmd === undefined || blocks.length === 0 || !blocks[0].startsWith(at) ? blocks : [`<p><span class="cmd">${esc(cmd)}</span>` + blocks[0].slice(at.length), ...blocks.slice(1)];
+// matched commands or skills in a user message, in the accent (#203, #238):
+// leading /goal only at the start; skills as standalone /name tokens
+function cmd_blocks(blocks: Md.Block[], cmds: string[]): string[] {
+  if (cmds.length === 1 && cmds[0] === "goal") {
+    const rendered = blocks.map(block_kept);
+    const at = "<p>/goal";
+    return rendered.length === 0 || !rendered[0].startsWith(at) ? rendered : [`<p><span class="cmd">/goal</span>` + rendered[0].slice(at.length), ...rendered.slice(1)];
+  }
+  const set = new Set(cmds);
+  return blocks.map((b) => block_html(b, set));
 }
 
 function block_kept(b: Md.Block): string {
@@ -178,7 +184,7 @@ function row_make(row: View.Row): string {
     }
     case "Msg": {
       const at = row.id === null ? "" : ` data-a="${row.id}"`;
-      const blocks = row.call === null ? cmd_html(row.body.map(block_kept), row.cmd) : [];
+      const blocks = row.call === null ? (row.cmds === undefined ? row.body.map(block_kept) : cmd_blocks(row.body, row.cmds)) : [];
       const body = row.call === null ? blocks.join("") : call_html(row.call);
       const pics = images_html(row.images);
       const tall = ["user", "work"].includes(row.kind) && row.text.length + 80 * row.text.split("\n").length > TALL && !row.text.includes("](/media/");
@@ -256,15 +262,15 @@ function line_part(row: View.Row): string {
   if (row.$ !== "Msg") {
     return row_html(row);
   }
-  const input = row.call === null ? "" : `<p class="call">${esc(row.call.head)}</p>` + row.call.blocks.map(block_html).join("");
-  const out = row.call === null ? row.body.map(block_html).join("") : "";
+  const input = row.call === null ? "" : `<p class="call">${esc(row.call.head)}</p>` + row.call.blocks.map((b) => block_html(b)).join("");
+  const out = row.call === null ? row.body.map((b) => block_html(b)).join("") : "";
   return input + out + images_html(row.images);
 }
 
 function call_html(c: Call.Call): string {
   const where = c.device === "" ? "" : `<span class="on">· ${esc(c.device)}</span>`;
   const verb  = c.name === "" ? "" : `<b>${esc(c.name)}</b> `;
-  return `<p class="call">${where}<span class="ic">${Theme.tool_glyph(c.name)}</span>${verb}${esc(c.head)}</p>` + c.blocks.map(block_html).join("");
+  return `<p class="call">${where}<span class="ic">${Theme.tool_glyph(c.name)}</span>${verb}${esc(c.head)}</p>` + c.blocks.map((b) => block_html(b)).join("");
 }
 
 function images_html(names: string[]): string {
@@ -568,14 +574,14 @@ function section_html(title: string, body: string): string {
   return `<section><h2>${esc(title)}</h2>${body}</section>`;
 }
 
-function block_html(b: Md.Block): string {
+function block_html(b: Md.Block, cmds: Set<string> | null = null): string {
   switch (b.$) {
     case "Para": {
-      return `<p>${spans_html(b.x)}</p>`;
+      return `<p>${spans_html(b.x, true, [false, false], cmds)}</p>`;
     }
     case "Head": {
       const tag = "h" + Math.min(4, b.k + 1);
-      return `<${tag}>${spans_html(b.x)}</${tag}>`;
+      return `<${tag}>${spans_html(b.x, true, [false, false], cmds)}</${tag}>`;
     }
     case "Code": {
       const lang = b.k === "" ? "" : `<span class="lang">${esc(b.k)}</span>`;
@@ -585,19 +591,19 @@ function block_html(b: Md.Block): string {
       return "<hr>";
     }
     case "Quot": {
-      return `<blockquote>${b.x.map(block_html).join("")}</blockquote>`;
+      return `<blockquote>${b.x.map((x) => block_html(x, cmds)).join("")}</blockquote>`;
     }
     case "List": {
       const tag = b.k ? "ol" : "ul";
       const start = b.k && b.n !== 1 ? ` start="${b.n}"` : "";
       const box = (c: boolean | null) => (c === null ? "" : `<input type="checkbox" disabled${c ? " checked" : ""}> `);
-      const items = b.x.map((item, k) => `<li${b.c[k] == null ? "" : ` class="task"`}>${box(b.c[k] ?? null)}${item_html(item, b.t)}</li>`);
+      const items = b.x.map((item, k) => `<li${b.c[k] == null ? "" : ` class="task"`}>${box(b.c[k] ?? null)}${item_html(item, b.t, cmds)}</li>`);
       return `<${tag}${start}>${items.join("")}</${tag}>`;
     }
     case "Tabl": {
       const rows = b.x.map((row, i) => {
         const tag = i === 0 ? "th" : "td";
-        const cells = row.map((cell, c) => `<${tag}${b.a[c] ? ` style="text-align:${b.a[c]}"` : ""}>${spans_html(cell)}</${tag}>`);
+        const cells = row.map((cell, c) => `<${tag}${b.a[c] ? ` style="text-align:${b.a[c]}"` : ""}>${spans_html(cell, true, [false, false], cmds)}</${tag}>`);
         return `<tr>${cells.join("")}</tr>`;
       });
       return `<div class="table"><table>${rows.join("")}</table></div>`;
@@ -611,8 +617,8 @@ function block_html(b: Md.Block): string {
   }
 }
 
-function item_html(blocks: Md.Block[], tight: boolean): string {
-  return blocks.map((b) => (tight && b.$ === "Para" ? spans_html(b.x) : block_html(b))).join("");
+function item_html(blocks: Md.Block[], tight: boolean, cmds: Set<string> | null = null): string {
+  return blocks.map((b) => (tight && b.$ === "Para" ? spans_html(b.x, true, [false, false], cmds) : block_html(b, cmds))).join("");
 }
 
 function diff_html(file: string, hunks: Md.Line[][]): string {
@@ -638,19 +644,50 @@ function chip_html(url: string, name: string): string {
   return `<a class="file" href="${esc(url)}" download="${esc(shown)}" title="Download ${esc(shown)}"><span class="ic">📎</span><span class="fname">${esc(shown)}</span><small data-of="${esc(url)}"></small></a>`;
 }
 
+const TIGHT_END = /\S$/;
+const TIGHT_START = /^\S/;
+
 // linked: whether names may become links, not in a link already; glued:
 // whether a letter is shown right before and after the spans, so a name
 // in "x**Coder**" or "**Coder**s" is no whole word
-function spans_html(spans: Md.Span[], linked = true, glued: [boolean, boolean] = [false, false]): string {
-  const texts = spans.map((s) => Md.spans_text([s]));
+function spans_html(spans: Md.Span[], linked = true, glued: [boolean, boolean] = [false, false], cmds: Set<string> | null = null, tight: [boolean, boolean] = [false, false]): string {
+  const texts = spans.map((s) => (s.$ === "Brk" ? "\n" : Md.spans_text([s])));
   const before = [glued[0]];
-  texts.forEach((t, i) => before.push(t === "" ? before[i] : WORD_END.test(t)));
+  const tbefore = [tight[0]];
+  texts.forEach((t, i) => {
+    before.push(t === "" ? before[i] : WORD_END.test(t));
+    tbefore.push(t === "" ? tbefore[i] : TIGHT_END.test(t));
+  });
   const after = [glued[1]];
-  [...texts].reverse().forEach((t, i) => after.push(t === "" ? after[i] : WORD_START.test(t)));
-  return spans.map((s, i) => span_html(s, linked, [before[i], after[spans.length - 1 - i]])).join("");
+  const tafter = [tight[1]];
+  [...texts].reverse().forEach((t, i) => {
+    after.push(t === "" ? after[i] : WORD_START.test(t));
+    tafter.push(t === "" ? tafter[i] : TIGHT_START.test(t));
+  });
+  return spans.map((s, i) => span_html(s, linked, [before[i], after[spans.length - 1 - i]], cmds, [tbefore[i], tafter[spans.length - 1 - i]])).join("");
 }
 
-function text_html(x: string, linked: boolean, glued: [boolean, boolean]): string {
+function text_html(x: string, linked: boolean, glued: [boolean, boolean], cmds: Set<string> | null = null, tight: [boolean, boolean] = [false, false]): string {
+  if (cmds !== null && cmds.size > 0) {
+    const out: string[] = [];
+    let at = 0;
+    for (const t of View.slash_tokens(x)) {
+      if (!cmds.has(t.name) || (t.start === 0 && tight[0]) || (t.end === x.length && tight[1])) {
+        continue;
+      }
+      if (t.start > at) {
+        out.push(text_html(x.slice(at, t.start), linked, [at === 0 ? glued[0] : false, false]));
+      }
+      out.push(`<span class="cmd">/${esc(t.name)}</span>`);
+      at = t.end;
+    }
+    if (at > 0) {
+      if (at < x.length) {
+        out.push(text_html(x.slice(at), linked, [false, glued[1]]));
+      }
+      return out.join("");
+    }
+  }
   const parts = linked && NAMES.re !== null ? x.split(NAMES.re) : [x];
   const last = parts.length - 2;
   return parts.map((p, k) => {

@@ -22,7 +22,7 @@ export type Root = Msg & { i: number; size: number; date: string };
 // came before the message as written, which is all the chat page shows
 // (#203); aside: a subagent's note, for its page only: nothing shows it
 // the model, nor counts it in a size (#223)
-export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; imported?: boolean; line?: string; more?: boolean; page?: boolean; act?: string; from?: string; copy?: number; mind?: string; lead?: number; aside?: true } & Pair;
+export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; imported?: boolean; line?: string; more?: boolean; page?: boolean; act?: string; from?: string; copy?: number; mind?: string; lead?: number; cmds?: string[]; aside?: true } & Pair;
 
 // result: a tool call's message holds its result too, after the newline
 // at result in its whole text (#188)
@@ -412,12 +412,20 @@ export namespace Memory {
   }
 
   // a message as the chat page shows it: a call's as its call, and its
-  // result when it holds one (#188); a user's as written (#203)
-  export function shown_of(m: { text: string; result?: number; lead?: number }): { text: string; echo?: string; cmd?: boolean } {
-    if (m.lead !== undefined) {
-      return { text: m.text.slice(m.lead), cmd: true };
+  // result when it holds one (#188); a user's as written (#203, #238)
+  export function shown_of(m: { text: string; result?: number; lead?: number; cmds?: string[] }): { text: string; echo?: string; cmds?: string[] } {
+    if (m.lead !== undefined || (m.cmds !== undefined && m.cmds.length > 0)) {
+      const text = m.lead !== undefined ? m.text.slice(m.lead) : m.text;
+      const first = /^\/([^\s/]+)/.exec(text)?.[1];
+      const cmds = m.cmds !== undefined && m.cmds.length > 0 ? m.cmds : first === undefined ? undefined : [first];
+      return { text, ...(cmds === undefined ? {} : { cmds }) };
     }
     return m.result === undefined ? { text: m.text } : { text: m.text.slice(0, m.result), echo: m.text.slice(m.result + 1) };
+  }
+
+  // a message as compaction sees it: without the inserted skill prefix (#240)
+  export function without_lead(root: Root): Root {
+    return root.lead !== undefined && root.lead > 0 ? { ...root, text: root.text.slice(root.lead) } : root;
   }
 
   // a note of the app's for the chat page, before the message to come
@@ -456,7 +464,7 @@ export namespace Memory {
   // a message's pages, all of its date
   export function pages(msg: Msg): Msg[] {
     const date = msg.date ?? new Date().toISOString();
-    const texts = text_pages(msg.text, msg.kind, msg.result);
+    const texts = text_pages(msg.text, msg.kind, msg.result, msg.lead);
     const pics = msg.images ?? [];
     const n = Math.max(texts.length, Math.ceil(pics.length / PICS));
     return Array.from({ length: n }, (_, k) => {
@@ -465,7 +473,7 @@ export namespace Memory {
       const more = k < n - 1 || msg.more === true ? true : undefined;
       const act = k === n - 1 ? msg.act : undefined;
       const page = k > 0 || msg.page === true ? true : undefined;
-      return { ...msg, date, text: texts[k - n + texts.length] ?? "", images, line: k === 0 ? msg.line : undefined, result: k === 0 ? msg.result : undefined, mind: k === 0 ? msg.mind : undefined, lead: k === 0 ? msg.lead : undefined, more, page, act };
+      return { ...msg, date, text: texts[k - n + texts.length] ?? "", images, line: k === 0 ? msg.line : undefined, result: k === 0 ? msg.result : undefined, mind: k === 0 ? msg.mind : undefined, lead: k === 0 ? msg.lead : undefined, cmds: k === 0 ? msg.cmds : undefined, more, page, act };
     });
   }
 
@@ -636,7 +644,7 @@ export namespace Memory {
   export function source(mem: Memory, l: number, i: number): string | null {
     if (l === 0) {
       const root = Memory.message(mem, i);
-      return root === null ? null : root.line ?? (root.kind === "team" ? null : Memory.part_of(mem, i) + Memory.show(root));
+      return root === null ? null : root.line ?? (root.kind === "team" ? null : Memory.part_of(mem, i) + Memory.show(Memory.without_lead(root)));
     }
     const [a, b] = Memory.halves({ l, i }).map((half) => Memory.node(mem, half));
     return a === null || b === null ? null : Memory.flat(a) + "\n" + Memory.flat(b);
@@ -649,7 +657,7 @@ export namespace Memory {
     if (a === i) {
       return "";
     }
-    const first = Memory.at(mem, a);
+    const first = Memory.without_lead(Memory.at(mem, a));
     return "[part " + (i - a + 1) + " of " + (b - a) + " of message " + a + ", " + first.kind + ", which begins: " + Memory.flat(first.text).slice(0, PART_BEGINS) + "…]\n";
   }
 
@@ -1119,7 +1127,7 @@ export namespace Memory {
       }
       const part = { l: up, i: end / 2 ** up - 1 };
       const node = Memory.node(mem, part);
-      out.push(node === null ? Memory.line(part, Memory.cut(Memory.flat(Memory.show(Memory.at(mem, end - 1))))) : Memory.entry(mem, part, node));
+      out.push(node === null ? Memory.line(part, Memory.cut(Memory.flat(Memory.show(Memory.without_lead(Memory.at(mem, end - 1)))))) : Memory.entry(mem, part, node));
       [end, l] = [end - 2 ** up, up];
     }
     return out.reverse();

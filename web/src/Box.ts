@@ -2,7 +2,7 @@ import * as Md from "../../Md.ts";
 import * as View from "../../View.ts";
 import { must } from "./Dom.ts";
 
-export type Hooks = { input: () => void; files: (files: File[]) => void };
+export type Hooks = { input: () => void; files: (files: File[]) => void; caret?: () => void };
 
 export type State = "up" | "ok" | "bad";
 
@@ -107,6 +107,7 @@ export function box_new(el: HTMLElement, hooks: Hooks): void {
     const sel = getSelection();
     if (sel !== null && sel.rangeCount > 0 && BOX.contains(sel.getRangeAt(0).startContainer)) {
       LAST = sel.getRangeAt(0).cloneRange();
+      HOOKS.caret?.();
     }
   });
   tidy();
@@ -154,7 +155,8 @@ export function box_set(text: string): void {
 
 export function box_caret(): [number, number] {
   const sel = getSelection();
-  const range = sel !== null && sel.rangeCount > 0 && BOX.contains(sel.getRangeAt(0).startContainer) ? sel.getRangeAt(0) : null;
+  const now = sel !== null && sel.rangeCount > 0 && BOX.contains(sel.getRangeAt(0).startContainer) ? sel.getRangeAt(0) : null;
+  const range = now ?? (LAST !== null && BOX.contains(LAST.startContainer) ? LAST : null);
   if (range === null) {
     const n = box_text().length;
     return [n, n];

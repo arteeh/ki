@@ -47,8 +47,14 @@ const SPLIT_ECHO = CAP + 1000;
 
 // result: a tool call's message holds its result too (#188), after the
 // newline at result: the call splits as any message, the result as tool
-// output, the call's last page and the result's first one a page together
-export function text_pages(text: string, kind: string, result?: number): string[] {
+// output, the call's last page and the result's first one a page together;
+// lead: a skill's inserted prefix stays on page 0 so only the user's text
+// splits (#240)
+export function text_pages(text: string, kind: string, result?: number, lead?: number): string[] {
+  if (lead !== undefined && lead > 0) {
+    const pages = clip_pages(text.slice(lead), kind === "echo" ? SPLIT_ECHO : SPLIT);
+    return [text.slice(0, lead) + pages[0], ...pages.slice(1)];
+  }
   if (result === undefined) {
     return clip_pages(text, kind === "echo" ? SPLIT_ECHO : SPLIT);
   }

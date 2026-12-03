@@ -30,7 +30,7 @@ import * as Timer from "./Timer.ts";
 import { SEARCHES, Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, PING, QUIT, SUMMARIES, TICK, TURN, WIRE, type Answer, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -363,30 +363,39 @@ export namespace Chat {
     const text = (await Chat.read(body, at, body.size - at)).toString("utf8");
     const pics = [...images, ...await Chat.pictured(chat, text, images)];
     const led = await Chat.led(chat, text, cmd);
-    const why = await Run.take(chat.main, { kind: "user", text: led.text, images: pics, act: id, ...(led.lead === undefined ? {} : { lead: led.lead }) });
+    const why = await Run.take(chat.main, { kind: "user", text: led.text, images: pics, act: id, ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }) });
     return why === null ? {} : { error: why };
   }
 
-  // a message whose first word starts a skill (#203) goes with that
-  // SKILL.md before it, the one the agent's Skills block then names; one
-  // not found or read, as written with a note; /goal's as written, its
-  // word marked
-  export async function led(chat: Chat, text: string, cmd: string | null): Promise<{ text: string; lead?: number }> {
-    const name = /^\/(\S+)(?:\s|$)/.exec(text)?.[1];
-    if (name === undefined || name !== cmd) {
+  // skills named in cmd that appear as standalone /name tokens (#203, #238)
+  // go with their SKILL.md before the message; one not found or read, with a
+  // note; leading /goal as written, its word marked
+  export async function led(chat: Chat, text: string, cmd: string | null): Promise<{ text: string; lead?: number; cmds?: string[] }> {
+    const wanted = cmd === null ? [] : [...new Set(cmd.split(" ").filter(Boolean))];
+    if (wanted.length === 0) {
       return { text };
     }
-    if (name === "goal") {
-      return { text, lead: 0 };
+    if (wanted.length === 1 && wanted[0] === "goal" && /^\/goal(?:\s|$)/.test(text)) {
+      return { text, lead: 0, cmds: ["goal"] };
+    }
+    const present = new Set(slash_tokens(text).map((t) => t.name));
+    const names = wanted.filter((n) => n !== "goal" && n !== "halt" && present.has(n));
+    if (names.length === 0) {
+      return { text };
     }
     await Tools.look(chat.tools);
-    const found = await Tools.skill_read(chat.tools, name, AbortSignal.timeout(SKILL_WAIT));
-    if (typeof found === "string") {
-      Chat.note(chat, found + ", so the message went as written.");
-      return { text };
+    let head = "";
+    const cmds: string[] = [];
+    for (const name of names) {
+      const found = await Tools.skill_read(chat.tools, name, AbortSignal.timeout(SKILL_WAIT));
+      if (typeof found === "string") {
+        Chat.note(chat, found + ", so the message went as written.");
+        continue;
+      }
+      head += Prompts.prompt("skill-used", { name, device: found.device, file: found.file }) + "\n\n" + found.text.trim() + "\n\n";
+      cmds.push(name);
     }
-    const head = Prompts.prompt("skill-used", { name, device: found.device, file: found.file }) + "\n\n" + found.text.trim() + "\n\n";
-    return { text: head + text, lead: head.length };
+    return cmds.length === 0 ? { text } : { text: head + text, lead: head.length, cmds };
   }
 
   export async function read(body: Body, at: number, n: number): Promise<Buffer<ArrayBuffer>> {
@@ -413,7 +422,7 @@ export namespace Chat {
     if (post.kind === "note") {
       return { id: chat.mem.count, end: chat.mem.count, note: post.starter === undefined ? post.text : Prompts.prompt(post.starter) };
     }
-    return Chat.push(chat, chat.main, post.kind, post.text, post.images, false, post.act, { ...(post.from === undefined ? {} : { from: post.from }), ...(post.lead === undefined ? {} : { lead: post.lead }) }, true);
+    return Chat.push(chat, chat.main, post.kind, post.text, post.images, false, post.act, { ...(post.from === undefined ? {} : { from: post.from }), ...(post.lead === undefined ? {} : { lead: post.lead }), ...(post.cmds === undefined ? {} : { cmds: post.cmds }) }, true);
   }
 
   export function queued(chat: Chat, run: Run<Pending, Msg>): void {
@@ -774,7 +783,7 @@ export namespace Chat {
 
   // sent: a message the run takes from its queue, shown queued till answered (Run.sent)
   // a result is logged in its call's message (#188)
-  export function push(chat: Chat, run: Talk, kind: Kind, text: string, images: string[] = [], more = false, act?: string, pair: Pair & { from?: string; lead?: number } = {}, sent = false): Msg {
+  export function push(chat: Chat, run: Talk, kind: Kind, text: string, images: string[] = [], more = false, act?: string, pair: Pair & { from?: string; lead?: number; cmds?: string[] } = {}, sent = false): Msg {
     const call = kind === "echo" && pair.of !== undefined ? run.calls.get(pair.of) : undefined;
     if (call !== undefined && !call.logged && !Chat.mid_message(chat, run)) {
       call.logged = true;
@@ -824,9 +833,9 @@ export namespace Chat {
       Team.unread(chat.id, null);
       chat.told = true;
     }
-    const { i, kind, date, of, tool, from, result, mind, lead } = roots[0];
+    const { i, kind, date, of, tool, from, result, mind, lead, cmds } = roots[0];
     const pages = roots.length > 1 ? { pages: roots.length } : {};
-    const said = Memory.shown_of({ text: roots.map((r) => r.text).join(""), result, lead });
+    const said = Memory.shown_of({ text: roots.map((r) => r.text).join(""), result, lead, cmds });
     Chat.all(chat, { $: "entry", id: i, kind, ...said, date, images: roots.flatMap((r) => r.images ?? []), of, tool, from, mind, ...pages, ...queued });
     if (first && Chat.real(roots[0])) {
       chat.gist = roots[0].i;
@@ -2138,7 +2147,7 @@ export namespace Chat {
         starts.push(a);
         const pages = Array.from({ length: b - a }, (_, k) => Memory.at(chat.mem, a + k));
         const m = pages[0];
-        const said = Memory.shown_of({ text: pages.map((p) => p.text).join(""), result: m.result, lead: m.lead });
+        const said = Memory.shown_of({ text: pages.map((p) => p.text).join(""), result: m.result, lead: m.lead, cmds: m.cmds });
         const images = pages.flatMap((p) => p.images ?? []);
         Chat.send(sock, { $: "know", whole: { [a]: { kind: m.kind, ...said, date: m.date, images, of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}) } } });
       }

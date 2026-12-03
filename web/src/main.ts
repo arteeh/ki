@@ -426,7 +426,7 @@ function keyboard(): boolean {
 
 function chat(): void {
   const file = $("input[type=file]", HTMLInputElement);
-  Box.box_new(BOX, { input: typed, files: attach });
+  Box.box_new(BOX, { input: typed, files: attach, caret: slash_draw });
   BOX.addEventListener("blur", () => draw(false));
   // never the Enter that ends a composition (Japanese, Chinese: Safari
   // ends it first, so only its keyCode, 229, says so)
@@ -607,27 +607,37 @@ function typed(): void {
       xhr.abort();
     }
   }
+  slash_draw();
   draw(true);
 }
 
-// the / list over the composer (#203): at, the entry the arrow keys are
-// on, for the text typed; shut, the text Escape closed it on, until the
-// text changes; picked, the skill the text's first word last matched,
-// kept when the list loses it
-const SLASH: { at: number; text: string; shut: string; picked?: string } = { at: 0, text: "", shut: "" };
+// the / list over the composer (#203, #238): at, the entry the arrow keys
+// are on; shut, the draft+caret key Escape closed it on; picked, skills
+// picked from the list in this draft, kept if the list loses them
+const SLASH: { at: number; key: string; shut: string; picked: Set<string> } = { at: 0, key: "", shut: "", picked: new Set() };
+
+function slash_now(): { text: string; caret: [number, number]; key: string } {
+  const text = Box.box_text();
+  const caret = Box.box_caret();
+  return { text, caret, key: text + "\0" + caret[0] + ":" + caret[1] };
+}
 
 function slash_items(): View.Slash[] {
-  const text = Box.box_text();
-  return text === SLASH.shut ? [] : View.view_slash(v, text);
+  const { text, caret, key } = slash_now();
+  return key === SLASH.shut ? [] : View.view_slash(v, text, caret);
 }
 
 function slash_draw(): void {
-  const text = Box.box_text();
-  if (text !== SLASH.text) {
-    [SLASH.at, SLASH.text] = [0, text];
+  const { text, key } = slash_now();
+  if (key !== SLASH.key) {
+    [SLASH.at, SLASH.key, SLASH.shut] = [0, key, ""];
   }
-  const word = /^\/(\S+)(?:\s|$)/.exec(text)?.[1];
-  SLASH.picked = word !== undefined && (word === SLASH.picked || v.skills?.some((s) => s.name === word) === true) ? word : undefined;
+  const present = new Set(View.slash_tokens(text).map((t) => t.name));
+  for (const name of [...SLASH.picked]) {
+    if (!present.has(name)) {
+      SLASH.picked.delete(name);
+    }
+  }
   const items = slash_items();
   SLASH.at = Math.min(SLASH.at, Math.max(0, items.length - 1));
   const el = $("#slash");
@@ -653,7 +663,7 @@ function slash_key(ev: KeyboardEvent): boolean {
   } else if (ev.key === "Tab" || (ev.key === "Enter" && !ev.shiftKey && DESK.matches)) {
     slash_pick(items[SLASH.at].name);
   } else if (ev.key === "Escape") {
-    SLASH.shut = Box.box_text();
+    SLASH.shut = slash_now().key;
   } else {
     return false;
   }
@@ -662,8 +672,23 @@ function slash_key(ev: KeyboardEvent): boolean {
 }
 
 function slash_pick(name: string): void {
+  const text = Box.box_text();
+  const hit = View.slash_at(text, Box.box_caret());
+  if (hit === null) {
+    return;
+  }
+  const gap = text[hit.end] === " " ? "" : " ";
   Box.box_focus();
-  Box.box_set("/" + name + " ");
+  Box.box_place(hit.start, hit.end);
+  Box.box_insert("/" + name + gap);
+  if (gap === "") {
+    const after = hit.start + name.length + 2;
+    Box.box_place(after, after);
+  }
+  if (v.skills?.some((s) => s.name === name) === true) {
+    SLASH.picked.add(name);
+  }
+  slash_draw();
 }
 
 function submit(): void {
@@ -678,7 +703,9 @@ function submit(): void {
     return;
   }
   P.after = false;
-  act({ $: "Send", text: Box.box_text(), ...(SLASH.picked === undefined ? {} : { picked: SLASH.picked }) });
+  const picked = [...SLASH.picked];
+  SLASH.picked.clear();
+  act({ $: "Send", text: Box.box_text(), ...(picked.length === 0 ? {} : { picked }) });
   Box.box_set("");
 }
 
@@ -1942,6 +1969,7 @@ function chat_to(agent: string): void {
   for (const msg of View.view_switch(v, agent)) {
     View.link_send(v, msg);
   }
+  SLASH.picked.clear();
   Box.box_set(sessionStorage.getItem(kept("draft." + agent)) ?? "");
   SCROLL.end = true;
   P.rows = true;
