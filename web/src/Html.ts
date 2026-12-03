@@ -400,8 +400,6 @@ const SETTING: Record<string, [string, string]> = {
   pick      : ["Default model", "For chats that haven't picked one."],
   compactor : ["Compactor model", "Writes the memory's summaries."],
   thinking  : ["Show thinking", ""],
-  hops      : ["Hop limit", "Agent-to-agent messages in a row; 0: off."],
-  compactor_context : ["Compactor context", "KB of chat each summary sees (1–128)."],
 };
 
 // Models: a block per company (#229), its routes each on or off with its
@@ -427,8 +425,7 @@ export const PICKS = ["pick", "compactor"];
 
 const GROUPS: Array<[string, string[]]> = [
   ["Chat", ["thinking"]],
-  ["Agents", ["hops"]],
-  ["Models", ["pick", "compactor", "compactor_context"]],
+  ["Models", ["pick", "compactor"]],
 ];
 
 // the server's settings, each saved as it's changed (#125)
@@ -506,12 +503,6 @@ function control_html(r: Row): string {
     }
     case "thinking": {
       return `<label class="opt"><input id="set-${r.key}" type="checkbox" name="${r.key}" value="on"${r.value === "on" ? " checked" : ""}> On</label>`;
-    }
-    case "hops": {
-      return `<input id="set-${r.key}" name="${r.key}" type="number" min="0" max="100" step="1" inputmode="numeric" value="${esc(r.value)}" placeholder="${esc(r.def)}">`;
-    }
-    case "compactor_context": {
-      return `<input id="set-${r.key}" name="${r.key}" type="number" min="1" max="128" step="1" inputmode="numeric" value="${esc(r.value)}" placeholder="${esc(r.def)}">`;
     }
   }
   return `<input id="set-${r.key}" name="${r.key}" value="${esc(r.value)}" placeholder="${esc(r.def)}" spellcheck="false" autocapitalize="off">`;

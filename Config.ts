@@ -9,7 +9,7 @@ import { VENDORS, Pick, type Fall, type Lists, type Offer } from "./Pick.ts";
 import { install_cmd } from "./Update.ts";
 import { write_whole } from "./Write.ts";
 
-type ServerOnly = "runs a command";
+type ServerOnly = "runs a command" | "server only";
 
 export type Setting = { key: string; def: string; server_only: ServerOnly | null };
 
@@ -57,8 +57,8 @@ export const SETTINGS: Setting[] = [
   { key: "zdr",       def: "on",                                server_only: null },
   { key: "pick",      def: "",                                  server_only: null },
   { key: "compactor", def: "",                                  server_only: null },
-  { key: "compactor_context", def: "4",                         server_only: null },
-  { key: "hops",      def: "4",                                 server_only: null },
+  { key: "compactor_context", def: "4",                         server_only: "server only" },
+  { key: "hops",      def: "4",                                 server_only: "server only" },
   { key: "thinking",  def: "off",                               server_only: null },
   { key: "after",     def: "",                                  server_only: "runs a command" },
 ];
