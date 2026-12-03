@@ -640,10 +640,12 @@ function slash_draw(): void {
   if (key !== SLASH.key) {
     [SLASH.at, SLASH.key, SLASH.shut] = [0, key, ""];
   }
-  const present = new Set(View.slash_tokens(text).map((t) => t.name));
-  for (const name of [...SLASH.picked]) {
-    if (!present.has(name)) {
-      SLASH.picked.delete(name);
+  if (SLASH.picked.size > 0) {
+    const present = new Set(View.slash_tokens(text));
+    for (const name of [...SLASH.picked]) {
+      if (!present.has(name)) {
+        SLASH.picked.delete(name);
+      }
     }
   }
   const items = slash_items();

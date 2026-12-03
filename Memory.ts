@@ -17,11 +17,10 @@ export type Root = Msg & { i: number; size: number; date: string };
 // from: the agent whose message it is, by id; copy: a team line's
 // message there (a copy made before 41); mind: the reasoning that came
 // before a reply or tool call, for the chat page only: nothing shows it the
-// model, nor counts it in a size (#204); lead: the user's first word
-// started a skill or set the goal, and so many characters of the skill's
-// came before the message as written, which is all the chat page shows
-// (#203); aside: a subagent's note, for its page only: nothing shows it
-// the model, nor counts it in a size (#223)
+// model, nor counts it in a size (#204); lead: characters of inserted skill
+// text before the message as written (#203, #238, #240); cmds: skills
+// invoked in the message or a leading /goal; aside: a subagent's note, for
+// its page only: nothing shows it the model, nor counts it in a size (#223)
 export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; imported?: boolean; line?: string; more?: boolean; page?: boolean; act?: string; from?: string; copy?: number; mind?: string; lead?: number; cmds?: string[]; aside?: true } & Pair;
 
 // result: a tool call's message holds its result too, after the newline
@@ -442,6 +441,20 @@ export namespace Memory {
     return root.lead !== undefined && root.lead > 0 ? { ...root, text: root.text.slice(root.lead) } : root;
   }
 
+  export function lead_of(pages: Array<{ lead?: number }>): number | undefined {
+    return pages.find((p) => p.lead !== undefined)?.lead;
+  }
+
+  export function lead_text(mem: Memory, a: number, b: number): string {
+    for (let k = a; k < b; k++) {
+      const root = Memory.at(mem, k);
+      if (root.lead !== undefined && root.lead > 0) {
+        return root.text.slice(0, root.lead);
+      }
+    }
+    return "";
+  }
+
   // a note of the app's for the chat page, before the message to come
   export function note(mem: Memory, text: string): number {
     const at = mem.count;
@@ -481,21 +494,22 @@ export namespace Memory {
     const texts = text_pages(msg.text, msg.kind, msg.result, msg.lead);
     const pics = msg.images ?? [];
     const n = Math.max(texts.length, Math.ceil(pics.length / PICS));
+    const text_at = n - texts.length;
     return Array.from({ length: n }, (_, k) => {
       const end = Math.max(0, pics.length - (n - 1 - k) * PICS);
       const images = pics.slice(Math.max(0, end - PICS), end);
       const more = k < n - 1 || msg.more === true ? true : undefined;
       const act = k === n - 1 ? msg.act : undefined;
       const page = k > 0 || msg.page === true ? true : undefined;
-      return { ...msg, date, text: texts[k - n + texts.length] ?? "", images, line: k === 0 ? msg.line : undefined, result: k === 0 ? msg.result : undefined, mind: k === 0 ? msg.mind : undefined, lead: k === 0 ? msg.lead : undefined, cmds: k === 0 ? msg.cmds : undefined, more, page, act };
+      return { ...msg, date, text: texts[k - text_at] ?? "", images, line: k === 0 ? msg.line : undefined, result: k === 0 ? msg.result : undefined, mind: k === 0 ? msg.mind : undefined, lead: k === text_at ? msg.lead : undefined, cmds: k === 0 ? msg.cmds : undefined, more, page, act };
     });
   }
 
-  export function whole(mem: Memory, from: number): number {
+  export function whole(mem: Memory, from: number, keep_lead = false): number {
     let [k, size, pics] = [mem.count, 0, 0];
     for (; k > from; k--) {
       const root = Memory.at(mem, k - 1);
-      size += root.size;
+      size += keep_lead && root.lead !== undefined && root.lead > 0 ? Memory.bytes(Memory.show(Memory.without_lead(root))) : root.size;
       pics += root.images?.length ?? 0;
       if (k < mem.count && (size > VIEW_HIGH || pics > PICS)) {
         return k;
@@ -671,7 +685,11 @@ export namespace Memory {
     if (a === i) {
       return "";
     }
-    const first = Memory.without_lead(Memory.at(mem, a));
+    let first = Memory.at(mem, a);
+    for (let k = a; k < b && first.text === ""; k++) {
+      first = Memory.at(mem, k);
+    }
+    first = Memory.without_lead(first);
     return "[part " + (i - a + 1) + " of " + (b - a) + " of message " + a + ", " + first.kind + ", which begins: " + Memory.flat(first.text).slice(0, PART_BEGINS) + "…]\n";
   }
 

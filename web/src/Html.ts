@@ -640,34 +640,28 @@ function chip_html(url: string, name: string): string {
   return `<a class="file" href="${esc(url)}" download="${esc(shown)}" title="Download ${esc(shown)}"><span class="ic">📎</span><span class="fname">${esc(shown)}</span><small data-of="${esc(url)}"></small></a>`;
 }
 
-const TIGHT_END = /\S$/;
-const TIGHT_START = /^\S/;
-
 // linked: whether names may become links, not in a link already; glued:
 // whether a letter is shown right before and after the spans, so a name
 // in "x**Coder**" or "**Coder**s" is no whole word
 function spans_html(spans: Md.Span[], linked = true, glued: [boolean, boolean] = [false, false], cmds: Set<string> | null = null, tight: [boolean, boolean] = [false, false]): string {
   const texts = spans.map((s) => (s.$ === "Brk" ? "\n" : Md.spans_text([s])));
   const before = [glued[0]];
-  const tbefore = [tight[0]];
   texts.forEach((t, i) => {
     before.push(t === "" ? before[i] : WORD_END.test(t));
-    tbefore.push(t === "" ? tbefore[i] : TIGHT_END.test(t));
   });
   const after = [glued[1]];
-  const tafter = [tight[1]];
   [...texts].reverse().forEach((t, i) => {
     after.push(t === "" ? after[i] : WORD_START.test(t));
-    tafter.push(t === "" ? tafter[i] : TIGHT_START.test(t));
   });
-  return spans.map((s, i) => span_html(s, linked, [before[i], after[spans.length - 1 - i]], cmds, [tbefore[i], tafter[spans.length - 1 - i]])).join("");
+  const edge = View.span_tight(spans, tight);
+  return spans.map((s, i) => span_html(s, linked, [before[i], after[spans.length - 1 - i]], cmds, edge[i])).join("");
 }
 
 function text_html(x: string, linked: boolean, glued: [boolean, boolean], cmds: Set<string> | null = null, tight: [boolean, boolean] = [false, false]): string {
   if (cmds !== null && cmds.size > 0) {
     const out: string[] = [];
     let at = 0;
-    for (const t of View.slash_tokens(x)) {
+    for (const t of View.slash_words(x)) {
       if (!cmds.has(t.name) || (t.start === 0 && tight[0]) || (t.end === x.length && tight[1])) {
         continue;
       }
@@ -702,13 +696,13 @@ function span_html(s: Md.Span, linked: boolean, glued: [boolean, boolean], cmds:
       return `<code>${esc(s.x)}</code>`;
     }
     case "Bold": {
-      return `<strong>${spans_html(s.x, linked, glued, cmds, tight)}</strong>`;
+      return `<strong>${spans_html(s.x, linked, glued, cmds, [true, true])}</strong>`;
     }
     case "Ital": {
-      return `<em>${spans_html(s.x, linked, glued, cmds, tight)}</em>`;
+      return `<em>${spans_html(s.x, linked, glued, cmds, [true, true])}</em>`;
     }
     case "Strk": {
-      return `<del>${spans_html(s.x, linked, glued, cmds, tight)}</del>`;
+      return `<del>${spans_html(s.x, linked, glued, cmds, [true, true])}</del>`;
     }
     case "Link": {
       if (View.store_file(s.k)) {

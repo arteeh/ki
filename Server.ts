@@ -386,16 +386,17 @@ export namespace Chat {
     if (wanted.length === 1 && wanted[0] === "goal" && /^\/goal(?:\s|$)/.test(text)) {
       return { text, lead: 0, cmds: ["goal"] };
     }
-    const present = new Set(slash_tokens(text).map((t) => t.name));
+    const present = new Set(slash_tokens(text));
     const names = wanted.filter((n) => n !== "goal" && n !== "halt" && present.has(n));
     if (names.length === 0) {
       return { text };
     }
     await Tools.look(chat.tools);
+    const reads = await Promise.all(names.map((name) => Tools.skill_read(chat.tools, name, AbortSignal.timeout(SKILL_WAIT))));
     let head = "";
     const cmds: string[] = [];
-    for (const name of names) {
-      const found = await Tools.skill_read(chat.tools, name, AbortSignal.timeout(SKILL_WAIT));
+    for (const [k, found] of reads.entries()) {
+      const name = names[k];
       if (typeof found === "string") {
         Chat.note(chat, found + ", so the message went as written.");
         continue;
@@ -559,7 +560,7 @@ export namespace Chat {
   }
 
   export function from(chat: Chat): number {
-    return Memory.whole(chat.mem, chat.main.wait[0].id);
+    return Memory.whole(chat.mem, chat.main.wait[0].id, true);
   }
 
   export async function call(chat: Chat, take: () => Msg[]): Promise<Ask | null> {
@@ -754,7 +755,18 @@ export namespace Chat {
   }
 
   export function told(mem: Memory, m: Msg, from: number): Said {
-    return m.note === undefined ? Chat.said(mem, Math.max(m.id, from), m.end) : { text: m.note, imgs: [], from: Prompts.sender("ki") };
+    if (m.note !== undefined) {
+      return { text: m.note, imgs: [], from: Prompts.sender("ki") };
+    }
+    const start = Math.max(m.id, from);
+    const said = Chat.said(mem, start, m.end);
+    if (start > m.id) {
+      const lead = Memory.lead_text(mem, m.id, start);
+      if (lead !== "") {
+        return { ...said, text: lead + said.text };
+      }
+    }
+    return said;
   }
 
   // another agent's message, as it lands in that one's chat: a turn there,
@@ -918,9 +930,9 @@ export namespace Chat {
       Team.unread(chat.id, null);
       chat.told = true;
     }
-    const { i, kind, date, of, tool, from, result, mind, lead, cmds } = roots[0];
+    const { i, kind, date, of, tool, from, result, mind, cmds } = roots[0];
     const pages = roots.length > 1 ? { pages: roots.length } : {};
-    const said = Memory.shown_of({ text: roots.map((r) => r.text).join(""), result, lead, cmds });
+    const said = Memory.shown_of({ text: roots.map((r) => r.text).join(""), result, lead: Memory.lead_of(roots), cmds });
     Chat.all(chat, { $: "entry", id: i, kind, ...said, date, images: roots.flatMap((r) => r.images ?? []), of, tool, from, mind, ...pages, ...queued });
     if (first && Chat.real(roots[0])) {
       chat.gist = roots[0].i;
@@ -1943,7 +1955,11 @@ export namespace Chat {
     if (m === null) {
       return "";
     }
-    const said = m.lead === undefined ? m.text : Memory.joined(chat.mem, ...Memory.pages_of(chat.mem, m.i)).slice(m.lead);
+    const [a, b] = Memory.pages_of(chat.mem, m.i);
+    const pages = Array.from({ length: b - a }, (_, k) => Memory.at(chat.mem, a + k));
+    const lead = Memory.lead_of(pages);
+    const joined = pages.map((p) => p.text).join("");
+    const said = lead === undefined ? joined : joined.slice(lead);
     const text = Memory.flat(said).replace(/[*_`#>]+/g, "").trim();
     return (m.kind === "user" ? "You: " : "") + (text.length > LAST ? text.slice(0, LAST) + "…" : text);
   }
@@ -2289,7 +2305,7 @@ export namespace Chat {
         starts.push(a);
         const pages = Array.from({ length: b - a }, (_, k) => Memory.at(chat.mem, a + k));
         const m = pages[0];
-        const said = Memory.shown_of({ text: pages.map((p) => p.text).join(""), result: m.result, lead: m.lead, cmds: m.cmds });
+        const said = Memory.shown_of({ text: pages.map((p) => p.text).join(""), result: m.result, lead: Memory.lead_of(pages), cmds: m.cmds });
         const images = pages.flatMap((p) => p.images ?? []);
         Chat.send(sock, { $: "know", whole: { [a]: { kind: m.kind, ...said, date: m.date, images, of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}) } } });
       }

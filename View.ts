@@ -12,8 +12,8 @@ export type Part = [number, number];
 
 // pages: a message split in memory comes whole, under its first page's id
 // (#151); echo: a tool call's result, logged in the call's message (#188);
-// mind: the reasoning that came before it (#204); cmd: its first word
-// started a skill or set the goal as it was sent (#203)
+// mind: the reasoning that came before it (#204); cmds: skills invoked
+// anywhere in the message or a leading /goal (#203, #238)
 type Entry = { kind: Kind; text: string; echo?: string; date?: string; images?: string[]; of?: string; tool?: string; from?: string; pages?: number; mind?: string; cmds?: string[] };
 
 export type Queued = { kind: Kind; text: string };
@@ -655,7 +655,6 @@ export function view_act(v: View, act: Act): Client[] {
       const command = COMMANDS.find((c) => c.name === word?.[1]);
       const picked = new Set(act.picked ?? []);
       const skills = command !== undefined ? [] : [...new Set(slash_tokens(text)
-        .map((t) => t.name)
         .filter((n) => !COMMANDS.some((c) => c.name === n) && (picked.has(n) || v.skills?.some((s) => s.name === n) === true)))];
       const cmd = command?.name ?? (skills.length > 0 ? skills.join(" ") : undefined);
       const blob = new Blob([...images, text]);
@@ -1541,9 +1540,27 @@ export function slash_at(text: string, [a, b]: [number, number]): SlashAt | null
   return { start, end, query: text.slice(start + 1, a), first: start === 0 };
 }
 
-// standalone /name tokens in text (preceded by start or whitespace,
-// followed by end or whitespace, no / inside)
-export function slash_tokens(text: string): Array<{ name: string; start: number; end: number }> {
+const TIGHT_END = /\S$/;
+const TIGHT_START = /^\S/;
+
+export function span_tight(spans: Md.Span[], tight: [boolean, boolean]): Array<[boolean, boolean]> {
+  const before = [tight[0]];
+  for (let i = 0; i < spans.length; i++) {
+    const s = spans[i];
+    before.push(s.$ === "Brk" ? false : s.$ === "Text" ? (s.x === "" ? before[i] : TIGHT_END.test(s.x)) : true);
+  }
+  const after = [tight[1]];
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const s = spans[i];
+    const prev = after[after.length - 1];
+    after.push(s.$ === "Brk" ? false : s.$ === "Text" ? (s.x === "" ? prev : TIGHT_START.test(s.x)) : true);
+  }
+  return spans.map((_, i) => [before[i], after[spans.length - 1 - i]]);
+}
+
+// standalone /name tokens in a plain text span (preceded by start or
+// whitespace, followed by end or whitespace, no / inside)
+export function slash_words(text: string): Array<{ name: string; start: number; end: number }> {
   const out: Array<{ name: string; start: number; end: number }> = [];
   for (const m of text.matchAll(/(?:^|\s)(\/([^\s/]+))(?=$|\s)/g)) {
     const token = m[1];
@@ -1551,6 +1568,51 @@ export function slash_tokens(text: string): Array<{ name: string; start: number;
     const start = m.index + m[0].length - token.length;
     out.push({ name, start, end: start + token.length });
   }
+  return out;
+}
+
+function slash_spans(spans: Md.Span[], tight: [boolean, boolean], out: string[]): void {
+  const edge = span_tight(spans, tight);
+  for (let i = 0; i < spans.length; i++) {
+    const s = spans[i];
+    if (s.$ === "Text") {
+      for (const t of slash_words(s.x)) {
+        if ((t.start === 0 && edge[i][0]) || (t.end === s.x.length && edge[i][1])) {
+          continue;
+        }
+        out.push(t.name);
+      }
+    } else if (s.$ === "Bold" || s.$ === "Ital" || s.$ === "Strk") {
+      slash_spans(s.x, [true, true], out);
+    }
+  }
+}
+
+function slash_blocks(blocks: Md.Block[], out: string[]): void {
+  for (const b of blocks) {
+    if (b.$ === "Para" || b.$ === "Head") {
+      slash_spans(b.x, [false, false], out);
+    } else if (b.$ === "Quot") {
+      slash_blocks(b.x, out);
+    } else if (b.$ === "List") {
+      for (const item of b.x) {
+        slash_blocks(item, out);
+      }
+    } else if (b.$ === "Tabl") {
+      for (const row of b.x) {
+        for (const cell of row) {
+          slash_spans(cell, [false, false], out);
+        }
+      }
+    }
+  }
+}
+
+// standalone /name tokens in markdown text, skipping code, links, and
+// tokens touching formatting punctuation (#238)
+export function slash_tokens(text: string): string[] {
+  const out: string[] = [];
+  slash_blocks(Md.md_parse(text, true), out);
   return out;
 }
 
