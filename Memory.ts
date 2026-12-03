@@ -45,9 +45,9 @@ type End = [number, number];
 
 type Kept = { parts: Array<[number, number]>; batch: boolean };
 
-type TalkWas = { talk: number; cuts: number[]; used: number | null; used_at: number };
+type TalkWas = { talk: number; cuts: number[]; head: string | null; used: number | null; used_at: number };
 
-type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; goal?: string | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_was?: TalkWas | null; turn_at?: number; leader?: boolean; lines?: number; used?: number | null; used_at?: number; hop?: number; origin?: string | null };
+type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; goal?: string | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_was?: TalkWas | null; turn_at?: number; leader?: boolean; lines?: number; used?: number | null; used_at?: number; hop?: number; origin?: string | null };
 
 // main: the run's inbox, as it was last; held: what came for an archived
 // agent, delivered on its restore
@@ -74,6 +74,7 @@ type Chosen = {
   goal     : string | null;
   talk     : number | null;
   talk_cuts: number[];
+  talk_head: string | null;
   talk_was : TalkWas | null;
   turn_at  : number;
   leader   : boolean;
@@ -165,7 +166,7 @@ export namespace Memory {
   export function load(dir: string, share: Memory["share"], acted: Memory["acted"] = () => {}): Memory {
     fs.mkdirSync(dir, { recursive: true });
     const mem: Memory = {
-      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, goal: null, talk: null, talk_cuts: [], talk_was: null, turn_at: 0, leader: false, lines: LINES, talked: new Map(), used: null, used_at: 0, work: [], timers: [], hop: 0, origin: null, queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
+      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, goal: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, leader: false, lines: LINES, talked: new Map(), used: null, used_at: 0, work: [], timers: [], hop: 0, origin: null, queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: VIEW_HIGH }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
       busy: new Map(), sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null,
     };
@@ -174,12 +175,13 @@ export namespace Memory {
     mem.goal = saved?.goal ?? null;
     mem.talk = saved?.talk ?? null;
     mem.talk_cuts = Array.isArray(saved?.talk_cuts) ? saved.talk_cuts.filter((n) => typeof n === "number") : [];
+    mem.talk_head = typeof saved?.talk_head === "string" ? saved.talk_head : null;
     mem.talk_was = saved?.talk_was != null && typeof saved.talk_was.talk === "number"
-      ? { talk: saved.talk_was.talk, cuts: Array.isArray(saved.talk_was.cuts) ? saved.talk_was.cuts.filter((n) => typeof n === "number") : [], used: saved.talk_was.used ?? null, used_at: saved.talk_was.used_at ?? 0 }
+      ? { talk: saved.talk_was.talk, cuts: Array.isArray(saved.talk_was.cuts) ? saved.talk_was.cuts.filter((n) => typeof n === "number") : [], head: typeof saved.talk_was.head === "string" ? saved.talk_was.head : null, used: saved.talk_was.used ?? null, used_at: saved.talk_was.used_at ?? 0 }
       : null;
     mem.leader = saved?.leader ?? false;
     mem.lines = saved?.lines ?? LINES;
-    mem.used = saved?.used ?? null;
+    mem.used = saved?.talk != null && saved.talk_cuts === undefined ? null : saved?.used ?? null;
     mem.work = saved?.work ?? [];
     mem.timers = saved?.timers ?? [];
     mem.hop = saved?.hop ?? 0;
@@ -234,7 +236,7 @@ export namespace Memory {
   export function save(mem: Memory): void {
     const file = mem.dir + "/view.json";
     const [chat, seen] = [mem.view, mem.seen].map((view): Kept => ({ parts: view.parts.map((part) => [part.l, part.i]), batch: view.batch }));
-    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, goal: mem.goal, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_was: mem.talk_was, turn_at: mem.turn_at, leader: mem.leader, lines: mem.lines, used: mem.used, used_at: mem.used_at, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...mem.ends }));
+    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, goal: mem.goal, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, talk_was: mem.talk_was, turn_at: mem.turn_at, leader: mem.leader, lines: mem.lines, used: mem.used, used_at: mem.used_at, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...mem.ends }));
     move_over(file + ".new", file);
     void Disk.wrote(file);
   }
@@ -1159,9 +1161,9 @@ export namespace Memory {
     return parts.slice(k);
   }
 
-  export function view(mem: Memory, end = mem.count, parts = mem.view.parts, talk: number | null = null, cuts: number[] = []): Block[] {
+  export function view(mem: Memory, end = mem.count, parts = mem.view.parts, talk: number | null = null, cuts: number[] = [], head: string | null = null): Block[] {
     if (talk !== null) {
-      return Memory.talking(mem, end, parts, talk, cuts);
+      return Memory.talking(mem, end, parts, talk, cuts, head);
     }
     const lines = Memory.before(parts, end).filter((part) => Memory.built(mem, part.l, part.i)).map((part) => Memory.entry(mem, part, Memory.text(mem, part)) + "\n");
     const whole = Math.floor(lines.length / BLOCK);
@@ -1173,13 +1175,17 @@ export namespace Memory {
     return blocks;
   }
 
-  export function talking(mem: Memory, end: number, parts: Part[], talk: number, cuts: number[]): Block[] {
+  export function talk_prefix(mem: Memory, end: number, parts: Part[], talk: number): string {
     const before = parts.flatMap((part) => Memory.upto(mem, part, Math.min(talk, end)));
     const lines = before.flatMap((part) => {
       const text = Memory.node(mem, part);
       return text === null ? [] : [Memory.entry(mem, part, text) + "\n"];
     });
-    const texts = ["<chat>\n" + lines.join("") + Prompts.prompt("talking", { id: String(talk) }) + "\n"];
+    return "<chat>\n" + lines.join("") + Prompts.prompt("talking", { id: String(talk) }) + "\n";
+  }
+
+  export function talking(mem: Memory, end: number, parts: Part[], talk: number, cuts: number[], head: string | null = null): Block[] {
+    const texts = [head ?? Memory.talk_prefix(mem, end, parts, talk)];
     const stops = [...new Set(cuts.filter((c) => c > talk && c < end))].sort((a, b) => a - b);
     if (end > talk) {
       stops.push(end);

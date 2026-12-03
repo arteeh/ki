@@ -109,6 +109,9 @@ type Turn = {
   subs  : Map<string, Sub<Msg>>;
   gone  : Map<string, string>;
   leader: string | null;
+  talk_id     : number;
+  talk_was_id : number;
+  turn_talk   : number | null;
 };
 
 type Chat = Parts & Doing & Turn;
@@ -269,6 +272,7 @@ export namespace Chat {
     const chat: Chat = {
       id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", check: null, asked: false,
       eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), gone: new Map(), leader: null,
+      talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null,
     };
     const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), subs: Chat.subs_of(chat) };
     tools.seats.set(id, seat);
@@ -287,6 +291,9 @@ export namespace Chat {
     }
     if (mem.count === 0 && hello) {
       Memory.push(mem, [{ kind: "reply", text: HELLO, line: HELLO_LINE }]);
+    }
+    if (mem.talk !== null && Memory.talk_size(mem) > Chat.room(chat)) {
+      Chat.talk_off(chat, TALK_SMALL);
     }
     chat.eye = Chat.eye(mem, Memory.turn(mem));
     chat.gist = Chat.gist(chat);
@@ -540,6 +547,7 @@ export namespace Chat {
     const why = halt.aborted && typeof reason === "string" ? reason : null;
     Chat.halted(chat, why);
     chat.sums = null;
+    chat.turn_talk = null;
   }
 
   export function finish(chat: Chat): void {
@@ -558,25 +566,32 @@ export namespace Chat {
     const mem = chat.mem;
     const halt = chat.main.halt;
     const limits = Chat.limits(chat);
+    const snap = mem.talk === null
+      ? { id: null as number | null, talk: null as number | null, cuts: [] as number[], head: null as string | null }
+      : { id: chat.talk_id, talk: mem.talk, cuts: [...mem.talk_cuts], head: mem.talk_head };
+    chat.turn_talk = snap.id;
     Chat.unpark(chat);
     if (halt.signal.aborted) {
+      chat.turn_talk = null;
       return null;
     }
     Main.follow();
     const none = config.config_none();
     if (none !== null) {
+      chat.turn_talk = null;
       Chat.failed(chat, none);
       return null;
     }
     Chat.change(chat);
     await Tools.look(chat.tools);
     if (halt.signal.aborted) {
+      chat.turn_talk = null;
       return null;
     }
     let from = -1;
     while (from !== Chat.from(chat)) {
       from = Chat.from(chat);
-      const upto = Math.min(from, mem.talk ?? from);
+      const upto = snap.talk === null ? from : snap.head !== null ? 0 : Math.min(from, snap.talk);
       chat.sums = { from: upto, total: (chat.sums?.total ?? 0) + Memory.unbuilt(mem, upto) };
       if (chat.sums.total > 0) {
         Chat.all(chat, Chat.state(chat));
@@ -584,6 +599,7 @@ export namespace Chat {
       const why = await Memory.settle(mem, upto, halt.signal);
       if (why !== null) {
         chat.sums = null;
+        chat.turn_talk = null;
         if (!halt.signal.aborted) {
           Chat.failed(chat, why);
         }
@@ -591,17 +607,42 @@ export namespace Chat {
       }
     }
     chat.sums = null;
-    let save = mem.turn_at !== from;
-    mem.turn_at = from;
-    if (mem.talk === null) {
-      if (mem.talk_was !== null) {
+    const start = chat.main.wait[0].id;
+    let save = mem.turn_at !== start;
+    mem.turn_at = start;
+    let head = snap.head;
+    let cuts = snap.cuts;
+    if (snap.talk === null) {
+      if (mem.talk === null && mem.talk_was !== null) {
         mem.talk_was = null;
+        chat.talk_was_id = 0;
         Memory.fit(mem, true);
         save = true;
       }
-    } else if (from > (mem.talk_cuts.at(-1) ?? mem.talk)) {
-      mem.talk_cuts.push(from);
-      save = true;
+    } else {
+      head ??= Memory.talk_prefix(mem, from, mem.view.parts, snap.talk);
+      if (from > (cuts.at(-1) ?? snap.talk)) {
+        cuts = [...cuts, from];
+      }
+      if (mem.talk !== null && chat.talk_id === snap.id) {
+        if (mem.talk_head !== head) {
+          mem.talk_head = head;
+          save = true;
+        }
+        if (cuts.length > mem.talk_cuts.length) {
+          mem.talk_cuts = [...cuts];
+          save = true;
+        }
+      } else if (mem.talk_was !== null && chat.talk_was_id === snap.id) {
+        if (mem.talk_was.head !== head) {
+          mem.talk_was.head = head;
+          save = true;
+        }
+        if (cuts.length > mem.talk_was.cuts.length) {
+          mem.talk_was.cuts = [...cuts];
+          save = true;
+        }
+      }
     }
     if (save) {
       Memory.save(mem);
@@ -609,7 +650,7 @@ export namespace Chat {
     const msgs = take();
     // a turn carried on after a limit or a failure took its own note again
     const says = msgs.filter((m, k) => (m.note === undefined ? m.end > from : msgs.findIndex((x) => x.note === m.note) === k)).map((m) => Chat.told(mem, m, from));
-    const view = Memory.view(mem, from, mem.view.parts, mem.talk, mem.talk_cuts);
+    const view = snap.talk === null ? Memory.view(mem, from, Memory.fitted(mem)) : Memory.view(mem, from, mem.view.parts, snap.talk, cuts, head);
     const text = (chat.stopped ? STOPPED_TOLD + "\n\n" : "") + says.map((say) => AskAI.labeled(say)).join("\n\n");
     chat.stopped = false;
     const server = Tools.at(chat.tools, chat.who);
@@ -617,10 +658,11 @@ export namespace Chat {
     chat.socks.forEach((sock) => Chat.show(chat, sock));
     const blocks = [...view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(chat.leader), { text: Prompts.prompt("turn") + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs) }];
     const model = chat.pick.model;
-    const talking = mem.talk !== null;
+    const talking = snap.talk !== null;
+    const session = snap.id;
     const used = (tokens: number) => {
-      if (talking && chat.pick.model === model) {
-        Chat.used(chat, tokens);
+      if (talking && session !== null && chat.pick.model === model) {
+        Chat.used(chat, tokens, session);
       }
     };
     const ask = { ...Chat.share(chat, Chat.system(chat)), searches: SEARCHES, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, used, minds: config.THINKING };
@@ -632,6 +674,8 @@ export namespace Chat {
   export async function ended(chat: Chat, end: End): Promise<boolean> {
     const main = chat.main;
     const halt = main.halt;
+    const turn_talk = chat.turn_talk;
+    chat.turn_talk = null;
     if (end.served_speed !== undefined) {
       Chat.all(chat, { $: "note", text: "ran at " + end.served_speed + " speed" });
     }
@@ -645,8 +689,16 @@ export namespace Chat {
         Chat.park(chat, end);
       }
     }
-    if (end.long && chat.mem.talk !== null) {
-      Chat.talk_off(chat, TALK_LONG);
+    if (end.long && turn_talk !== null) {
+      if (chat.mem.talk !== null && chat.talk_id === turn_talk) {
+        Chat.talk_off(chat, TALK_LONG);
+      } else if (chat.mem.talk_was !== null && chat.talk_was_id === turn_talk) {
+        chat.mem.talk_was = null;
+        chat.talk_was_id = 0;
+        Memory.fit(chat.mem, true);
+        Memory.save(chat.mem);
+        Chat.change(chat);
+      }
     }
     if (end.ok) {
       Chat.phone(chat, false);
@@ -917,7 +969,10 @@ export namespace Chat {
     const from = chat.mem.talk;
     chat.mem.talk = null;
     chat.mem.talk_cuts = [];
+    chat.mem.talk_head = null;
     chat.mem.talk_was = null;
+    chat.talk_id = 0;
+    chat.talk_was_id = 0;
     chat.mem.talked.clear();
     Memory.fit(chat.mem, true);
     Memory.save(chat.mem);
@@ -925,13 +980,13 @@ export namespace Chat {
     Chat.note(chat, why.replace("{id}", String(from)).replace("{model}", Chat.model_name(chat)));
   }
 
-  export function used(chat: Chat, tokens: number): void {
-    chat.mem.used = tokens;
-    chat.mem.used_at = chat.mem.count;
-    if (chat.mem.talk !== null) {
+  export function used(chat: Chat, tokens: number, session: number): void {
+    if (chat.mem.talk !== null && chat.talk_id === session) {
+      chat.mem.used = tokens;
+      chat.mem.used_at = chat.mem.count;
       Memory.save(chat.mem);
       Chat.talked(chat);
-    } else if (chat.mem.talk_was !== null) {
+    } else if (chat.mem.talk_was !== null && chat.talk_was_id === session) {
       chat.mem.talk_was.used = tokens;
       chat.mem.talk_was.used_at = chat.mem.count;
       Memory.save(chat.mem);
@@ -950,7 +1005,7 @@ export namespace Chat {
 
   export function guess(chat: Chat): number {
     const mem = chat.mem;
-    const blocks = [...Memory.view(mem, mem.count, mem.view.parts, mem.talk, mem.talk_cuts), Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(Chat.leader(chat))];
+    const blocks = [...Memory.view(mem, mem.count, mem.view.parts, mem.talk, mem.talk_cuts, mem.talk_head), Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(Chat.leader(chat))];
     const texts = [...Object.values(Chat.system(chat)), JSON.stringify(Tools.list()), ...blocks.map((b) => b.text)];
     return Math.ceil(texts.reduce((n, text) => n + Memory.bytes(text), 0) / TOKEN);
   }
@@ -1845,8 +1900,12 @@ export namespace Chat {
     if (!chat.main.busy || chat.main.wait.length === 0) {
       return "";
     }
+    if (chat.sums !== null) {
+      return Memory.first(chat.mem) < chat.sums.from ? SUMMARIES : "";
+    }
     const from = Chat.from(chat);
-    return Memory.first(chat.mem) < Math.min(from, chat.mem.talk ?? from) ? SUMMARIES : "";
+    const upto = chat.mem.talk === null ? from : chat.mem.talk_head !== null ? 0 : Math.min(from, chat.mem.talk);
+    return Memory.first(chat.mem) < upto ? SUMMARIES : "";
   }
 
   export function offer(chat: Chat): void {
@@ -2071,9 +2130,12 @@ export namespace Chat {
           if (mem.talk === null) {
             return {};
           }
-          mem.talk_was = { talk: mem.talk, cuts: [...mem.talk_cuts], used: mem.used, used_at: mem.used_at };
+          mem.talk_was = { talk: mem.talk, cuts: [...mem.talk_cuts], head: mem.talk_head, used: mem.used, used_at: mem.used_at };
+          chat.talk_was_id = chat.talk_id;
           mem.talk = null;
           mem.talk_cuts = [];
+          mem.talk_head = null;
+          chat.talk_id = 0;
           mem.talked.clear();
           Memory.save(mem);
           Chat.change(chat);
@@ -2085,9 +2147,12 @@ export namespace Chat {
         if (mem.talk_was !== null) {
           mem.talk = mem.talk_was.talk;
           mem.talk_cuts = mem.talk_was.cuts;
+          mem.talk_head = mem.talk_was.head;
           mem.used = mem.talk_was.used;
           mem.used_at = mem.talk_was.used_at;
+          chat.talk_id = chat.talk_was_id;
           mem.talk_was = null;
+          chat.talk_was_id = 0;
           mem.talked.clear();
           Memory.save(mem);
           Chat.change(chat);
@@ -2103,8 +2168,10 @@ export namespace Chat {
         }
         mem.talk = from;
         mem.talk_cuts = [];
+        mem.talk_head = null;
         mem.used = null;
         mem.used_at = mem.count;
+        chat.talk_id = ++SEQ.n;
         mem.talked.clear();
         Memory.save(mem);
         Chat.change(chat);
