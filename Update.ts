@@ -3,7 +3,7 @@ import KEY from "./release/ki.pub" with { type: "text" };
 
 export const VERSION = "52.beta4";
 
-const PRE = /\.(?:beta|rc)[0-9]+$/;
+const PRE = /\.beta[0-9]+$/;
 export const PRERELEASE = PRE.test(VERSION);
 
 export const BASE = "https://github.com/arteeh/ki/releases/" + (PRERELEASE ? "download/" + VERSION : "latest/download");
@@ -94,7 +94,7 @@ export function refused(ver: string): string | null {
   if (PRE.test(ver) !== PRERELEASE) {
     return ver + " is " + (PRERELEASE ? "not a pre-release" : "a pre-release");
   }
-  const n = (v: string): number[] => v.split(".").map((p) => Number(p.replace(/^(?:beta|rc)/, "")));
+  const n = (v: string): number[] => v.split(".").map((p) => Number(p.replace(/^beta/, "")));
   const [a, b] = [n(ver), n(VERSION)];
   if (a.some(Number.isNaN)) {
     return "it installs no known version (" + ver + ")";

@@ -2,7 +2,7 @@
 
 The owner's release tooling, run on the build computer from the checkout they build (`$REL/release`). Work dirs, locks and release notes stay in `~/Projects/uniichat-dev`.
 
-- `cut.sh [--publish]`: cuts the version in `Update.ts` from the checkout it is in: `N` is a release (from `origin/main`, in `~/Projects/uniichat-wt/release`, published as Latest), `N.rcM` a release candidate (from `origin/rc`, in `~/Projects/uniichat-wt/rc`, a pre-release, never Latest).
+- `cut.sh [--publish]`: cuts the version in `Update.ts` from the checkout it is in: `N` is a release (from `origin/main`, in `~/Projects/uniichat-wt/release`, published as Latest), `N.betaM` a beta (from `origin/beta`, in `~/Projects/uniichat-wt/beta`, a pre-release, never Latest).
 - `install.sh.in`, `install.ps1.in`: the installers; cut.sh fills in the version, sums, prompts and `rename.js`, which gives data from unii, as ki was called before, ki's names, and `upgrade.js`, which brings older data to this version's layout. Every migration step lives in the installers, none in the app.
 - `harnesses.js`: run with bun in every version's release work, before the cut, and commit what it writes: `harnesses.json`, the version of each plan vendor's program (Claude Code at the one the installed `claude-agent-sdk` is made for, Codex's app server and Antigravity CLI at their latest) with each platform's download and sha256, which Ki downloads and checks on first use.
 - `sign.sh sign|verify DIR PUB`: signs or checks `SHA256SUMS`, `install.sh`, `install.ps1` in DIR with `ssh-keygen -Y sign`, one namespace per file. PUB is `release/ki.pub`.

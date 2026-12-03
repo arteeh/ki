@@ -2,7 +2,7 @@
 # Installs ki @VER@ (github.com/arteeh/ki):
 #   curl -fsSL https://github.com/arteeh/ki/releases/latest/download/install.sh | sh
 # (or this release's own: .../releases/download/@VER@/install.sh, the only
-# line for a pre-release, N.betaM or N.rcM: its `ki update` refuses)
+# line for a pre-release, N.betaM: its `ki update` refuses)
 #
 # Downloads ki-<ver>-<os>-<arch>.tar.gz from this release, checks its
 # sha256, and moves the executable to $KI_BIN (default ~/.local/bin/ki).
@@ -726,7 +726,7 @@ fi
 # the version check's cache, from before unii 18 (it checks no more)
 rm -f "$conf/check.json" "$dir/check.json"
 echo
-case $VER in *.beta*|*.rc*) echo "  ki $VER (pre-release) is installed at $BIN.";; *) echo "  ki $VER is installed at $BIN.";; esac
+case $VER in *.beta*) echo "  ki $VER (pre-release) is installed at $BIN.";; *) echo "  ki $VER is installed at $BIN.";; esac
 echo "  Server: ki serve -d   Device: ki device -d <url>"
 case " $made " in
   *" ki-serve "*) ;;

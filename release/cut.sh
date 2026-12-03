@@ -6,10 +6,10 @@
 # never published). VERSION decides what it cuts:
 #   N (18, 19, ...): a release, from origin/main as checked out in
 #     ~/Projects/uniichat-wt/release, published as Latest;
-#   N.betaM or N.rcM: a pre-release, from origin/rc as checked out
-#     in ~/Projects/uniichat-wt/rc, published as a pre-release, never Latest,
+#   N.betaM: a beta pre-release, from origin/beta as checked out
+#     in ~/Projects/uniichat-wt/beta, published as a pre-release, never Latest,
 #     so nothing installs it but its own install line.
-#   1. checks: worktree clean; to publish, = origin/main (origin/rc) and tag $VER unused
+#   1. checks: worktree clean; to publish, = origin/main (origin/beta) and tag $VER unused
 #   2. `bun install --frozen-lockfile` then `bun run check` (tsc, eslint, knip) if package.json has a check
 #      script, else strict tsc (no errors beyond base's)
 #   3. builds 6 targets into work-release/a$N/b$N, checks the linux-x64
@@ -23,7 +23,7 @@
 #      unless every signature checks): tags $VER, pushes the tag, creates the
 #      GitHub release (Latest, or a pre-release) with notes reviews/release/notes-$N.md
 #      plus the key and every file's sha256
-# Bump VERSION in Update.ts (a commit on main or rc) before each cut.
+# Bump VERSION in Update.ts (a commit on main or beta) before each cut.
 set -euo pipefail
 export PATH=$PATH:/home/linuxbrew/.linuxbrew/bin
 GH=/home/linuxbrew/.linuxbrew/bin/gh
@@ -35,11 +35,11 @@ cd "$REL"
 
 VER=$(sed -n 's/^export const VERSION = "\([^"]*\)";$/\1/p' Update.ts)
 if [[ "$VER" =~ ^[1-9][0-9]*$ ]]; then
-  RC="" MAIN=~/Projects/uniichat-wt/release BRANCH=main
-elif [[ "$VER" =~ ^[1-9][0-9]*\.(beta|rc)[1-9][0-9]*$ ]]; then
-  RC=1 MAIN=~/Projects/uniichat-wt/rc BRANCH=rc
+  BETA="" MAIN=~/Projects/uniichat-wt/release BRANCH=main
+elif [[ "$VER" =~ ^[1-9][0-9]*\.beta[1-9][0-9]*$ ]]; then
+  BETA=1 MAIN=~/Projects/uniichat-wt/beta BRANCH=beta
 else
-  echo "Update.ts VERSION '$VER' is not a release or pre-release version (52, 52.beta1, 52.rc1)"; exit 1
+  echo "Update.ts VERSION '$VER' is not a release or beta version (52, 52.beta1)"; exit 1
 fi
 # whether $REL is $MAIN, the worktree that publishes
 MAINS=""; [ "$(pwd -P)" != "$(cd "$MAIN" 2>/dev/null && pwd -P)" ] || MAINS=1
@@ -147,12 +147,12 @@ KEYLINE=$(cut -d' ' -f1-2 "$PUB")
 echo "== publish"
 git -C "$REL" tag -a "$TAG" -m "ki $VER" HEAD
 git -C "$REL" push origin "$TAG" 2>&1 | tail -1
-LATEST=(--latest); [ -z "$RC" ] || LATEST=(--prerelease --latest=false)
+LATEST=(--latest); [ -z "$BETA" ] || LATEST=(--prerelease --latest=false)
 TITLE=$VER
 if [[ "$VER" =~ ^([0-9]+)\.beta([0-9]+)$ ]]; then TITLE="${BASH_REMATCH[1]} Beta ${BASH_REMATCH[2]}"; fi
 timeout 1800 $GH release create "$TAG" -R arteeh/ki --verify-tag "${LATEST[@]}" --title "$TITLE" --notes-file "$B/notes.md" \
   install.sh install.ps1 SHA256SUMS install.sh.sig install.ps1.sig SHA256SUMS.sig ki-$VER-*.tar.gz ki-$VER-windows-*.zip 2>&1 | tail -1
-if [ -z "$RC" ]; then
+if [ -z "$BETA" ]; then
   curl -sI https://github.com/arteeh/ki/releases/latest | grep -i '^location'
 else
   echo "install line: curl -fsSL https://github.com/arteeh/ki/releases/download/$TAG/install.sh | sh"
