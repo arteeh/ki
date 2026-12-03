@@ -88,7 +88,7 @@ header { position: sticky; top: 0; z-index: 2; display: flex; align-items: cente
 header :is(button, a) { height: 32px; padding: 0 12px; border-radius: 8px; background: var(--block); font-size: 13.5px; font-weight: 500; }
 @media (hover: hover) { header :is(button, a):hover { background: var(--hover); } } @media (hover: none) { header :is(button, a):active { background: var(--hover); } }
 .mark { display: block; width: 26px; height: 26px; background: var(--ink); -webkit-mask: url(/mark.svg) center / contain no-repeat; }
-header .net { font-size: 13px; color: var(--mid); }
+:is(header, #list .head) .net { font-size: 13px; color: var(--mid); }
 header :is(.back, .brain) { display: grid; place-items: center; width: 36px; padding: 0; background: none; }
 @media (hover: hover) { header :is(.back, .brain):hover { background: var(--hover); } } @media (hover: none) { header :is(.back, .brain):active { background: var(--hover); } }
 header > .back { flex: none; margin-left: -10px; }
@@ -228,6 +228,7 @@ body.subpage header > .title { display: block; }
   body.wide { --list: clamp(220px, 25vw, 400px); padding-left: var(--list); }
   body.wide #list { position: fixed; inset: 0 auto 0 0; z-index: 3; width: var(--list); overflow-y: auto; border-right: 1px solid var(--hair); background: color-mix(in srgb, var(--block) 50%, var(--paper)); }
   body.wide #list .head { gap: 0; padding: 0 9px; background: inherit; }
+  body.wide #list .net { display: none; }
   body.wide #list .head .new { order: -1; }
   body.wide #list .brand { flex: 1; justify-content: center; margin: 0; }
   body.wide #list .rows { padding: 8px 8px 40px; }

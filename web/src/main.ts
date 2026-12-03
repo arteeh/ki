@@ -239,7 +239,7 @@ async function boot(): Promise<void> {
   (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener("change", awake);
   // a phone freezes a page in the background, its links dead: the server
   // hears it leave now, and it comes back at once (#114)
-  document.addEventListener("freeze", () => v.ws?.close());
+  document.addEventListener("freeze", () => v.freeze());
   document.addEventListener("resume", awake);
   addEventListener("blur", () => in_use(true));
   addEventListener("pagehide", () => {
@@ -1027,6 +1027,7 @@ function connect(): void {
     hear : hear,
     lost : lost,
   });
+  setTimeout(() => draw(false), View.GRACE + 100);
 }
 
 // the agent whose chat is on screen, if one is: not the list, Settings or
@@ -1715,7 +1716,10 @@ function bars(): void {
   markup($("header .who .face"), [Html.face_html(mate?.picture ?? "")]);
   const stop = View.view_stoppable(v) && Box.box_blank();
   const send = $(".send", HTMLButtonElement);
-  $(".net").hidden = !View.view_offline(v);
+  const offline = !View.view_offline(v);
+  for (const el of document.querySelectorAll<HTMLElement>(".net")) {
+    el.hidden = offline;
+  }
   $(".timers").hidden = v.timers.length === 0;
   $(".timers span").textContent = String(v.timers.length);
   markup($("#timers ul"), Html.timers_html(v.timers));

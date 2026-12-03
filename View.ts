@@ -156,6 +156,7 @@ export type View = State & {
   retry : ReturnType<typeof setTimeout> | null;
   flush : () => void;
   wake  : () => void;
+  freeze: () => void;
   reopen: () => void;
 };
 
@@ -379,6 +380,7 @@ export function view_new(agent: string): View {
     retry     : null,
     flush     : () => {},
     wake      : () => {},
+    freeze    : () => {},
     reopen    : () => {},
   };
 }
@@ -1064,11 +1066,11 @@ function view_entry(v: View, msg: Server & { $: "entry" }): void {
 // offline shows only once this long has gone, or a reconnect has failed
 export const GRACE = 3000;
 const BACKOFF = 30000;
-// just after the page comes back in view (#159), while the phone's network
-// may still be coming back: a link that doesn't open in OPEN_WAIT is tried
-// again, every RETRY
 const WOKE = 30000;
-const OPEN_WAIT = 3000;
+const RACE_WAIT = 1500;
+const OPEN_WAIT = 2000;
+const PROBE_WAIT = 1500;
+const WAKE_RETRY = 500;
 
 // a link that answered is no offline one, however long the chat it sends
 // takes to come (#178); just after a wake, a phone's first tries may fail
@@ -1077,119 +1079,196 @@ export function view_offline(v: View): boolean {
   return v.on === "" && (Date.now() - v.down >= GRACE || (v.tries > 1 && !woken(v)));
 }
 
-// a link that drops is opened again at once, then after 1, 2, 4… s
+// a link that drops is opened again at once, then after 1, 2, 4… s; while
+// waking, a staggered racer bypasses a blackholed SYN/TLS handshake while
+// the first slot still stays alive up to PING for genuinely slow links
 export function link_open(v: View, link: Link): void {
-  v.retry = null;
-  // the link opens for the wanted chat: an open sent before is spent
-  v.out = v.out.filter((p) => p.msg.$ !== "open");
-  const ws   = link.open("?tab=" + v.tab + "&wire=" + WIRE + "&agent=" + v.agent);
-  let heard  = Date.now();
-  const tick = setInterval(() => {
-    if (Date.now() - heard > PING) {
-      drop();
+  type Try = { ws: WebSocket; at: number; fast: boolean; race: ReturnType<typeof setTimeout> | null; give: ReturnType<typeof setTimeout> | null };
+  const opening: Try[] = [];
+  let live: WebSocket | null = null;
+  let heard = 0;
+  let tick: ReturnType<typeof setInterval> | null = null;
+  let probe: ReturnType<typeof setTimeout> | null = null;
+  let frozen = false;
+  let froze_up = false;
+
+  function close_try(t: Try): void {
+    if (t.race !== null) {
+      clearTimeout(t.race);
+      t.race = null;
     }
-  }, PING / 2);
-  // a link still opening is dropped after its wait of silence, read again
-  // each time: a wake shortens it for the first tries, and a link slower
-  // than that gets the long wait after
-  function opening(): void {
-    if (v.up || v.ws !== ws) {
-      return;
+    if (t.give !== null) {
+      clearTimeout(t.give);
+      t.give = null;
     }
-    const left = (woken(v) && v.tries <= 1 ? OPEN_WAIT : PING) - (Date.now() - heard);
-    if (left <= 0) {
-      drop();
-    } else {
-      slow = setTimeout(opening, left);
+    const at = opening.indexOf(t);
+    if (at >= 0) {
+      opening.splice(at, 1);
     }
+    t.ws.onmessage = null;
+    t.ws.onclose = null;
+    t.ws.close();
+    v.ws = live ?? opening[0]?.ws ?? null;
   }
-  let slow = setTimeout(opening, OPEN_WAIT);
-  function shut(): void {
-    ws.onmessage = null;
-    ws.onclose   = null;
-    clearInterval(tick);
-    clearTimeout(slow);
-    ws.close();
+
+  function close_all(): void {
+    while (opening.length > 0) {
+      close_try(opening[0]);
+    }
+    if (live !== null) {
+      live.onmessage = null;
+      live.onclose = null;
+      live.close();
+      live = null;
+    }
+    if (tick !== null) {
+      clearInterval(tick);
+      tick = null;
+    }
+    if (probe !== null) {
+      clearTimeout(probe);
+      probe = null;
+    }
+    if (v.retry !== null) {
+      clearTimeout(v.retry);
+      v.retry = null;
+    }
     [v.ws, v.up, v.on] = [null, false, ""];
   }
-  function drop(): void {
+
+  function schedule(wait: number): void {
+    if (frozen || live !== null || opening.length > 0 || v.retry !== null) {
+      return;
+    }
+    v.retry = setTimeout(() => {
+      v.retry = null;
+      start(false);
+    }, wait);
+  }
+
+  function drop(wait?: number): void {
     const up = v.up;
-    shut();
+    close_all();
     if (up) {
       v.down = Date.now();
     }
     link.lost(up);
-    const wait = v.tries === 0 ? 0 : woken(v) ? RETRY : Math.min(BACKOFF, RETRY * 2 ** (v.tries - 1));
+    const delay = wait ?? (v.tries === 0 ? 0 : woken(v) ? WAKE_RETRY : Math.min(BACKOFF, RETRY * 2 ** (v.tries - 1)));
     v.tries++;
-    v.retry = setTimeout(() => link_open(v, link), wait);
+    schedule(delay);
   }
-  function flush(): void {
-    for (const post of v.up && v.ws === ws ? v.out.filter((p) => p.ws !== ws) : []) {
-      post.ws = ws;
-      if ("body" in post.msg) {
-        void upload(post, post.msg);
-      } else {
-        ws.send(JSON.stringify(post.msg));
+
+  function arm_race(t: Try, wait = Math.max(0, RACE_WAIT - (Date.now() - t.at))): void {
+    if (t.race !== null || opening.length >= 2 || live !== null || frozen || !woken(v)) {
+      return;
+    }
+    t.race = setTimeout(() => {
+      t.race = null;
+      if (!frozen && live === null && opening.includes(t) && opening.length < 2 && woken(v)) {
+        start(true);
       }
-    }
+    }, wait);
   }
-  async function upload(post: Post, msg: Extract<Post["msg"], { body: Body }>): Promise<void> {
-    const { body, ...rest } = msg;
-    const query = Object.entries(rest).map(([k, x]) => k + "=" + encodeURIComponent(String(x)));
-    const res = await link.post("/api/act?" + query.join("&"), await body()).catch(() => null);
-    const out = (await res?.json().catch(() => null)) as Answer | null | undefined;
-    if (out != null) {
-      link.hear({ $: "ack", id: post.msg.id, ...out });
-    } else if (post.ws === ws && v.ws === ws) {
-      drop();
+
+  function arm_give(t: Try): void {
+    if (t.give !== null) {
+      clearTimeout(t.give);
     }
+    const max = t.fast && woken(v) ? OPEN_WAIT : PING;
+    const left = Math.max(0, max - (Date.now() - t.at));
+    t.give = setTimeout(() => {
+      t.give = null;
+      if (!opening.includes(t)) {
+        return;
+      }
+      close_try(t);
+      if (live !== null || frozen) {
+        return;
+      }
+      if (opening.length === 0) {
+        drop(0);
+      } else if (t.fast && woken(v)) {
+        start(true);
+      } else if (!t.fast) {
+        opening[0].fast = false;
+        arm_give(opening[0]);
+        arm_race(opening[0]);
+      }
+    }, left);
   }
-  // back in view: a link not heard from since the server's last tick is
-  // dead, one still opening after RETRY is hung, and one waiting to open
-  // again opens now
-  function wake(): void {
-    v.woke = Date.now();
-    if (!v.up) {
-      v.down = Date.now();
-      v.tries = 0;
+
+  function start(fast: boolean): void {
+    if (frozen || live !== null || opening.length >= 2) {
+      return;
     }
-    if (v.ws === ws && Date.now() - heard > (v.up ? PING / 2 + RETRY : RETRY)) {
-      v.tries = 0;
-      drop();
-    } else if (v.ws === ws && !v.up) {
-      clearTimeout(slow);
-      opening();
-    } else if (v.ws === null && v.retry !== null) {
+    if (v.retry !== null) {
       clearTimeout(v.retry);
-      v.tries = 0;
-      link_open(v, link);
+      v.retry = null;
     }
+    // the link opens for the wanted chat: an open sent before is spent
+    v.out = v.out.filter((p) => p.msg.$ !== "open");
+    const ws = link.open("?tab=" + v.tab + "&wire=" + WIRE + "&agent=" + v.agent);
+    const t: Try = { ws, at: Date.now(), fast, race: null, give: null };
+    opening.push(t);
+    v.ws = opening[0].ws;
+    arm_give(t);
+    if (!fast) {
+      arm_race(t);
+    }
+    ws.onmessage = (ev) => {
+      if (!opening.includes(t)) {
+        return;
+      }
+      if (t.race !== null) {
+        clearTimeout(t.race);
+        t.race = null;
+      }
+      if (t.give !== null) {
+        clearTimeout(t.give);
+        t.give = null;
+      }
+      opening.splice(opening.indexOf(t), 1);
+      while (opening.length > 0) {
+        close_try(opening[0]);
+      }
+      live = ws;
+      v.ws = ws;
+      heard = Date.now();
+      tick = setInterval(() => {
+        if (Date.now() - heard > PING) {
+          drop();
+        }
+      }, PING / 2);
+      ws.onmessage = on_live_message;
+      ws.onclose = () => drop();
+      on_live_message(ev);
+    };
+    ws.onclose = () => {
+      if (!opening.includes(t)) {
+        return;
+      }
+      close_try(t);
+      if (live !== null || frozen) {
+        return;
+      }
+      if (opening.length === 0) {
+        drop();
+      } else if (t.fast) {
+        arm_race(opening[0], WAKE_RETRY);
+      } else {
+        opening[0].fast = false;
+        arm_give(opening[0]);
+        arm_race(opening[0]);
+      }
+    };
   }
-  // the server took no part in this link: its wire is not ours. An older
-  // client stops, a newer one tries again slowly till the server is updated
-  function refused(msg: Extract<Server, { $: "error" }>): void {
-    const old = (msg.wire ?? 0) > WIRE;
-    shut();
-    if (!old) {
-      setTimeout(() => link_open(v, link), SLOW);
-    }
-    const text = old ? OLDER : NEWER;
-    if (v.refused?.text !== text) {
-      v.refused = { text, old };
-      link.hear({ $: "error", text, ...(old && msg.build !== undefined ? { build: msg.build } : {}) });
-    }
-  }
-  // a link not yet up, opened for a chat no longer wanted, opens again for
-  // the wanted one rather than be sent all of the other first (#178)
-  function reopen(): void {
-    if (v.ws === ws && !v.up) {
-      shut();
-      link_open(v, link);
-    }
-  }
-  [v.ws, v.flush, v.wake, v.reopen] = [ws, flush, wake, reopen];
-  ws.onmessage = (ev) => {
+
+  function on_live_message(ev: MessageEvent): void {
     heard = Date.now();
+    if (probe !== null) {
+      clearTimeout(probe);
+      probe = null;
+    }
     if (ev.data === TICK) {
       return;
     }
@@ -1208,8 +1287,113 @@ export function link_open(v: View, link: Link): void {
       v.refused = null;
       flush();
     }
-  };
-  ws.onclose = () => drop();
+  }
+
+  function flush(): void {
+    const ws = live;
+    if (!v.up || ws === null) {
+      return;
+    }
+    for (const post of v.out.filter((p) => p.ws !== ws)) {
+      post.ws = ws;
+      if ("body" in post.msg) {
+        void upload(post, post.msg);
+      } else {
+        ws.send(JSON.stringify(post.msg));
+      }
+    }
+  }
+
+  async function upload(post: Post, msg: Extract<Post["msg"], { body: Body }>): Promise<void> {
+    const { body, ...rest } = msg;
+    const query = Object.entries(rest).map(([k, x]) => k + "=" + encodeURIComponent(String(x)));
+    const res = await link.post("/api/act?" + query.join("&"), await body()).catch(() => null);
+    const out = (await res?.json().catch(() => null)) as Answer | null | undefined;
+    if (out != null) {
+      link.hear({ $: "ack", id: post.msg.id, ...out });
+    } else if (post.ws === live && live !== null) {
+      drop();
+    }
+  }
+
+  function wake(): void {
+    v.woke = Date.now();
+    if (frozen) {
+      frozen = false;
+      if (froze_up) {
+        v.down = Date.now();
+      }
+      v.tries = 0;
+      start(false);
+      link.lost(true);
+      return;
+    }
+    if (live !== null) {
+      if (Date.now() - heard > PING / 2 + RETRY) {
+        v.tries = 0;
+        drop(0);
+      } else if (live.readyState === WebSocket.OPEN && probe === null) {
+        live.send(TICK);
+        probe = setTimeout(() => {
+          probe = null;
+          if (live !== null && !frozen) {
+            v.tries = 0;
+            drop(0);
+          }
+        }, PROBE_WAIT);
+      }
+      return;
+    }
+    if (opening.length === 0) {
+      if (v.retry !== null) {
+        clearTimeout(v.retry);
+        v.retry = null;
+        v.tries = 0;
+        start(false);
+        link.lost(true);
+      }
+      return;
+    }
+    if (opening.length === 1) {
+      arm_race(opening[0]);
+    }
+  }
+
+  function freeze(): void {
+    if (frozen) {
+      return;
+    }
+    froze_up = v.up;
+    frozen = true;
+    close_all();
+  }
+
+  // the server took no part in this link: its wire is not ours. An older
+  // client stops, a newer one tries again slowly till the server is updated
+  function refused(msg: Extract<Server, { $: "error" }>): void {
+    const old = (msg.wire ?? 0) > WIRE;
+    close_all();
+    if (!old) {
+      schedule(SLOW);
+    }
+    const text = old ? OLDER : NEWER;
+    if (v.refused?.text !== text) {
+      v.refused = { text, old };
+      link.hear({ $: "error", text, ...(old && msg.build !== undefined ? { build: msg.build } : {}) });
+    }
+  }
+
+  // a link not yet up, opened for a chat no longer wanted, opens again for
+  // the wanted one rather than be sent all of the other first (#178)
+  function reopen(): void {
+    if (!frozen && !v.up) {
+      close_all();
+      start(false);
+    }
+  }
+
+  [v.flush, v.wake, v.freeze, v.reopen] = [flush, wake, freeze, reopen];
+  start(false);
 }
 
 function woken(v: View): boolean {

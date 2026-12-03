@@ -2872,6 +2872,10 @@ export namespace Main {
         },
         message(ws: Sock, data) {
           const text = String(data);
+          if (text === TICK) {
+            ws.send(TICK);
+            return;
+          }
           if (text === ACTIVE || text === IDLE) {
             ws.data.active = text === ACTIVE ? Date.now() : 0;
             const chat = Main.chats.get(ws.data.agent);
