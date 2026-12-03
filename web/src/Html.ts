@@ -314,10 +314,11 @@ function choice_html(c: View.Choice): string {
 }
 
 export function mcp_html(plugs: View.Plug[]): string[] {
-  const one = (p: View.Plug) => {
+  const one = (p: View.Plug, k: number) => {
     const act = act_html({ $: "Plug", name: p.name });
-    const button = `<button class="chip" role="switch" aria-checked="${p.on}" aria-label="${esc(p.name)}"${act}>${p.on ? "Turn off" : "Turn on"}</button>`;
-    return `<div class="item"><p>${esc(p.name)}</p>${button}</div>`;
+    const id = "mcp-" + k;
+    const button = `<button id="${id}" type="button" class="switch" role="switch" aria-checked="${p.on}" aria-label="${esc(p.name)}"${act}></button>`;
+    return `<div class="item"><label for="${id}">${esc(p.name)}</label>${button}</div>`;
   };
   const none = `<p class="sub">None set up. Add them as <code>mcp</code> in a device's own config.json: they run on that device.</p>`;
   return plugs.length === 0 ? [none] : plugs.map(one);
@@ -360,7 +361,7 @@ export function agent_html(a: Agent | null, others: number): string {
       set("name", "Name", "", `<input id="ag-name" name="name" maxlength="24" value="${esc(a?.name ?? "")}" spellcheck="false">`)
       + set("about", "Description", "For the chat list and the other agents.", `<input id="ag-about" name="about" maxlength="120" value="${esc(a?.about ?? "")}">`)
       + set("prompt", "System prompt", "Who it is and what it does.", `<textarea id="ag-prompt" name="prompt" rows="6" spellcheck="true">${esc(a?.prompt ?? "")}</textarea>`)
-      + set("leader", "Leader mode", "Each turn, the newest lines of every other agent's memory, to zoom into.", `<label class="opt"><input type="checkbox" id="ag-leader" name="leader"${leader ? " checked" : ""}> On</label>`)
+      + `<div class="set" data-key="leader"><div class="row"><label for="ag-leader">Leader mode<small>Each turn, the newest lines of every other agent's memory, to zoom into.</small></label><input type="checkbox" role="switch" class="switch" id="ag-leader" name="leader"${leader ? " checked" : ""}></div><p class="err"></p></div>`
       + `<div class="set lines" data-key="lines"${leader ? "" : " hidden"}><label for="ag-lines">Lines per agent<small class="cost">${esc(leader_cost(lines, others))}</small></label><div class="field"><input id="ag-lines" name="lines" type="number" min="1" max="${View.LINES_MOST}" step="1" value="${lines}"></div><p class="err"></p></div>`)
     + create + `</form>` + history + archive;
 }
@@ -392,8 +393,11 @@ export function notify_html(notify: Notify): string {
     blocked : "Blocked in this browser's settings for this site.",
     home    : "On iPhone and iPad: Share, then Add to Home Screen, and open it from there.",
   }[notify];
-  const button = notify === "home" ? "" : `<button class="chip notify"${notify === "blocked" ? " disabled" : ""}>${notify === "on" ? "Turn off" : "Turn on"}</button>`;
-  return `<div class="item notify-row"><p>Notifications<small>${note}</small></p>${button}</div>`;
+  if (notify === "home") {
+    return `<div class="item notify-row"><p>Notifications<small>${note}</small></p></div>`;
+  }
+  const button = `<button id="set-notify" type="button" class="switch notify" role="switch" aria-checked="${notify === "on"}"${notify === "blocked" ? " disabled" : ""}></button>`;
+  return `<div class="item notify-row"><label for="set-notify">Notifications<small>${note}</small></label>${button}</div>`;
 }
 
 const SETTING: Record<string, [string, string]> = {
@@ -456,13 +460,13 @@ function company_html(b: (typeof COMPANIES)[number], page: Page, all: Map<string
   const on = list(vendors?.value ?? "");
   const locked = (r: Row | null | undefined) => (r?.from === "env" ? " disabled" : "");
   const route = ([v, name]: [Vendor, string]) => {
-    const box = `<label class="opt" title="${v}"><input type="checkbox" name="vendors" value="${v}"${on.includes(v) ? " checked" : ""}${locked(vendors)}> ${esc(name)}</label>`;
+    const box = `<label class="opt" title="${v}"><span>${esc(name)}</span><input type="checkbox" role="switch" class="switch" name="vendors" value="${v}"${on.includes(v) ? " checked" : ""}${locked(vendors)}></label>`;
     const key = page.keys.find((k) => k.name === VENDOR_KEY[v]);
     const login = SIGN_IN[v];
     const how = key !== undefined ? (key.from === "env" ? `<p class="from">Set by ${esc(key.env)} on the server</p>` : key_html(key)) : login === undefined ? "" : `<p class="from">${page.usable.includes(v) ? "Signed in" : "Sign in: <code>" + esc(login) + "</code> on the server"}</p>`;
     return `<div class="route">${box}${how}</div>`;
   };
-  const zdr_box = b.company !== "openrouter" || zdr === null ? "" : `<div class="set zdr" data-key="zdr"><label class="opt"><input type="checkbox" name="zdr" value="on"${zdr.value === "off" ? "" : " checked"}${locked(zdr)}> Zero Data Retention</label><p class="from">${zdr.from === "env" ? "Set by " + esc(zdr.env) + " on the server. " : ""}Only providers that keep nothing of a request; models with none are greyed out.</p><p class="err"></p></div>`;
+  const zdr_box = b.company !== "openrouter" || zdr === null ? "" : `<div class="set zdr" data-key="zdr"><label class="opt"><span>Zero Data Retention</span><input type="checkbox" role="switch" class="switch" name="zdr" value="on"${zdr.value === "off" ? "" : " checked"}${locked(zdr)}></label><p class="from">${zdr.from === "env" ? "Set by " + esc(zdr.env) + " on the server. " : ""}Only providers that keep nothing of a request; models with none are greyed out.</p><p class="err"></p></div>`;
   const set_by = (r: Row | undefined) => (r?.from === "env" ? `<p class="from">${esc(r.key === "vendors" ? "Routes" : "Models")} set by ${esc(r.env)} on the server</p>` : "");
   return `<div class="set block" data-key="vendors models" data-company="${b.company}"><p class="label">${esc(b.title)}</p>${set_by(vendors)}${b.routes.map(route).join("")}${zdr_box}<div class="mwrap" data-l="m:${b.company}"></div>${set_by(all.get("models"))}<p class="err"></p></div>`;
 }
@@ -490,6 +494,10 @@ export function profiles_html(profiles: Array<[string, string[]]>): string {
 
 function setting_html(r: Row): string {
   const [name, about] = SETTING[r.key] ?? [r.key, ""];
+  if (r.key === "thinking") {
+    const box = `<input id="set-${r.key}" class="switch" type="checkbox" role="switch" name="${r.key}" value="on"${r.value === "on" ? " checked" : ""}>`;
+    return `<div class="set" data-key="${esc(r.key)}"><div class="row"><label for="set-${r.key}">${esc(name)}${about === "" ? "" : `<small>${esc(about)}</small>`}</label>${box}</div>${from_html(r)}<p class="err"></p></div>`;
+  }
   const id = "set-" + r.key + (PICKS.includes(r.key) ? "-vendor" : "");
   const label = `<label for="${id}">${esc(name)}${about === "" ? "" : `<small>${esc(about)}</small>`}</label>`;
   return `<div class="set" data-key="${esc(r.key)}">${label}<div class="field">${control_html(r)}</div>${from_html(r)}<p class="err"></p></div>`;
@@ -500,9 +508,6 @@ function control_html(r: Row): string {
     case "pick":
     case "compactor": {
       return `<input type="hidden" name="${r.key}" value="${esc(r.value)}"><div class="four"></div>`;
-    }
-    case "thinking": {
-      return `<label class="opt"><input id="set-${r.key}" type="checkbox" name="${r.key}" value="on"${r.value === "on" ? " checked" : ""}> On</label>`;
     }
   }
   return `<input id="set-${r.key}" name="${r.key}" value="${esc(r.value)}" placeholder="${esc(r.def)}" spellcheck="false" autocapitalize="off">`;

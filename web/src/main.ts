@@ -2223,6 +2223,12 @@ async function agent_page(id: string | null): Promise<void> {
     ev.preventDefault();
     void agent_save(form, a, ev.target as Element);
   };
+  form.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing && ev.target instanceof HTMLInputElement && ev.target.type === "checkbox" && ev.target.getAttribute("role") === "switch") {
+      ev.preventDefault();
+      ev.target.click();
+    }
+  });
   // an agent's settings save as they change; a new one waits for Create
   if (a !== null) {
     form.onchange = (ev) => void agent_save(form, a, ev.target as Element);
@@ -2803,9 +2809,13 @@ function settings_draw(page: Page): void {
     if (DESK.matches) search.focus();
   };
   form.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.isComposing && ev.target instanceof HTMLInputElement && ev.target.type !== "checkbox") {
+    if (ev.key === "Enter" && !ev.isComposing && ev.target instanceof HTMLInputElement) {
       ev.preventDefault();
-      ev.target.blur();
+      if (ev.target.type === "checkbox" && ev.target.getAttribute("role") === "switch") {
+        ev.target.click();
+      } else if (ev.target.type !== "checkbox") {
+        ev.target.blur();
+      }
       return;
     }
     const grip = (ev.target as HTMLElement).closest<HTMLButtonElement>(".grip");
