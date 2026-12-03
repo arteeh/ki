@@ -292,9 +292,7 @@ export namespace Chat {
     if (mem.count === 0 && hello) {
       Memory.push(mem, [{ kind: "reply", text: HELLO, line: HELLO_LINE }]);
     }
-    if (mem.talk !== null && Memory.talk_size(mem) > Chat.room(chat)) {
-      Chat.talk_off(chat, TALK_SMALL);
-    }
+    Chat.talked(chat, TALK_SMALL);
     chat.eye = Chat.eye(mem, Memory.turn(mem));
     chat.gist = Chat.gist(chat);
     mem.made = (l, i) => Chat.made(chat, l, i);
