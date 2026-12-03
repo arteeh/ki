@@ -214,9 +214,13 @@ async function boot(): Promise<void> {
     in_use();
     notes_close();
   });
+  const awake = () => {
+    v.wake();
+    account_recover();
+  };
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
-      v.wake();
+      awake();
     } else {
       copy_keep();
     }
@@ -230,13 +234,13 @@ async function boot(): Promise<void> {
       void renew(true);
     }
   });
-  addEventListener("pageshow", () => v.wake());
-  addEventListener("online", () => v.wake());
-  (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener("change", () => v.wake());
+  addEventListener("pageshow", awake);
+  addEventListener("online", awake);
+  (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener("change", awake);
   // a phone freezes a page in the background, its links dead: the server
   // hears it leave now, and it comes back at once (#114)
   document.addEventListener("freeze", () => v.ws?.close());
-  document.addEventListener("resume", () => v.wake());
+  document.addEventListener("resume", awake);
   addEventListener("blur", () => in_use(true));
   addEventListener("pagehide", () => {
     in_use(true);
@@ -2034,7 +2038,8 @@ function route(): void {
   $("#account").hidden = !page;
   $("#tree").hidden = !tree;
   const at = location.pathname + location.search + location.hash;
-  if (!chat && at !== P.at) {
+  const same = at === P.at;
+  if (!chat && !same) {
     if (page) {
       $("#account").innerHTML = "";
     }
@@ -2067,10 +2072,14 @@ function route(): void {
   const edit = FORM.exec(p)?.[2];
   const face = sub === null ? "" : name_face(sub[2]);
   $("header .title").textContent = sub !== null ? (face + " " + sub[2]).trim() : !page ? "" : !form ? "Settings" : edit === undefined ? "New agent" : v.team.find((m) => m.id === edit)?.name ?? "";
-  if (page && form) {
-    void agent_page(edit ?? null);
-  } else if (page) {
-    void account();
+  if (!page) {
+    PAGE_SEQ++;
+  } else if (!same || $("#account").childElementCount === 0) {
+    if (form) {
+      void agent_page(edit ?? null);
+    } else {
+      void account();
+    }
   }
   if (tree) {
     Tree.tree_show(tree_view() ? "VIEW" : "TREE", v.agent);
@@ -2106,20 +2115,73 @@ function popped(ev: PopStateEvent): void {
   draw(true);
 }
 
+const PAGE_WAIT = 10000;
+const NOTIFY_WAIT = 3000;
+let PAGE_SEQ = 0;
+
+function with_timeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([p.catch(() => fallback), new Promise<T>((ok) => setTimeout(ok, ms, fallback))]);
+}
+
+function signed_out(): void {
+  copies_drop();
+  document.body.hidden = true;
+  location.href = "/";
+}
+
+function retry_note(box: Element, text: string, on_retry: () => void): void {
+  const p = document.createElement("p");
+  p.className = "sub";
+  p.textContent = text + " ";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "chip retry";
+  button.textContent = "Try again";
+  button.onclick = on_retry;
+  p.append(button);
+  box.replaceChildren(p);
+}
+
+function account_recover(): void {
+  const p = location.pathname;
+  const el = $("#account");
+  if (PAGES.includes(p) && (el.childElementCount === 0 || el.querySelector(".owned .retry") !== null)) {
+    void account();
+  } else if (FORM.test(p) && (el.childElementCount === 0 || el.querySelector(".retry") !== null)) {
+    void agent_page(FORM.exec(p)?.[2] ?? null);
+  }
+}
+
 // the agents, and a new one's default prompt
-async function agents(): Promise<{ agents: Html.Agent[]; template: string } | null> {
-  const res = await fetch("/api/agents").catch(() => null);
+async function agents(): Promise<{ agents: Html.Agent[]; template: string } | 401 | null> {
+  const res = await fetch("/api/agents", { signal: AbortSignal.timeout(PAGE_WAIT) }).catch(() => null);
+  if (res?.status === 401) {
+    return 401;
+  }
   return res?.ok ? ((await res.json().catch(() => null)) as { agents: Html.Agent[]; template: string } | null) : null;
 }
 
 // new agent (id null) or an agent's settings
 async function agent_page(id: string | null): Promise<void> {
+  const seq = ++PAGE_SEQ;
   const el = $("#account");
+  el.innerHTML = `<p class="sub">Loading…</p>`;
   const all = await agents();
+  if (seq !== PAGE_SEQ || !FORM.test(location.pathname)) {
+    return;
+  }
+  if (all === 401) {
+    signed_out();
+    return;
+  }
   const a = id === null ? null : all?.agents.find((x) => x.id === id) ?? null;
   if (all === null || (id !== null && a === null)) {
     $("header .title").textContent = "";
-    el.innerHTML = `<p class="sub">${all === null ? "Could not read the agents. Try again in a moment." : "No such agent."}</p>`;
+    if (all === null) {
+      retry_note(el, "Could not read the agents. Try again in a moment.", () => void agent_page(id));
+    } else {
+      el.innerHTML = `<p class="sub">No such agent.</p>`;
+    }
     if (all !== null && LAY === null && FORM.exec(location.pathname)?.[2] === id && stack().includes("/a/" + id)) {
       // no chat above: the list is, for < and the phone's back alike
       LAY = ["/", location.pathname];
@@ -2286,10 +2348,9 @@ function archived_draw(): void {
 }
 
 async function account(): Promise<void> {
+  const seq = ++PAGE_SEQ;
   const el = $("#account");
-  const set = await fetch("/api/settings").catch(() => null);
-  const bell = await notify_state().catch(() => null);
-  el.innerHTML = Html.account_html(bell?.state ?? null);
+  el.innerHTML = Html.account_html(null);
   archived_draw();
   RENEW.dirty.clear();
   el.oninput = (ev) => {
@@ -2299,22 +2360,56 @@ async function account(): Promise<void> {
     }
   };
   mcp_draw();
-  el.querySelectorAll<HTMLButtonElement>(".retry").forEach((retry) => (retry.onclick = () => void account()));
   $("#account .out").onclick = () => void signout();
-  const button = document.querySelector<HTMLButtonElement>("#account .notify");
-  const push = bell?.push ?? null;
+  const owned = $("#account .owned");
+  owned.innerHTML = `<p class="sub">Loading settings…</p>`;
+  void notify_draw(seq);
+  const set = await fetch("/api/settings", { signal: AbortSignal.timeout(PAGE_WAIT) }).catch(() => null);
+  if (seq !== PAGE_SEQ || !PAGES.includes(location.pathname)) {
+    return;
+  }
+  if (set?.status === 401) {
+    signed_out();
+    return;
+  }
+  const page = set?.ok ? ((await set.json().catch(() => null)) as Page | null) : null;
+  if (seq !== PAGE_SEQ || !PAGES.includes(location.pathname)) {
+    return;
+  }
+  if (page === null) {
+    retry_note(owned, "Could not read the server's settings. Try again in a moment.", () => void account());
+    return;
+  }
+  try {
+    settings_draw(page);
+  } catch (err) {
+    console.error(err);
+    retry_note(owned, "Could not display the server's settings.", () => void account());
+  }
+}
+
+async function notify_draw(seq: number): Promise<void> {
+  const bell = await notify_state().catch(() => null);
+  if (seq !== PAGE_SEQ || !PAGES.includes(location.pathname)) {
+    return;
+  }
+  const section = document.querySelector("#account .browser");
+  if (section === null) {
+    return;
+  }
+  section.querySelector(".notify-row")?.remove();
+  if (bell === null) {
+    return;
+  }
+  section.insertAdjacentHTML("beforeend", Html.notify_html(bell.state));
+  const button = section.querySelector<HTMLButtonElement>(".notify");
+  const push = bell.push;
   if (button !== null && push !== null) {
     button.onclick = () => {
       button.disabled = true;
-      void notify(bell?.state !== "on", push);
+      void notify(bell.state !== "on", push, seq);
     };
   }
-  const page = set?.ok ? ((await set.json().catch(() => null)) as Page | null) : null;
-  if (page === null) {
-    $("#account .owned").innerHTML = `<p class="sub">Could not read the server's settings. Try again in a moment.</p>`;
-    return;
-  }
-  settings_draw(page);
 }
 
 function mcp_draw(): void {
@@ -2329,7 +2424,7 @@ function mcp_draw(): void {
 }
 
 async function signout(): Promise<void> {
-  await notify_sub().then((sub) => sub?.unsubscribe()).catch(() => {});
+  await with_timeout(notify_sub().then((sub) => sub?.unsubscribe()), NOTIFY_WAIT, undefined);
   await View.post("/api/logout", {});
   copies_drop();
   location.href = "/";
@@ -2342,16 +2437,17 @@ async function notify_state(): Promise<Bell | null> {
   if (Notification.permission === "denied") {
     return { state: "blocked", push: null };
   }
-  const wait = new Promise<undefined>((ok) => setTimeout(ok, 3000, undefined));
-  const reg = (await navigator.serviceWorker.getRegistration()) ?? (await Promise.race([navigator.serviceWorker.ready, wait]));
-  const sub = await notify_sub();
-  const query = sub === null ? "" : "?endpoint=" + encodeURIComponent(sub.endpoint);
-  const res = await fetch("/api/webpush" + query).catch(() => null);
-  const out = res?.ok ? ((await res.json()) as { key: string | null; on: boolean }) : null;
-  if (reg === undefined || out === null || out.key === null) {
-    return null;
-  }
-  return { state: out.on && notify_keyed(sub, out.key) ? "on" : "off", push: { reg, key: out.key } };
+  return with_timeout((async (): Promise<Bell | null> => {
+    const reg = (await navigator.serviceWorker.getRegistration()) ?? (await navigator.serviceWorker.ready);
+    const sub = (await reg.pushManager.getSubscription()) ?? null;
+    const query = sub === null ? "" : "?endpoint=" + encodeURIComponent(sub.endpoint);
+    const res = await fetch("/api/webpush" + query, { signal: AbortSignal.timeout(NOTIFY_WAIT) }).catch(() => null);
+    const out = res?.ok ? ((await res.json().catch(() => null)) as { key: string | null; on: boolean } | null) : null;
+    if (out === null || out.key === null) {
+      return null;
+    }
+    return { state: out.on && notify_keyed(sub, out.key) ? "on" : "off", push: { reg, key: out.key } };
+  })(), NOTIFY_WAIT, null);
 }
 
 // whether a subscription was made for the server's key (one made for a
@@ -2392,7 +2488,7 @@ async function notify_keep(): Promise<void> {
   localStorage.setItem(NOTIFY, "on");
 }
 
-async function notify(on: boolean, push: Push): Promise<void> {
+async function notify(on: boolean, push: Push, seq: number): Promise<void> {
   const what = on ? "on" : "off";
   const failed = (why: string) => "Could not turn notifications " + what + ": " + why;
   try {
@@ -2404,7 +2500,7 @@ async function notify(on: boolean, push: Push): Promise<void> {
   } catch (err) {
     toast(failed(err_why(err)));
   }
-  void account();
+  void notify_draw(seq);
 }
 
 // the browser asks first, while the tap that turned them on still counts

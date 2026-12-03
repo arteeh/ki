@@ -71,7 +71,7 @@ textarea { text-wrap: wrap; }
 /* a hover's background fades in and out (#208): a touch's press, keyboard
    focus and reduced motion change it at once */
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  :where(button, header a, .chip, .mate, .msg.said summary, .msg.tool.line > summary, .msg a.file, [popover] > a, #tree .tab) { transition: background-color .12s; }
+  :where(button, header a, .chip, .mate, .msg.tool.line > summary, .msg a.file, [popover] > a, #tree .tab) { transition: background-color .12s; }
   :focus-visible { transition: none; }
 }
 
@@ -139,14 +139,6 @@ body.subpage header > .who { display: none; }
 body.subpage header :is(.brain, .timers) { display: none !important; }
 body.subpage header > .title { display: block; }
 .cap.earlier { min-height: 1px; text-align: center; }
-.msg.work.said { padding: 0; border: 0; }
-.msg.said summary { display: flex; align-items: center; gap: 10px; padding: 8px 12px; overflow: hidden; border-radius: 12px; background: var(--block); cursor: pointer; list-style: none; font: 14.5px/1.4 var(--sans); }
-.msg.said summary::-webkit-details-marker { display: none; }
-@media (hover: hover) { .msg.said summary:hover { background: var(--hover); } } @media (hover: none) { .msg.said summary:active { background: var(--hover); } }
-.msg.said summary .pic { width: 26px; height: 26px; }
-.msg.said summary b { flex: none; }
-.msg.said summary span:last-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mid); }
-.msg.said details[open] > :not(summary) { margin: 10px 14px 0; }
 .faces { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 8px; }
 .faces .face { display: grid; place-items: center; justify-self: center; padding: 3px; border-radius: 50%; cursor: pointer; }
 .faces input { position: absolute; opacity: 0; pointer-events: none; }
@@ -171,6 +163,7 @@ body.subpage header > .title { display: block; }
 /* one box for every tool's icon, wider than an emoji, centring it at the
    row's middle (#191); the dots and the ring take its place */
 .msg.tool.line > summary > .ic { flex: none; display: flex; justify-content: center; align-items: center; align-self: center; width: 1.5em; height: 1.5em; position: relative; }
+.msg.tool.line > summary > .ic .pic { width: 100%; height: 100%; }
 .msg.tool.line:is(.typing, .running) > summary > .ic { visibility: hidden; }
 .msg.tool.line.typing > summary > .ic::before,
 .msg.tool.line.typing > summary > .ic::after { visibility: visible; content: "."; position: absolute; top: 0; color: var(--soft); animation: 1.2s steps(1) infinite; }
@@ -212,6 +205,8 @@ body.subpage header > .title { display: block; }
 .msg.tool.line[open] { border-radius: 10px; background: var(--block); }
 .msg.tool.line[open] > summary { border-radius: 10px 10px 0 0; }
 .msg.tool.line > .full { padding: 2px 12px 10px; overflow-wrap: anywhere; }
+.msg.tool.line > .full > :last-child { margin-bottom: 0; }
+.msg.tool.line > .full :not(pre) > code { background: var(--hover); }
 .msg.tool.line:not(.mem, .group) > .full p { white-space: pre-wrap; }
 .msg.tool.line:not(.mem, .group) > .full p + p { margin-top: .85em; }
 .msg.tool.line > .full > .call { padding-bottom: 6px; border-bottom: 1px solid var(--hair); margin-bottom: 6px; }
@@ -219,6 +214,11 @@ body.subpage header > .title { display: block; }
    summary and its halves, or each call's own line (#231) */
 .msg.tool.line:is(.mem, .group) > .full { display: flex; flex-direction: column; gap: 10px; }
 .msg.tool.line:is(.mem, .group) > .full > * { margin: 0; }
+.msg.tool.line.group > .full { padding: 0; gap: 0; border-top: 1px solid var(--hair); }
+.msg.tool.line.group > .full > .msg.tool.line > summary { border-radius: 0; }
+.msg.tool.line.group > .full > .msg.tool.line:last-child:not([open]) > summary { border-radius: 0 0 10px 10px; }
+.msg.tool.line.group > .full > .msg.tool.line[open] { border-radius: 0; }
+.msg.tool.line.group > .full > .msg.tool.line:last-child[open] { border-radius: 0 0 10px 10px; }
 .msg.tool.line[open] .msg.tool.line[open] { outline: var(--outline); outline-offset: -1px; }
 .pill { flex: none; min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; background: var(--ink); color: var(--paper); font: 600 12px/22px var(--sans); text-align: center; }
 /* two panes, after the GNOME HIG (#199): a sidebar of the chats, each pane

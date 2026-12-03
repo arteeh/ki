@@ -64,7 +64,8 @@ const CLEANED = { done: false };
 const OLD = 86400e3;
 
 // a call's: what streamed of the reply (words) and was logged of it, the
-// tool calls open (searches: true), whether it thinks, whether agy spoke
+// tool calls open (searches: true), reasoning text (mind), whether it
+// thinks, whether agy spoke
 type Turn = {
   ask     : Ask;
   emit    : Emit;
@@ -75,6 +76,7 @@ type Turn = {
   words   : string;
   logged  : number;
   replies : string[];
+  mind    : string;
   thought : boolean;
   spoke   : boolean;
 };
@@ -278,7 +280,7 @@ export namespace Agy {
   // picked; quiet too long (Ki's tools running aside) or stopped, at any
   // step from agy's start on, it ends
   export async function call(ask: Ask, blocks: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
-    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", logged: 0, replies: [], thought: false, spoke: false };
+    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", logged: 0, replies: [], mind: "", thought: false, spoke: false };
     let timer: Timer | undefined;
     let why: "quiet" | "stop" | null = null;
     let halt = (_: "quiet" | "stop") => {};
@@ -324,6 +326,7 @@ export namespace Agy {
       Agy.used(ask, got);
       const stopped = str(get(got, "stopReason"));
       if (stopped === "end_turn") {
+        Agy.flush_mind(t);
         Agy.flush(t);
         return { ok: true, text: t.replies.join("\n\n") };
       }
@@ -395,6 +398,18 @@ export namespace Agy {
     }
   }
 
+  // the reasoning since the last reply or tool call, logged so it stays in
+  // the chat once thinking finishes (only when Show thinking is on, #206)
+  export function flush_mind(t: Turn): void {
+    const text = t.mind.trim();
+    t.mind = "";
+    t.thought = false;
+    if (text !== "") {
+      t.on({ $: "Entry", kind: "mind", text });
+      t.fresh();
+    }
+  }
+
   // the reply since the last tool call, logged as one entry
   export function flush(t: Turn): void {
     const text = t.words.slice(t.logged).trim();
@@ -414,6 +429,9 @@ export namespace Agy {
     t.spoke = true;
     switch (get(u, "sessionUpdate")) {
       case "agent_message_chunk": {
+        if (t.thought) {
+          Agy.flush_mind(t);
+        }
         const text = text_of(get(content, "text"));
         t.words += text;
         t.emit("reply", text);
@@ -425,7 +443,9 @@ export namespace Agy {
           t.emit("mind", "", true);
         }
         if (t.ask.minds === true) {
-          t.emit("mind", text_of(get(content, "text")));
+          const text = text_of(get(content, "text"));
+          t.mind += text;
+          t.emit("mind", text);
         }
         return;
       }
@@ -438,7 +458,7 @@ export namespace Agy {
         delete input[SUMMARY];
         const shown = search ? "web_search" : name.replace(new RegExp("^mcp_" + MCP + "_"), "");
         Agy.flush(t);
-        t.thought = false;
+        Agy.flush_mind(t);
         t.acted.v ||= !search;
         t.tools.set(id, search);
         t.on({ $: "Entry", kind: "tool", text: shown + " " + JSON.stringify(search ? { type: "search", query: input.query } : input), of: id });

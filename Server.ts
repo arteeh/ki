@@ -2859,7 +2859,7 @@ export namespace Main {
     if (req.method === "GET") {
       Main.follow();
       // the vendors' lists, read again when an hour old (#229)
-      await Promise.race([Catalog.fresh().then(Main.offer), Bun.sleep(LISTS_WAIT)]);
+      await Promise.race([Catalog.fresh().then(Main.offer).catch(() => {}), Bun.sleep(LISTS_WAIT)]);
       return Response.json(Settings.page(), { headers: fresh });
     }
     if (req.method !== "POST") {

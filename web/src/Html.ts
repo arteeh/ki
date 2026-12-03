@@ -194,8 +194,8 @@ function row_make(row: View.Row): string {
       if (row.from !== undefined) {
         const mate = TEAM.get(row.from);
         const gist = Md.md_flat(Call.report_read(row.text)?.text ?? row.text);
-        const head = `<summary>${face_html(mate?.picture ?? "")}<b>${esc(mate?.name ?? row.who)}</b><span>${esc(gist)}</span></summary>`;
-        return `<div class="msg ${row.kind} said${queued}"${at}><details>${head}${body}${pics}</details></div>`;
+        const head = `<summary><span class="ic">${face_html(mate?.picture ?? "")}</span><b>${esc(mate?.name ?? row.who)}</b><span class="arg">${esc(gist)}</span></summary>`;
+        return `<details class="msg tool line said${queued}"${at}>${head}<div class="full">${body}${pics}</div></details>`;
       }
       const open = `<div class="msg ${row.kind}${queued}"${at}${who}>`;
       const html = `${open}${fold}${pics}</div>`;
@@ -382,10 +382,10 @@ export function account_html(notify: Notify | null = null): string {
     ...(notify === null ? [] : [notify_html(notify)]),
   ];
   const mcp     = section_html("MCP servers", `<div class="mcp"></div>`);
-  return section_html("This browser", acts.join("")) + `<div class="archived"></div>` + mcp + `<div class="owned"></div>`;
+  return `<section class="browser"><h2>This browser</h2>${acts.join("")}</section>` + `<div class="archived"></div>` + mcp + `<div class="owned"></div>`;
 }
 
-function notify_html(notify: Notify): string {
+export function notify_html(notify: Notify): string {
   const note = {
     off     : "Replies on this device, when Ki isn't open.",
     on      : "Replies on this device, when Ki isn't open.",
@@ -393,7 +393,7 @@ function notify_html(notify: Notify): string {
     home    : "On iPhone and iPad: Share, then Add to Home Screen, and open it from there.",
   }[notify];
   const button = notify === "home" ? "" : `<button class="chip notify"${notify === "blocked" ? " disabled" : ""}>${notify === "on" ? "Turn off" : "Turn on"}</button>`;
-  return `<div class="item"><p>Notifications<small>${note}</small></p>${button}</div>`;
+  return `<div class="item notify-row"><p>Notifications<small>${note}</small></p>${button}</div>`;
 }
 
 const SETTING: Record<string, [string, string]> = {
@@ -697,22 +697,22 @@ function text_html(x: string, linked: boolean, glued: [boolean, boolean], cmds: 
   }).join("");
 }
 
-function span_html(s: Md.Span, linked: boolean, glued: [boolean, boolean]): string {
+function span_html(s: Md.Span, linked: boolean, glued: [boolean, boolean], cmds: Set<string> | null = null, tight: [boolean, boolean] = [false, false]): string {
   switch (s.$) {
     case "Text": {
-      return text_html(s.x, linked, glued);
+      return text_html(s.x, linked, glued, cmds, tight);
     }
     case "Code": {
       return `<code>${esc(s.x)}</code>`;
     }
     case "Bold": {
-      return `<strong>${spans_html(s.x, linked, glued)}</strong>`;
+      return `<strong>${spans_html(s.x, linked, glued, cmds, tight)}</strong>`;
     }
     case "Ital": {
-      return `<em>${spans_html(s.x, linked, glued)}</em>`;
+      return `<em>${spans_html(s.x, linked, glued, cmds, tight)}</em>`;
     }
     case "Strk": {
-      return `<del>${spans_html(s.x, linked, glued)}</del>`;
+      return `<del>${spans_html(s.x, linked, glued, cmds, tight)}</del>`;
     }
     case "Link": {
       if (View.store_file(s.k)) {
