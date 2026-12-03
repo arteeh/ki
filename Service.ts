@@ -182,8 +182,9 @@ async function linux_start(part: Part, args: string[], env: Record<string, strin
     ...Object.entries({ ...env, KI_SERVICE: part }).map(([k, v]) => "Environment=" + q(k + "=" + v)),
     "Restart=on-failure",
     "RestartSec=10",
-    // a device's stop ends it alone, not what its calls started (#228)
-    ...(part === "device" ? ["KillMode=process"] : []),
+    // a device's stop ends it alone, not what its calls started (#228);
+    // Delegate=yes lets rootless containers manage cgroups (#242)
+    ...(part === "device" ? ["KillMode=process", "Delegate=yes"] : []),
     "",
     "[Install]",
     "WantedBy=default.target",

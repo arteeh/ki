@@ -41,10 +41,6 @@ const PWSH  = "$ProgressPreference = 'SilentlyContinue'; $OutputEncoding = [Cons
 
 export const SCRATCH = (process.env.KI_DIR ?? "~/.ki").replace(/[\\/]+$/, "") + "/scratch";
 
-// this device's mark on its calls' processes, the same after a restart
-// (#228): two devices of one user on one computer have their own, as do
-// two of one ki folder with another server or name (adopt)
-let RUN = Bun.hash(SCRATCH).toString(36);
 const UID = String(process.getuid?.() ?? "");
 const PS  = process.platform === "darwin" ? ["ps", "-wwE", "-U", UID, "-o", "pid=,pgid=,command="] : ["ps", "-wwe", "-u", UID, "-o", "pid=,pgid=,args=", "e"];
 
@@ -220,13 +216,13 @@ export namespace Machine {
           if (agent === "main" || agent === "jobs" || agent === "") {
             return { text: "Not an agent's folder: " + agent, fail: true };
           }
-          await Machine.halt(agent, true);
+          await Machine.halt(agent);
           fs.rmSync(Machine.agent_dir(agent), { recursive: true, force: true });
           return { text: "Removed " + Machine.agent_dir(agent) + ".", fail: false };
         }
         case "halt": {
-          const left = await Machine.halt(String(input.agent), input.jobs === true);
-          return { text: left === null ? "Its shells' trees killed; Windows can't find a process that left one." : left + " left", fail: (left ?? 0) > 0 };
+          const left = await Machine.halt(String(input.agent));
+          return { text: left + " left", fail: left > 0 };
         }
         default: {
           return { text: "No tool " + job.name + ".", fail: true };
@@ -251,7 +247,7 @@ export namespace Machine {
     } catch (err) {
       return { text: "The call's output can't be written to " + jobs + " (" + err_why(err) + "): nothing was run.", fail: true };
     }
-    const proc = Machine.spawn_in_group_marked(cwd, command, agent, mark, log.file, exit);
+    const proc = Machine.spawn_in_group_marked(cwd, command, mark, log.file, exit);
     const group: Group = { pid: proc.pid, proc, mark, win: WIN ? Win.job(proc.pid, mark) : null };
     let kept: Kept = { mark, agent, command, pid: proc.pid, began: Date.now(), win: group.win !== null };
     try {
@@ -454,7 +450,6 @@ export namespace Machine {
   // id; whatever still runs of them is this device's to stop again. One
   // device at a time takes them up
   export async function adopt(ns: string): Promise<void> {
-    RUN = Bun.hash(SCRATCH + "\n" + ns).toString(36);
     RECORDS.dir = path.join(Machine.jobs_dir(), ns);
     fs.mkdirSync(RECORDS.dir, { recursive: true, mode: 0o700 });
     if (!await Machine.lock()) {
@@ -626,8 +621,8 @@ export namespace Machine {
   // mark: the shell's own, in its environment; on Unix it runs in WRAP, on
   // Windows its relay, ki itself (relay): each waits for the device's word
   // on its stdin, in its job object by then
-  export function spawn_in_group_marked(cwd: string, cmd: string, agent: string, mark: string, log: string, exit: string): Bun.Subprocess<"pipe", "ignore", "ignore"> {
-    const env = { ...process.env, KI_RUN: RUN, KI_AGENT: agent, KI_SHELL: mark };
+  export function spawn_in_group_marked(cwd: string, cmd: string, mark: string, log: string, exit: string): Bun.Subprocess<"pipe", "ignore", "ignore"> {
+    const env = { ...process.env, KI_SHELL: mark };
     return Bun.spawn(WIN ? command() : ["/bin/sh", "-c", WRAP, "ki", SHELL, cmd, log, exit], {
       cwd         : cwd,
       env         : WIN ? { ...env, KI_RELAY: JSON.stringify([cmd, log, exit, mark]) } : env,
@@ -790,12 +785,16 @@ export namespace Machine {
   // a shell's processes ended, only once proven its own: never a group id
   // another's may be by now; on Windows without a job object, its relay's
   // tree while it runs
-  export function end_own(g: Group, rows?: string[][]): void {
+  export function end_own(g: Group, rows?: string[][]): boolean {
     if (Machine.held(g, rows) === "ours") {
       Machine.end_group(g);
-    } else if (WIN && g.win === null && g.proc !== null && !Machine.ended(g.proc)) {
-      Machine.kill(g.proc.pid);
+      return true;
     }
+    if (WIN && g.win === null && g.proc !== null && !Machine.ended(g.proc)) {
+      Machine.kill(g.proc.pid);
+      return true;
+    }
+    return false;
   }
 
   export function untrack(id: string, finished = true): void {
@@ -818,36 +817,30 @@ export namespace Machine {
     }
   }
 
-  // jobs: its background jobs too, which then report nothing
-  export async function halt(agent: string, jobs = false): Promise<number | null> {
+  export async function halt(agent: string): Promise<number> {
     const until = Date.now() + GONE;
-    let left = Machine.sweep(agent, jobs);
-    while (left !== null && left > 0 && Date.now() < until) {
+    let left = Machine.sweep(agent);
+    while (left > 0 && Date.now() < until) {
       await Bun.sleep(100);
-      left = Machine.sweep(agent, jobs);
+      left = Machine.sweep(agent);
     }
     return left;
   }
 
-  export function sweep(agent: string, jobs = false): number | null {
-    const running = [...TRACKED.values()].filter((t) => t.job.agent === agent && JOBS.running.has(t.job.id));
-    if (jobs) {
-      running.forEach((t) => KILLED.add(t.job.id));
-    }
-    const rows = WIN ? [] : Machine.ps();
-    for (const [g, who] of SHELLS) {
-      if (who === agent && (jobs || !running.some((t) => t.g === g))) {
-        Machine.end_own(g, rows);
+  export function sweep(agent: string): number {
+    for (const t of TRACKED.values()) {
+      if (t.job.agent === agent && JOBS.running.has(t.job.id)) {
+        KILLED.add(t.job.id);
       }
     }
-    if (WIN) {
-      return null; // no ps: a process that left its shell's tree lives on
+    const rows = WIN ? undefined : Machine.ps();
+    let left = 0;
+    for (const [g, who] of SHELLS) {
+      if (who === agent && Machine.end_own(g, rows)) {
+        left++;
+      }
     }
-    const marks = ["KI_RUN=" + RUN, "KI_AGENT=" + agent];
-    const kept = new Set(jobs ? [] : running.map((t) => String(t.g.pid)));
-    const found = rows.filter((words) => marks.every((m) => words.includes(m)) && !kept.has(words[1]));
-    found.forEach((words) => Machine.kill(Number(words[0])));
-    return found.length;
+    return left;
   }
 
   export function read(file: string, offset: number, limit: number, at: number): Out {

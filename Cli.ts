@@ -126,9 +126,7 @@ function updater_env(): Record<string, string | undefined> {
 }
 
 function unmark_from_parent_shell(): void {
-  for (const k of ["KI_RUN", "KI_AGENT", "INVOCATION_ID"]) {
-    delete process.env[k];
-  }
+  delete process.env.INVOCATION_ID;
 }
 
 // on Windows a running ki.exe can't be replaced, only renamed: the

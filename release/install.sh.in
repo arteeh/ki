@@ -566,8 +566,9 @@ if grep -qs ki-made "$f"; then
   case $os in
     linux)
       grep -qx 'KillMode=process' "$f" || { awk '/^KillMode=/ { next } { print } /^\[Service\]$/ { print "KillMode=process" }' "$f" > "$f.new" && mv "$f.new" "$f"; } || fail "cannot set device-only shutdown in $f; not restarting services."
+      grep -qx 'Delegate=yes' "$f" || { awk '/^Delegate=/ { next } { print } /^\[Service\]$/ { print "Delegate=yes" }' "$f" > "$f.new" && mv "$f.new" "$f"; } || fail "cannot set cgroup delegation in $f; not restarting services."
       if up ki-device; then
-        systemctl --user daemon-reload && [ "$(systemctl --user show ki-device -p KillMode --value)" = process ] || fail "ki-device does not have KillMode=process; not restarting services."
+        systemctl --user daemon-reload && [ "$(systemctl --user show ki-device -p KillMode --value)" = process ] && [ "$(systemctl --user show ki-device -p Delegate --value)" = yes ] || fail "ki-device does not have KillMode=process and Delegate=yes; not restarting services."
       fi;;
     darwin) grep -q AbandonProcessGroup "$f" || { awk '$0 == "</dict>" && !d { print "  <key>AbandonProcessGroup</key><true/>"; d = 1 } { print }' "$f" > "$f.new" && mv "$f.new" "$f" && reload=ki-device; } || fail "cannot update $f; not restarting services.";;
   esac
@@ -618,6 +619,8 @@ ki_unit() {
       BEGIN { b = ENVIRON["KI_X_BIN"]; d = ENVIRON["KI_X_DIR"]; p = ENVIRON["KI_X_PART"]; n = split(ENVIRON["KI_X_KEEP"], k, " "); for (i = 1; i <= n; i++) keep[k[i]] = 1 }
       /^# unii-made: / { print "# ki-made: `ki " p " -d` wrote this unit, and writes it again; `ki " p " stop` removes it."; next }
       /^Description=/ { print "Description=Ki " (p == "serve" ? "server" : "device") " (ki " p ")"; next }
+      /^KillMode=/ || /^Delegate=/ { if (p == "device") next }
+      /^\[Service\]$/ { print; if (p == "device") { print "KillMode=process"; print "Delegate=yes" }; next }
       /^ExecStart=/ { if (match($0, /^ExecStart="([^"\\]|\\.)*"/)) $0 = "ExecStart=" b substr($0, RLENGTH + 1); print; if (d != "") print "Environment=" d; next }
       /^Environment="(UNII|KI)_DIR=/ { next }
       /^Environment="UNII_[A-Za-z0-9_]*=/ { v = substr($0, 19); v = substr(v, 1, index(v, "=") - 1); if (!(v in keep)) next; sub(/^Environment="UNII_/, "Environment=\"KI_") }

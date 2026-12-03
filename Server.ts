@@ -1334,7 +1334,7 @@ export namespace Chat {
 
   export async function sub_sweep(chat: Chat, name: string): Promise<string[]> {
     const outs = await Promise.all(Tools.opened(chat.tools).map(async ([device]) => {
-      const job = Tools.start_job(chat.tools, device, { name: "halt", input: { agent: name, jobs: true }, cwd: "main" }, crypto.randomUUID());
+      const job = Tools.start_job(chat.tools, device, { name: "halt", input: { agent: name }, cwd: "main" }, crypto.randomUUID());
       if (typeof job === "string") {
         return null;
       }
