@@ -76,7 +76,7 @@ export namespace Sub {
       if (bad !== null) {
         return Sub.refused(k, task, bad);
       }
-      out.push({ task, role: { model, effort }, memory: x.memory !== false, mcp: x.mcp !== false });
+      out.push({ task, role: { model, effort }, memory: x.memory !== false, mcp: x.mcp === true });
     }
     return out.length === 0 ? "No tasks. Nothing started." : out;
   }
