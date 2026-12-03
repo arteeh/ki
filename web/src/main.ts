@@ -418,8 +418,12 @@ function keyboard(): boolean {
   }
   KEYBOARD.tall = Math.max(KEYBOARD.tall, innerHeight);
   const high = KEYS === undefined ? KEYBOARD.tall - vv.height * vv.scale : KEYBOARD.over;
+  const up = KEYBOARD.up;
   KEYBOARD.up = KEYS === undefined ? high > TOOLBAR : high > 0;
   document.body.style.setProperty("--keys", KEYBOARD.over + "px");
+  if (up && !KEYBOARD.up && !DESK.matches && document.hasFocus() && !document.hidden && Box.box_focused()) {
+    BOX.blur();
+  }
   const was = KEYBOARD.high;
   KEYBOARD.high = KEYBOARD.up ? high : 0;
   if (was === 0 && KEYBOARD.up) {
