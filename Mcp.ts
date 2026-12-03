@@ -196,6 +196,11 @@ export namespace Mcp {
     if (s.up !== up) {
       return got;
     }
+    if (!servers.open(s.conf.device)) {
+      Mcp.close(s);
+      s.fail = null;
+      return "can't run: device " + s.conf.device + " isn't open";
+    }
     if (typeof got === "string") {
       Mcp.close(s);
       s.fail = { why: got, till: Date.now() + RETRY_FAILED_START_MS };
@@ -336,6 +341,9 @@ export namespace Mcp {
           }
           if (timer.aborted) {
             return fail(head + "didn't answer within " + s.conf.timeout + " s; the call was cancelled.");
+          }
+          if (!servers.open(s.conf.device)) {
+            return fail(head + "can't run: device " + s.conf.device + " isn't open.");
           }
           if (again && why?.startsWith(EXPIRED)) {
             continue;
