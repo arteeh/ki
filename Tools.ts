@@ -486,6 +486,7 @@ export namespace Tools {
     for (const old of [...d.terms.keys()]) {
       if (old !== term) {
         Tools.detach(tools, old, name, "restarted");
+        Mcp.drop(tools.mcp, name);
       }
     }
     Tools.sync(d, term, () => true);
@@ -553,6 +554,7 @@ export namespace Tools {
     if (link === undefined || link.live()) {
       return;
     }
+    Mcp.drop(tools.mcp, device);
     setTimeout(() => Tools.detach_unless_back(tools, term, device, link), GRACE).unref?.();
     Tools.plug(tools);
   }
@@ -601,7 +603,7 @@ export namespace Tools {
   export function plug(tools: Tools): void {
     const prefix_owner = new Map<string, string>();
     const next: config.McpServer[] = [];
-    for (const [name, d] of tools.devices) {
+    for (const [name, d] of Tools.opened(tools)) {
       const prefix = config.config_mcp_prefix(name);
       const other = d.mcp.length === 0 ? undefined : prefix_owner.get(prefix);
       const clash = other === undefined ? "" : Tools.same_prefix_note(name, prefix, other);
@@ -615,6 +617,11 @@ export namespace Tools {
       if (d.mcp.length > 0 && other === undefined) {
         prefix_owner.set(prefix, name);
         next.push(...d.mcp);
+      }
+    }
+    for (const d of tools.devices.values()) {
+      if (d.terms.size === 0) {
+        d.clash = "";
       }
     }
     Mcp.sync(tools.mcp, next);

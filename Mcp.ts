@@ -162,13 +162,22 @@ export namespace Mcp {
     return "MCP server " + s.conf.name + " has tools left out: " + s.left + ".";
   }
 
+  // a device dropped its connection: its local MCP links are gone
+  // (Device.ts Mcp.lost), while its kept tools stay for the grace period
+  export function drop(servers: Servers, device: string): void {
+    for (const s of servers.all.values()) {
+      if (s.conf.device === device) {
+        Mcp.close(s);
+        s.fail = null;
+      }
+    }
+  }
+
   export async function start(servers: Servers, s: Server): Promise<Spec[] | string> {
     if (!servers.open(s.conf.device)) {
       Mcp.close(s);
       s.fail = null;
-      const why = "can't run: device " + s.conf.device + " isn't open";
-      Mcp.tell(servers, s, why + (Mcp.kept(s) === null ? "; its tools are left out until it is" : "; its tools stay listed, but calls fail until it is"));
-      return why;
+      return "can't run: device " + s.conf.device + " isn't open";
     }
     if (s.link !== null && s.link.dead() !== null) {
       Mcp.close(s);
@@ -204,9 +213,9 @@ export namespace Mcp {
     const changed = () => (s.stale = true);
     let up = false;
     let link: Link | null = null;
-    const died = (why: string) => up && s.link === link && Mcp.tell(servers, s, why + "; the next call starts it again");
+    const died = (why: string) => up && s.link === link && servers.open(s.conf.device) && Mcp.tell(servers, s, why + "; the next call starts it again");
     try {
-      link = s.link = Mcp.device(s.conf, servers.run, changed, died);
+      link = s.link = Mcp.device(s.conf, servers.run, () => servers.open(s.conf.device), changed, died);
       await link.ask("initialize", INIT, timer);
       await link.tell("notifications/initialized", {}, timer);
       const specs = await Mcp.listed(servers, s, timer);
@@ -332,7 +341,7 @@ export namespace Mcp {
             continue;
           }
           const next = why === "was ended by ki" ? "." : "; the next call starts it again.";
-          return fail(head + (why === null ? "failed: " + err_why(err) + "." : why + next));
+          return fail(head + (why === null ? "failed: " + err_why(err).replace(/\.$/, "") + "." : why + next));
         }
       }
     } finally {
@@ -529,7 +538,7 @@ export namespace Mcp {
     return { ask, tell, close, dead: () => dead };
   }
 
-  export function device(conf: config.McpServer, run: Run, changed: () => void, died: (why: string) => void): Link {
+  export function device(conf: config.McpServer, run: Run, open: () => boolean, changed: () => void, died: (why: string) => void): Link {
     const key = crypto.randomUUID();
     const job = (input: object): Job => ({ name: "mcp", input: { key, ...input }, cwd: "" });
     let dead: string | null = null;
@@ -562,7 +571,9 @@ export namespace Mcp {
     const close = () => {
       if (dead === null) {
         dead = "was ended by ki";
-        run(conf.device, job({ method: "close" }), AbortSignal.timeout(START_MS)).catch(() => undefined);
+        if (open()) {
+          run(conf.device, job({ method: "close" }), AbortSignal.timeout(START_MS)).catch(() => undefined);
+        }
       }
     };
     return { ask, tell, close, dead: () => dead };
