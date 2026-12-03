@@ -65,11 +65,14 @@ export namespace Team {
   // the fields a form sent, checked: a text saying what's wrong, or the
   // fields to keep (a prompt that is the default is kept as none)
   export function fields(x: unknown, id: string | null): Fields | string {
+    const was = id === null ? null : Team.get(id);
+    const given = (k: string) => field(x, k) !== undefined;
     const text = (k: string) => (typeof field(x, k) === "string" ? String(field(x, k)) : "");
-    const name = text("name").trim();
-    const about = text("about").trim();
-    const picture = text("picture").trim() || Team.head_random();
-    const own = text("prompt").trim();
+    const name = !given("name") && was !== null ? was.name : text("name").trim();
+    const about = !given("about") && was !== null ? was.about : text("about").trim();
+    const picture = !given("picture") && was !== null ? was.picture : text("picture").trim() || Team.head_random();
+    const prompt_given = given("prompt") || was === null;
+    const own = prompt_given ? text("prompt").trim() : (was.prompt ?? "");
     const taken = Team.by_name(name);
     if (name === "" || name.length > NAME) {
       return "A name is 1 to " + NAME + " characters.";
@@ -86,13 +89,14 @@ export namespace Team {
     if (!Team.picture_ok(picture)) {
       return "No picture " + picture + ".";
     }
-    if (own === "") {
+    if (prompt_given && own === "") {
       return "A system prompt is needed.";
     }
     if (own.length > OWN) {
       return "A system prompt holds at most " + OWN / 1024 + " KB.";
     }
-    return { name, about, picture, prompt: own === Team.default_prompt(name) ? null : own };
+    const prompt = !prompt_given && was.prompt === null ? null : own === Team.default_prompt(name) ? null : own;
+    return { name, about, picture, prompt };
   }
 
   export function picture_ok(picture: string): boolean {

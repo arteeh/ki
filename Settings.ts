@@ -60,7 +60,7 @@ export namespace Settings {
       const from: config.From = process.env[env] !== undefined ? "env" : file[s.key] !== undefined && file[s.key] !== null ? "file" : "default";
       const value = config.config_value(file, s.key);
       const def = config.config_default(file, s.key);
-      return { key: s.key, value, def: def.value, why: def.why, from, env, web: s.server_only === null };
+      return { key: s.key, value, def: def.value, why: def.why, from, env, web: !s.server_only };
     });
     const shown = Object.entries(config.VARS).map(([name, env]): Key => {
       const from = config.config_key_from(name, keys);
@@ -126,7 +126,7 @@ export namespace Settings {
       if (s === undefined) {
         return refuse(400, "No setting " + JSON.stringify(key) + ".");
       }
-      if (s.server_only !== null) {
+      if (s.server_only) {
         return refuse(403, key + " is changed in config.json on the server only.", key);
       }
       if (process.env[env] !== undefined) {

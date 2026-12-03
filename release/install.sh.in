@@ -557,9 +557,10 @@ if [ -d "$cur" ]; then
 fi
 
 # a device service ki made before 52 ends what its calls started as it
-# stops; from now on it ends alone (#228), before any stop or restart
-# here: on Linux once systemd reads it again, on macOS once launchd loads
-# it again (reload: its restart below does)
+# stops; from now on it ends alone (#228) and gets its own cgroup
+# (KillMode=process and Delegate=yes on Linux, #242), before any stop or
+# restart here: on Linux once systemd reads it again, on macOS once launchd
+# loads it again (reload: its restart below does)
 reload=""
 f=$(unit ki-device)
 if grep -qs ki-made "$f"; then

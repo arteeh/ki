@@ -9,9 +9,7 @@ import { VENDORS, Pick, type Fall, type Lists, type Offer } from "./Pick.ts";
 import { install_cmd } from "./Update.ts";
 import { write_whole } from "./Write.ts";
 
-type ServerOnly = "runs a command" | "server only";
-
-export type Setting = { key: string; def: string; server_only: ServerOnly | null };
+export type Setting = { key: string; def: string; server_only: boolean };
 
 export type From = "env" | "file" | "default";
 
@@ -52,15 +50,15 @@ export const SHARE = process.platform === "win32" ? (process.env.LOCALAPPDATA ??
 export const KEYS_PATH = DIR + "/keys.json";
 
 export const SETTINGS: Setting[] = [
-  { key: "vendors",   def: "claude-api",                        server_only: null },
-  { key: "models",    def: "",                                  server_only: null },
-  { key: "zdr",       def: "on",                                server_only: null },
-  { key: "pick",      def: "",                                  server_only: null },
-  { key: "compactor", def: "",                                  server_only: null },
-  { key: "compactor_context", def: "4",                         server_only: "server only" },
-  { key: "hops",      def: "4",                                 server_only: "server only" },
-  { key: "thinking",  def: "off",                               server_only: null },
-  { key: "after",     def: "",                                  server_only: "runs a command" },
+  { key: "vendors",   def: "claude-api",                        server_only: false },
+  { key: "models",    def: "",                                  server_only: false },
+  { key: "zdr",       def: "on",                                server_only: false },
+  { key: "pick",      def: "",                                  server_only: false },
+  { key: "compactor", def: "",                                  server_only: false },
+  { key: "compactor_context", def: "4",                         server_only: true },
+  { key: "hops",      def: "4",                                 server_only: true },
+  { key: "thinking",  def: "off",                               server_only: false },
+  { key: "after",     def: "",                                  server_only: true },
 ];
 
 const USABLE: Record<Vendor, string> = {
