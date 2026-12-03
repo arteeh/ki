@@ -237,8 +237,8 @@ async function boot(): Promise<void> {
   addEventListener("pageshow", awake);
   addEventListener("online", awake);
   (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener("change", awake);
-  // a phone freezes a page in the background, its links dead: the server
-  // hears it leave now, and it comes back at once (#114)
+  // a phone freezes a page in the background: suspend its link now and
+  // reconnect on resume (#114, #244)
   document.addEventListener("freeze", () => v.freeze());
   document.addEventListener("resume", awake);
   addEventListener("blur", () => in_use(true));
@@ -1066,20 +1066,37 @@ function me(): Promise<Response | null> {
   return fetch("/api/me", { signal: AbortSignal.timeout(ME_WAIT) }).catch(() => null);
 }
 
+const ME_BACKOFF = { at: 0, step: 0, in: false, gen: 0 };
+
 // a sign-in that ended sends to the start, with nothing of the session
 // left on screen or in the browser (#185); the link tries again meanwhile
 function lost(up: boolean): void {
   draw(true);
   setTimeout(() => draw(false), View.GRACE + 100);
-  if (!up) {
-    void me().then((res) => {
-      if (res !== null && res.status === 401) {
-        copies_drop();
-        document.body.hidden = true;
-        location.href = "/";
-      }
-    });
+  if (up) {
+    ME_BACKOFF.at = 0;
+    ME_BACKOFF.step = 0;
+    ME_BACKOFF.gen++;
+    return;
   }
+  if (ME_BACKOFF.in || Date.now() < ME_BACKOFF.at) {
+    return;
+  }
+  const gen = ME_BACKOFF.gen;
+  ME_BACKOFF.in = true;
+  void me().then((res) => {
+    ME_BACKOFF.in = false;
+    if (res !== null && res.status === 401) {
+      copies_drop();
+      document.body.hidden = true;
+      location.href = "/";
+      return;
+    }
+    if (gen === ME_BACKOFF.gen) {
+      ME_BACKOFF.step++;
+      ME_BACKOFF.at = Date.now() + Math.min(30000, View.RETRY * 2 ** (ME_BACKOFF.step - 1));
+    }
+  });
 }
 
 function hear(msg: View.Server): void {
@@ -1107,8 +1124,13 @@ function hear_now(msg: View.Server): void {
     draw(false);
     return;
   }
-  if (msg.$ === "view" && v.refused !== null) {
-    $("#toast").hidden = true;
+  if (msg.$ === "view") {
+    ME_BACKOFF.at = 0;
+    ME_BACKOFF.step = 0;
+    ME_BACKOFF.gen++;
+    if (v.refused !== null) {
+      $("#toast").hidden = true;
+    }
   }
   if (v.ws !== P.used.ws) {
     in_use();
@@ -1720,9 +1742,9 @@ function bars(): void {
   markup($("header .who .face"), [Html.face_html(mate?.picture ?? "")]);
   const stop = View.view_stoppable(v) && Box.box_blank();
   const send = $(".send", HTMLButtonElement);
-  const offline = !View.view_offline(v);
+  const hidden = !View.view_offline(v);
   for (const el of document.querySelectorAll<HTMLElement>(".net")) {
-    el.hidden = offline;
+    el.hidden = hidden;
   }
   $(".timers").hidden = v.timers.length === 0;
   $(".timers span").textContent = String(v.timers.length);

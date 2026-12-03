@@ -1317,7 +1317,13 @@ export function link_open(v: View, link: Link): void {
   }
 
   function wake(): void {
+    const again = woken(v);
     v.woke = Date.now();
+    let reset = false;
+    if (!v.up && !again) {
+      v.down = Date.now();
+      reset = true;
+    }
     if (frozen) {
       frozen = false;
       if (froze_up) {
@@ -1342,6 +1348,9 @@ export function link_open(v: View, link: Link): void {
           }
         }, PROBE_WAIT);
       }
+      if (reset) {
+        link.lost(true);
+      }
       return;
     }
     if (opening.length === 0) {
@@ -1351,11 +1360,18 @@ export function link_open(v: View, link: Link): void {
         v.tries = 0;
         start(false);
         link.lost(true);
+        return;
+      }
+      if (reset) {
+        link.lost(true);
       }
       return;
     }
     if (opening.length === 1) {
       arm_race(opening[0]);
+    }
+    if (reset) {
+      link.lost(true);
     }
   }
 
@@ -1386,7 +1402,7 @@ export function link_open(v: View, link: Link): void {
   // a link not yet up, opened for a chat no longer wanted, opens again for
   // the wanted one rather than be sent all of the other first (#178)
   function reopen(): void {
-    if (!frozen && !v.up) {
+    if (!frozen && !v.up && opening.length > 0) {
       close_all();
       start(false);
     }
