@@ -98,7 +98,6 @@ type Turn = {
   model : string;
   asked : boolean;
   check : Check | null;
-  back  : number;
   sums  : { from: number; total: number } | null;
   resume: { wake: AbortController; goal: string | null } | null;
   limits: { vendor: Vendor; n: number } | null;
@@ -269,7 +268,7 @@ export namespace Chat {
     const pick = Pick.load(mem.pick, config.OFFER, config.PICK);
     const chat: Chat = {
       id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", check: null, asked: false,
-      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, back: -1, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), gone: new Map(), leader: null,
+      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), gone: new Map(), leader: null,
     };
     const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), subs: Chat.subs_of(chat) };
     tools.seats.set(id, seat);
@@ -279,6 +278,9 @@ export namespace Chat {
     if (saved !== null && saved !== Chat.pick_name(pick)) {
       mem.pick = pick;
       mem.used = null;
+      if (mem.talk_was !== null) {
+        mem.talk_was.used = null;
+      }
       Memory.save(mem);
       Main.keep_picks();
       Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Chat.pick_name(pick) + ".");
@@ -289,7 +291,6 @@ export namespace Chat {
     chat.eye = Chat.eye(mem, Memory.turn(mem));
     chat.gist = Chat.gist(chat);
     mem.made = (l, i) => Chat.made(chat, l, i);
-    mem.name = () => Chat.name(chat);
     mem.wait.add(() => Chat.progress(chat));
     chat.batch = Chat.resumed(chat);
     Chat.timed(chat);
@@ -411,18 +412,34 @@ export namespace Chat {
   // mid-turn only the user's sets them, to 0 and this chat. The app's note
   // is for its turn only: no message of the memory
   export function posted(chat: Chat, post: Pending): Msg {
-    const keep = post.kind !== "user" && (!chat.fresh || post.kind === "note");
+    const fresh = chat.fresh;
+    const keep = post.kind !== "user" && (!fresh || post.kind === "note");
     const hop = post.kind === "user" ? 0 : keep ? chat.mem.hop : post.hop ?? 0;
     const origin = post.kind === "user" ? null : keep ? chat.mem.origin : post.origin === undefined || post.origin === chat.id ? null : post.origin;
     chat.fresh = false;
-    if (hop !== chat.mem.hop || origin !== chat.mem.origin) {
+    let save = hop !== chat.mem.hop || origin !== chat.mem.origin;
+    if (save) {
       [chat.mem.hop, chat.mem.origin] = [hop, origin];
-      Memory.save(chat.mem);
     }
     if (post.kind === "note") {
+      if (fresh && chat.main.wait.length === 0 && chat.mem.turn_at !== chat.mem.count) {
+        chat.mem.turn_at = chat.mem.count;
+        save = true;
+      }
+      if (save) {
+        Memory.save(chat.mem);
+      }
       return { id: chat.mem.count, end: chat.mem.count, note: post.starter === undefined ? post.text : Prompts.prompt(post.starter) };
     }
-    return Chat.push(chat, chat.main, post.kind, post.text, post.images, false, post.act, { ...(post.from === undefined ? {} : { from: post.from }), ...(post.lead === undefined ? {} : { lead: post.lead }), ...(post.cmds === undefined ? {} : { cmds: post.cmds }) }, true);
+    const msg = Chat.push(chat, chat.main, post.kind, post.text, post.images, false, post.act, { ...(post.from === undefined ? {} : { from: post.from }), ...(post.lead === undefined ? {} : { lead: post.lead }), ...(post.cmds === undefined ? {} : { cmds: post.cmds }) }, true);
+    if (fresh && chat.mem.turn_at !== msg.id) {
+      chat.mem.turn_at = msg.id;
+      save = true;
+    }
+    if (save) {
+      Memory.save(chat.mem);
+    }
+    return msg;
   }
 
   export function queued(chat: Chat, run: Run<Pending, Msg>): void {
@@ -559,11 +576,12 @@ export namespace Chat {
     let from = -1;
     while (from !== Chat.from(chat)) {
       from = Chat.from(chat);
-      chat.sums = { from, total: (chat.sums?.total ?? 0) + Memory.unbuilt(mem, from) };
+      const upto = Math.min(from, mem.talk ?? from);
+      chat.sums = { from: upto, total: (chat.sums?.total ?? 0) + Memory.unbuilt(mem, upto) };
       if (chat.sums.total > 0) {
         Chat.all(chat, Chat.state(chat));
       }
-      const why = await Memory.settle(mem, from, halt.signal);
+      const why = await Memory.settle(mem, upto, halt.signal);
       if (why !== null) {
         chat.sums = null;
         if (!halt.signal.aborted) {
@@ -573,11 +591,25 @@ export namespace Chat {
       }
     }
     chat.sums = null;
+    let save = mem.turn_at !== from;
+    mem.turn_at = from;
+    if (mem.talk === null) {
+      if (mem.talk_was !== null) {
+        mem.talk_was = null;
+        Memory.fit(mem, true);
+        save = true;
+      }
+    } else if (from > (mem.talk_cuts.at(-1) ?? mem.talk)) {
+      mem.talk_cuts.push(from);
+      save = true;
+    }
+    if (save) {
+      Memory.save(mem);
+    }
     const msgs = take();
     // a turn carried on after a limit or a failure took its own note again
     const says = msgs.filter((m, k) => (m.note === undefined ? m.end > from : msgs.findIndex((x) => x.note === m.note) === k)).map((m) => Chat.told(mem, m, from));
-    const view = Memory.view(mem, from, mem.view.parts, mem.talk, mem.talk === null ? -1 : chat.back);
-    chat.back = mem.talk === null ? -1 : view.length - 3;
+    const view = Memory.view(mem, from, mem.view.parts, mem.talk, mem.talk_cuts);
     const text = (chat.stopped ? STOPPED_TOLD + "\n\n" : "") + says.map((say) => AskAI.labeled(say)).join("\n\n");
     chat.stopped = false;
     const server = Tools.at(chat.tools, chat.who);
@@ -585,12 +617,13 @@ export namespace Chat {
     chat.socks.forEach((sock) => Chat.show(chat, sock));
     const blocks = [...view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(chat.leader), { text: Prompts.prompt("turn") + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs) }];
     const model = chat.pick.model;
+    const talking = mem.talk !== null;
     const used = (tokens: number) => {
-      if (chat.pick.model === model) {
+      if (talking && chat.pick.model === model) {
         Chat.used(chat, tokens);
       }
     };
-    const ask = { ...Chat.share(chat, Chat.system(chat)), searches: SEARCHES, server, blocks, talk: mem.talk !== null, no_wait: true, limits, who: chat.who, used, minds: config.THINKING };
+    const ask = { ...Chat.share(chat, Chat.system(chat)), searches: SEARCHES, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, used, minds: config.THINKING };
     chat.model = model;
     chat.asked = true;
     return ask;
@@ -882,7 +915,13 @@ export namespace Chat {
 
   export function talk_off(chat: Chat, why: string): void {
     const from = chat.mem.talk;
-    Chat.talk(chat, null);
+    chat.mem.talk = null;
+    chat.mem.talk_cuts = [];
+    chat.mem.talk_was = null;
+    chat.mem.talked.clear();
+    Memory.fit(chat.mem, true);
+    Memory.save(chat.mem);
+    Chat.change(chat);
     Chat.note(chat, why.replace("{id}", String(from)).replace("{model}", Chat.model_name(chat)));
   }
 
@@ -892,6 +931,10 @@ export namespace Chat {
     if (chat.mem.talk !== null) {
       Memory.save(chat.mem);
       Chat.talked(chat);
+    } else if (chat.mem.talk_was !== null) {
+      chat.mem.talk_was.used = tokens;
+      chat.mem.talk_was.used_at = chat.mem.count;
+      Memory.save(chat.mem);
     }
   }
 
@@ -907,7 +950,7 @@ export namespace Chat {
 
   export function guess(chat: Chat): number {
     const mem = chat.mem;
-    const blocks = [...Memory.view(mem, mem.count, mem.view.parts, mem.talk), Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(Chat.leader(chat))];
+    const blocks = [...Memory.view(mem, mem.count, mem.view.parts, mem.talk, mem.talk_cuts), Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(Chat.leader(chat))];
     const texts = [...Object.values(Chat.system(chat)), JSON.stringify(Tools.list()), ...blocks.map((b) => b.text)];
     return Math.ceil(texts.reduce((n, text) => n + Memory.bytes(text), 0) / TOKEN);
   }
@@ -918,13 +961,6 @@ export namespace Chat {
 
   export function model_name(chat: Chat): string {
     return chat.pick.profile ?? chat.pick.model;
-  }
-
-  export function talk(chat: Chat, from: number | null): void {
-    chat.mem.talk = from;
-    chat.mem.talked.clear();
-    Memory.save(chat.mem);
-    Chat.change(chat);
   }
 
   export function on(chat: Chat, run: Talk, ev: Heard): void {
@@ -1806,8 +1842,11 @@ export namespace Chat {
     if (chat.main.call !== null) {
       return chat.asked ? chat.model : "";
     }
-    const summing = chat.main.busy && chat.main.wait.length > 0 && Memory.first(chat.mem) < Chat.from(chat);
-    return summing ? SUMMARIES : "";
+    if (!chat.main.busy || chat.main.wait.length === 0) {
+      return "";
+    }
+    const from = Chat.from(chat);
+    return Memory.first(chat.mem) < Math.min(from, chat.mem.talk ?? from) ? SUMMARIES : "";
   }
 
   export function offer(chat: Chat): void {
@@ -1817,6 +1856,9 @@ export namespace Chat {
     if (saved !== null && saved !== Chat.pick_name(pick)) {
       chat.mem.pick = pick;
       chat.mem.used = null;
+      if (chat.mem.talk_was !== null) {
+        chat.mem.talk_was.used = null;
+      }
       Memory.save(chat.mem);
       Main.keep_picks();
       Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Chat.pick_name(pick) + ".");
@@ -1998,6 +2040,9 @@ export namespace Chat {
         }
         if (pick.model !== chat.pick.model) {
           chat.mem.used = null;
+          if (chat.mem.talk_was !== null) {
+            chat.mem.talk_was.used = null;
+          }
         }
         chat.pick = chat.mem.pick = pick;
         Catalog.used(pick);
@@ -2022,17 +2067,47 @@ export namespace Chat {
       case "talk": {
         const on = msg.on === true || msg.on === "true";
         const mem = chat.mem;
-        if ((mem.talk !== null) === on) {
+        if (!on) {
+          if (mem.talk === null) {
+            return {};
+          }
+          mem.talk_was = { talk: mem.talk, cuts: [...mem.talk_cuts], used: mem.used, used_at: mem.used_at };
+          mem.talk = null;
+          mem.talk_cuts = [];
+          mem.talked.clear();
+          Memory.save(mem);
+          Chat.change(chat);
           return {};
         }
-        const from = on ? Memory.talk_from(mem) : null;
-        mem.talk = from;
-        if (from !== null && Memory.talk_size(mem) > Chat.room(chat)) {
-          mem.talk = null;
+        if (mem.talk !== null) {
+          return {};
+        }
+        if (mem.talk_was !== null) {
+          mem.talk = mem.talk_was.talk;
+          mem.talk_cuts = mem.talk_was.cuts;
+          mem.used = mem.talk_was.used;
+          mem.used_at = mem.talk_was.used_at;
+          mem.talk_was = null;
           mem.talked.clear();
+          Memory.save(mem);
+          Chat.change(chat);
+          const meter = Chat.meter(chat);
+          if (meter !== null && meter.tokens >= meter.input * TALK_OFF_AT) {
+            Chat.talk_off(chat, TALK_SMALL);
+          }
+          return {};
+        }
+        const from = mem.turn_at;
+        if (Memory.talk_size(mem, mem.count, from) > Chat.room(chat)) {
           return { error: TALK_BIG.replace("{id}", String(from)) };
         }
-        Chat.talk(chat, from);
+        mem.talk = from;
+        mem.talk_cuts = [];
+        mem.used = null;
+        mem.used_at = mem.count;
+        mem.talked.clear();
+        Memory.save(mem);
+        Chat.change(chat);
         return {};
       }
       case "mcp": {

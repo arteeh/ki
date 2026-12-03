@@ -283,7 +283,7 @@ function images_html(names: string[]): string {
 
 const MODES: Array<[string, string]> = [
   ["standard", "Each message is summarized for the agent's memory. Cheapest, good for long working sessions."],
-  ["conversation", "Messages stay word-for-word in the agent's view until you switch back. Use it for discussions. It costs more per turn."],
+  ["conversation", "Every message, including tool calls and outputs, stays word-for-word in the agent's view until you switch back. Use it for discussions. It costs more per turn."],
 ];
 
 // modes: the standard/conversation button; talk: the context meter
