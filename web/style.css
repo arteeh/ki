@@ -333,7 +333,6 @@ body:is(.account, .tree) footer > :not(#toast) { display: none; }
 [popover] p { margin: 8px 0 6px; font-size: 14px; }
 [popover] > :is(button, a) { display: block; width: 100%; padding: 8px 4px; text-align: left; font-size: 14.5px; border-radius: 10px; text-decoration: none; }
 @media (hover: hover) { [popover] > :is(button, a):hover { background: var(--hover); } } @media (hover: none) { [popover] > :is(button, a):active { background: var(--hover); } }
-#menu { width: 180px; padding: 6px; box-shadow: 0 8px 24px rgb(0 0 0 / .12); }
 #timers { width: 340px; max-height: calc(var(--seen) * .7); overflow: auto; }
 #timers .title { margin-top: 4px; font-weight: 600; }
 #timers ul { margin: 0; padding: 0; list-style: none; }
@@ -528,7 +527,6 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   .composer { padding: 5px 5px 5px 16px; }
   #account { width: calc(100% - 28px); }
   [popover] { left: 12px; right: 12px; width: auto; }
-  #menu { left: auto; width: 180px; }
   #timers { width: auto; }
 }
 #account section { padding: 22px 0; border-top: 1px solid var(--hair); }
@@ -536,19 +534,9 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 #account h2 { margin: 0 0 14px; font: 600 12px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--mid); }
 #account section > p { margin: 0 0 10px; }
 #account section > p:last-child { margin-bottom: 0; }
-#account .big { margin: 0 0 16px; font: 500 36px/1 var(--sans); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .chip { flex: none; display: inline-grid; place-items: center; height: 36px; padding: 0 14px; border-radius: 9px; background: var(--block); font: 500 14px var(--sans); color: var(--ink); text-decoration: none; }
 @media (hover: hover) { .chip:hover { background: var(--hover); } } @media (hover: none) { .chip:active { background: var(--hover); } }
-.chip svg { width: 15px; height: 15px; }
 .chip.red { color: var(--red); }
-.wide { overflow-x: auto; }
-#account table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
-#account :is(th, td) { padding: 9px 14px 9px 0; border-bottom: 1px solid var(--hair); text-align: left; white-space: nowrap; }
-#account th { font-size: 12.5px; font-weight: 500; color: var(--mid); }
-#account :is(th, td):not(:first-child) { text-align: right; }
-#account :is(th, td):last-child { padding-right: 0; }
-#account td:nth-child(2) { white-space: normal; }
-#account tr:last-child td { border-bottom: 0; }
 .item { display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 12px 0; }
 .item + .item { border-top: 1px solid var(--hair); }
 #account .item :is(p, label) { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
