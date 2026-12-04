@@ -301,7 +301,8 @@ export function pick_html(knobs: View.Knob[], talk: View.Talk | null, modes: boo
   const mode_knob = modes ? knob("mode", about, now, MODES.map(mode).join("")) : [];
   const used = talk === null ? 0 : View.talk_percent(talk);
   const heat = used >= 80 ? " hot" : used >= 50 ? " warm" : "";
-  const rule = talk === null ? `<span class="rule"></span>` : `<span class="rule meter${heat}" style="--used:${used}%" title="Context: ${used}% used (${esc(View.talk_tokens(talk))})" role="meter" aria-valuenow="${used}" aria-valuemin="0" aria-valuemax="100" aria-label="Context used"></span>`;
+  const label = talk === null ? "" : talk.guess ? `Context: ~${used}% estimated (${esc(View.talk_tokens(talk))})` : `Context: ${used}% used (${esc(View.talk_tokens(talk))})`;
+  const rule = talk === null ? `<span class="rule"></span>` : `<span class="rule meter${heat}" style="--used:${used}%" title="${label}" role="meter" aria-valuenow="${used}" aria-valuemin="0" aria-valuemax="100" aria-label="${talk.guess ? "Estimated context used" : "Context used"}"></span>`;
   const dot = `<span class="dot">·</span>`;
   const join = (groups: string[][]) => groups.filter((g) => g.length > 0).flatMap((g, i) => (i === 0 ? g : [dot, ...g]));
   return [...join([mode_knob]), rule, ...join(parts)];
@@ -552,7 +553,7 @@ export function pick_mend(parts: string[], catalog: Catalog, models: string[], p
   if (m === undefined) {
     return parts.join(":");
   }
-  return [vendor, m.label, Pick.offers(m, effort) ? effort : m.effort, m.speeds.includes(speed) ? speed : m.speeds[0]].join(":");
+  return [vendor, m.label, effort !== "" ? Pick.closest(m, effort) : m.effort, m.speeds.includes(speed) ? speed : m.speeds[0]].join(":");
 }
 
 function section_html(title: string, body: string): string {

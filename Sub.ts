@@ -1,6 +1,7 @@
 import type { Block, End, Kind, Parked, Say } from "./AskAI.ts";
 import * as config from "./Config.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
+import type { Used } from "./Memory.ts";
 import * as Names from "./Names.ts";
 import { Pick } from "./Pick.ts";
 import type { Run } from "./Run.ts";
@@ -22,9 +23,9 @@ type Spawned = Omit<Spawn, "task">;
 export type Told = Say & { starts?: number };
 
 // doing: what it does now, since at (a tool's name, thinking, a usage limit)
-// used: the tokens of its last request, when its log had used_at bytes of
-// the bytes it has now; told: its spawner knows of the usage limit it waits
-// for, until it goes on (#201)
+// used: each vendor:model's last measured context tokens and the log bytes
+// at that point; told: its spawner knows of the usage limit it waits for,
+// until it goes on (#201)
 export type Sub<M> = {
   name    : string;
   role    : Role;
@@ -36,8 +37,7 @@ export type Sub<M> = {
   run     : Run<Told, M>;
   doing   : string;
   at      : number;
-  used    : number | null;
-  used_at : number;
+  used    : Record<string, Used>;
   bytes   : number;
   told    : boolean;
 };

@@ -65,21 +65,31 @@ const SPEEDS = ["slow", "fast", "ultrafast"];
 // without the picked one goes on at its closest (#219)
 const LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-// a tie goes to the lesser; an effort or a model off LEVELS, to its default
-function closest(model: Model, effort: string): string {
-  const at = LEVELS.indexOf(effort);
-  const known = LEVELS.filter((e) => model.efforts.includes(e));
-  if (Pick.offers(model, effort)) {
-    return effort;
-  }
-  if (at === -1 || known.length === 0) {
-    return model.effort;
-  }
-  const off = (e: string) => Math.abs(LEVELS.indexOf(e) - at);
-  return known.reduce((best, e) => (off(e) < off(best) ? e : best));
-}
-
 export namespace Pick {
+
+  // exact match ignoring case, else closest on LEVELS (tie to the lesser),
+  // else the model's default; always returns the destination's advertised
+  // spelling (#219, #250)
+  export function closest(model: Model, effort: string): string {
+    if (model.efforts.length === 0) {
+      return "";
+    }
+    const low = effort.toLowerCase();
+    const exact = model.efforts.find((e) => e.toLowerCase() === low);
+    if (exact !== undefined) {
+      return exact;
+    }
+    const at = LEVELS.indexOf(low);
+    const known = model.efforts.filter((e) => LEVELS.includes(e.toLowerCase()));
+    if (at === -1 || known.length === 0) {
+      return model.effort;
+    }
+    const off = (e: string) => Math.abs(LEVELS.indexOf(e.toLowerCase()) - at);
+    return known.reduce((best, e) => {
+      const [d, b] = [off(e), off(best)];
+      return d < b || (d === b && LEVELS.indexOf(e.toLowerCase()) < LEVELS.indexOf(best.toLowerCase())) ? e : best;
+    });
+  }
 
   // Claude's ids: claude-opus-5-5 (or claude-opus-5-5-20260921) is
   // opus-5.5, claude-3-5-sonnet is 3.5-sonnet
@@ -150,13 +160,19 @@ export namespace Pick {
     return catalog[vendor]?.find((m) => m.label === label);
   }
 
-  // on another model, at the effort last used with it, else its vendor's
-  // default, which the picker then shows (#229)
+  // on another model: keep an explicit remembered effort for it, else carry
+  // the current effort to its exact or closest supported level, else its
+  // vendor default (#229, #250)
   export function on(pick: Pick, vendor: Vendor, model: Model, efforts: Record<string, string> = {}): Pick {
     const below = SPEEDS.slice(0, SPEEDS.indexOf(pick.speed) + 1);
     const speed = below.filter((s) => model.speeds.includes(s)).pop() ?? "slow";
     const last = Object.hasOwn(efforts, model.label) ? efforts[model.label] : undefined;
-    const effort = pick.model === model.label && Pick.offers(model, pick.effort) ? pick.effort : last !== undefined && Pick.offers(model, last) ? last : model.effort;
+    const saved = last === undefined ? undefined : model.efforts.find((e) => e.toLowerCase() === last.toLowerCase());
+    const effort = model.efforts.length === 0 ? ""
+      : pick.model === model.label && pick.effort !== "" ? Pick.closest(model, pick.effort)
+      : saved !== undefined ? saved
+      : pick.effort !== "" ? Pick.closest(model, pick.effort)
+      : model.effort;
     return { ...pick, vendor, model: model.label, effort, speed };
   }
 
@@ -182,7 +198,7 @@ export namespace Pick {
     const { profile: _, ...plain } = pick;
     const all = Pick.models(offer.catalog, offer.vendors, offer.models).map(([v, m]): [string, Pick] => [m.label, Pick.on(plain, v, m, offer.efforts)]);
     const profiles = Object.keys(offer.profiles ?? {}).flatMap((name): [string, Pick][] => {
-      const on = Pick.profile(name, offer, pick.effort, pick.speed);
+      const on = Pick.to_profile(plain, name, offer);
       return on === null ? [] : [[name, on]];
     });
     switch (move) {
@@ -201,10 +217,12 @@ export namespace Pick {
   export function move(pick: Pick, move: Move, offer: Offer, to: string): Pick | null {
     const list = Pick.options(pick, move, offer);
     const mine = ([, p]: [string, Pick]) => p.profile === undefined && p.vendor === pick.vendor;
+    const low = to.toLowerCase();
     const same = list.filter(([part, p]) => part === to || (p.profile === undefined && p.vendor + ":" + part === to));
-    const like = list.filter(([part]) => part.toLowerCase().includes(to.toLowerCase()));
+    const exact = list.filter(([part, p]) => part.toLowerCase() === low || (p.profile === undefined && (p.vendor + ":" + part).toLowerCase() === low));
+    const like = list.filter(([part]) => part.toLowerCase().includes(low));
     const one  = like.length === 1 ? like[0] : like.filter(mine).length === 1 ? like.find(mine) : undefined;
-    const hit  = same.find(mine) ?? same[0] ?? one;
+    const hit  = same.find(mine) ?? same[0] ?? exact.find(mine) ?? exact[0] ?? one;
     return hit === undefined ? null : hit[1];
   }
 
@@ -237,9 +255,18 @@ export namespace Pick {
     const own = { vendor: run.vendor, model: run.model, effort: run.effort, speed: run.speed };
     const list = falls.map((f) => {
       const on = Pick.on(own, f.vendor, f.model);
-      return Pick.ask({ ...on, effort: f.effort ?? closest(f.model, own.effort), speed: f.speed ?? on.speed }, catalog);
+      return Pick.ask({ ...on, effort: f.effort ?? Pick.closest(f.model, own.effort), speed: f.speed ?? on.speed }, catalog);
     });
     return [own, ...list].filter((p, k, all) => all.findIndex((q) => q.vendor === p.vendor && q.model === p.model) === k);
+  }
+
+  export function to_profile(pick: Pick, name: string, offer: Offer): Pick | null {
+    const first = Pick.first(name, offer);
+    if (first === undefined) {
+      return null;
+    }
+    const on = Pick.on(pick, first.vendor, first.model, offer.efforts);
+    return { ...on, effort: first.effort ?? on.effort, speed: first.speed ?? on.speed, profile: name };
   }
 
   export function profile(name: string, offer: Offer, effort: string, speed: string): Pick | null {
@@ -283,7 +310,7 @@ export namespace Pick {
       return null;
     }
     const on = Pick.on({ vendor, model: model.label, effort: x.effort, speed: SPEEDS.includes(x.speed) ? x.speed : "slow" }, vendor, model);
-    return { ...on, effort: closest(model, x.effort) };
+    return { ...on, effort: Pick.closest(model, x.effort) };
   }
 
   // a profile's is its first model's, which its pick names, as if that
@@ -316,11 +343,13 @@ export namespace Pick {
   }
 
   // one saved by an older Ki at an effort its model doesn't have loads at
-  // the model's default
+  // the closest supported effort, else the model's default
   export function load(saved: object | null, offer: Offer, def: Pick): Pick {
     const x = saved ?? def;
     const model = Pick.named_model(x, offer);
-    return Pick.read(x, offer) ?? (model === undefined ? null : Pick.read({ ...x, effort: model.effort }, offer)) ?? def;
+    const raw = get(x, "effort");
+    const effort = model === undefined ? "" : typeof raw === "string" && raw !== "" ? Pick.closest(model, raw) : model.effort;
+    return Pick.read(x, offer) ?? (model === undefined ? null : Pick.read({ ...x, effort }, offer)) ?? def;
   }
 
 }

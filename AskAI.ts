@@ -48,7 +48,7 @@ export type Ask = Pick & {
   fresh?    : boolean;
   talk?     : boolean;
   repick?   : () => Pick;
-  used?     : (tokens: number) => void;
+  used?     : (tokens: number, by: Pick) => void;
   steer?    : Steer;
   taken?    : Say[];
   limits?   : number;
@@ -219,7 +219,9 @@ export namespace AskAI {
       };
       const probe = picks.length > 1 && DOWN.has(AskAI.down_key(run));
       const fallback = k < picks.length - 1;
-      return AskAI.start({ ...ask, ...run, handoff, taken, probe, fallback, limits, fresh: ask.fresh && !acted }, hear);
+      const named = Pick.named(run, config.OFFER.catalog);
+      const used = ask.used === undefined ? undefined : (tokens: number) => ask.used?.(tokens, named);
+      return AskAI.start({ ...ask, ...run, handoff, taken, probe, fallback, limits, fresh: ask.fresh && !acted, used }, hear);
     };
     let call = go();
     const run = async (): Promise<End> => {

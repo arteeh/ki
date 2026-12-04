@@ -194,7 +194,7 @@ export type Client =
   | { $: "stop" }
   | { $: "goal"; text: string | null }
   | { $: "go"; on: boolean }
-  | { $: "pick"; to: Pick }
+  | { $: "pick"; to: Pick; move?: Move }
   | { $: "mcp"; name: string; on: boolean }
   | { $: "talk"; on: boolean }
   | { $: "out"; job: string; out: object }
@@ -331,7 +331,7 @@ export function talk_percent(talk: Talk): number {
 
 export function talk_tokens(talk: Talk): string {
   const k = (n: number) => (n >= 1e6 ? +(n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "K" : String(n));
-  return "about " + k(talk.tokens) + " of " + talk.model + "'s " + k(talk.input) + " input tokens" + (talk.guess ? ", guessed: no request yet" : "");
+  return "about " + k(talk.tokens) + " of " + talk.model + "'s " + k(talk.input) + " input tokens" + (talk.guess ? ", estimated" : "");
 }
 
 export function view_new(agent: string): View {
@@ -685,7 +685,7 @@ export function view_act(v: View, act: Act): Client[] {
         v.notes.push("No " + act.move + " " + act.to + (act.move === "effort" ? " on " + from.model : "") + "; one of: " + [...new Set(parts)].join(", ") + ".");
         return [];
       }
-      return [{ $: "pick", to }];
+      return [{ $: "pick", to, move: act.move }];
     }
     case "Open": {
       v.open.set(act.id + "+" + act.n, true);

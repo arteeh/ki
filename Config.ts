@@ -386,7 +386,7 @@ function config_run(key: string, text: string, offer: Offer): Pick {
   if (text === "") {
     return { vendor: offer.vendors[0] ?? VENDORS[0], model: "", effort: "", speed: "slow" };
   }
-  const profile = Pick.profile(text, offer, "medium", "slow");
+  const profile = Pick.profile(text, offer, "", "slow");
   if (profile !== null) {
     return profile;
   }

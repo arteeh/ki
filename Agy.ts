@@ -53,6 +53,12 @@ const KI = "You are Ki.";
 
 const QUOTA = /quota|rate.?limit|resource.?exhausted|usage limit|too many requests/i;
 
+// agy 1.5.21 delivers HTTP 429 ResourceExhausted as normal assistant text
+// followed by end_turn (#249); match only its standalone single-line warning
+const QUOTA_LINE = /^⚠\uFE0F?[ \t]+(?:(?:individual|model|account|daily|weekly|hourly|monthly|usage|plan|subscription)[ \t]+)?(?:quota[ \t]+(?:reached|exceeded|exhausted)|usage[ \t]+limit[ \t]+reached)\.(?:[ \t]+please[ \t]+upgrade\b[^.\n]*\.)?(?:[ \t]+(?:(?:your[ \t]+quota[ \t]+will[ \t]+|it[ \t]+will[ \t]+)?reset(?:s|ting)?[ \t]+(?:(?:in|after)[ \t]+(?:\d+(?:\.\d+)?[dhms][ \t]*)+|at[ \t]+\d{4}-\d\d-\d\dT[\d:.]+Z?|[a-z0-9: ,/-]{1,40})\.?|please[ \t]+try[ \t]+again[ \t]+(?:in[ \t]+(?:\d+(?:\.\d+)?[dhms][ \t]*)+|later)\.?))?$/i;
+const QUOTA_CLAUSE = /(?:please[ \t]+upgrade|reset(?:s|ting)?|try[ \t]+again)/i;
+const QUOTA_MAX = 300;
+
 // agy's words for a sign-in it doesn't have, or has no longer
 const SIGNED_OUT = /authentication required|unauthenticated|not (signed|logged) in|please (sign|log) in|(sign|log).?in (has )?expired|invalid_grant/i;
 
@@ -63,22 +69,28 @@ const CLEANED = { done: false };
 
 const OLD = 86400e3;
 
-// a call's: what streamed of the reply (words) and was logged of it, the
-// tool calls open (searches: true), reasoning text (mind), whether it
-// thinks, whether agy spoke
+// a call's: what streamed of the reply (words) and was logged of it, held
+// text that might still be a standalone quota warning, the tool calls open
+// (searches: true), reasoning text (mind), whether it thinks, whether agy
+// spoke, whether session/prompt is in flight, and any structured quota meta
 type Turn = {
-  ask     : Ask;
-  emit    : Emit;
-  on      : (ev: Event) => void;
-  acted   : { v: boolean };
-  fresh   : () => void;
-  tools   : Map<string, boolean>;
-  words   : string;
-  logged  : number;
-  replies : string[];
-  mind    : string;
-  thought : boolean;
-  spoke   : boolean;
+  ask       : Ask;
+  emit      : Emit;
+  on        : (ev: Event) => void;
+  acted     : { v: boolean };
+  fresh     : () => void;
+  tools     : Map<string, boolean>;
+  words     : string;
+  logged    : number;
+  held      : string;
+  holding   : boolean;
+  quota     : string | null;
+  quota_say : string;
+  replies   : string[];
+  mind      : string;
+  thought   : boolean;
+  spoke     : boolean;
+  prompting : boolean;
 };
 
 export namespace Agy {
@@ -280,7 +292,7 @@ export namespace Agy {
   // picked; quiet too long (Ki's tools running aside) or stopped, at any
   // step from agy's start on, it ends
   export async function call(ask: Ask, blocks: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
-    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", logged: 0, replies: [], mind: "", thought: false, spoke: false };
+    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", logged: 0, held: "", holding: true, quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false };
     let timer: Timer | undefined;
     let why: "quiet" | "stop" | null = null;
     let halt = (_: "quiet" | "stop") => {};
@@ -314,6 +326,7 @@ export namespace Agy {
       if (ask.effort !== "") {
         await set("thought_level", Agy.level(options, ask.effort));
       }
+      t.prompting = true;
       const prompt = peer.call<unknown>("session/prompt", { sessionId: id, prompt: Agy.prompt(blocks) });
       prompt.catch(() => {});
       const got = await Promise.race([prompt, halted]).catch(async (err: unknown) => {
@@ -323,9 +336,25 @@ export namespace Agy {
         }
         throw err;
       });
+      t.prompting = false;
       Agy.used(ask, got);
       const stopped = str(get(got, "stopReason"));
       if (stopped === "end_turn") {
+        const pending = t.words.slice(t.logged);
+        const warned = Agy.quota_warning(pending);
+        const quota = t.quota ?? Agy.quota_meta(got) ?? warned;
+        if (quota !== null) {
+          if (t.quota !== null && warned === null && pending.trim() !== "") {
+            Agy.flush_mind(t);
+            Agy.flush(t);
+          }
+          const why = warned ?? Agy.quota_warning(t.quota_say) ?? quota;
+          const until = Agy.reset(why) ?? Agy.reset(t.quota_say) ?? Agy.reset(pending);
+          if (ask.patient !== true) {
+            console.error("google-sub: " + why.slice(0, 300));
+          }
+          return { limit: { until, why } };
+        }
         Agy.flush_mind(t);
         Agy.flush(t);
         return { ok: true, text: t.replies.join("\n\n") };
@@ -340,6 +369,7 @@ export namespace Agy {
       }
       return Agy.failed(ask, err);
     } finally {
+      t.prompting = false;
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
       if (s !== null) {
@@ -376,9 +406,9 @@ export namespace Agy {
   // (1h2m3s) or at a time; null: it doesn't say
   export function reset(why: string, now = Date.now()): number | null {
     const at_reset = why.search(/reset/i);
-    const span = at_reset < 0 ? "" : /(?:\d+(?:\.\d+)?[hms](?![a-z]))+/i.exec(why.slice(at_reset))?.[0] ?? "";
-    const UNIT: Record<string, number> = { h: 3600e3, m: 60e3, s: 1e3 };
-    const ms = [...span.toLowerCase().matchAll(/([\d.]+)([hms])/g)].reduce((sum, m) => sum + Number(m[1]) * UNIT[m[2]], 0);
+    const span = at_reset < 0 ? "" : /(?:\d+(?:\.\d+)?[dhms](?![a-z])[ \t]*)+/i.exec(why.slice(at_reset))?.[0] ?? "";
+    const UNIT: Record<string, number> = { d: 86400e3, h: 3600e3, m: 60e3, s: 1e3 };
+    const ms = [...span.toLowerCase().matchAll(/([\d.]+)([dhms])/g)].reduce((sum, m) => sum + Number(m[1]) * UNIT[m[2]], 0);
     if (ms > 0) {
       return now + ms;
     }
@@ -386,15 +416,53 @@ export namespace Agy {
     return at > now && at - now < 2 ** 31 ? at : null;
   }
 
+  export function quota_meta(x: unknown): string | null {
+    const meta = get(x, "_meta");
+    const bags = [meta, get(meta, "antigravity"), get(meta, "error"), get(x, "error")].filter(rec);
+    for (const bag of bags) {
+      const code = bag.code ?? bag.status ?? bag.statusCode ?? bag.httpStatus;
+      const reason = [bag.message, bag.reason, bag.error, bag.status, bag.code, bag.type].map((v) => text_of(v)).filter((v) => v !== "");
+      const flagged = code === 429 || bag.quotaReached === true || bag.resourceExhausted === true || reason.some((v) => QUOTA.test(v));
+      if (flagged) {
+        return reason.find((v) => QUOTA.test(v)) ?? reason[0] ?? "quota reached";
+      }
+    }
+    return null;
+  }
+
+  export function quota_warning(text: string): string | null {
+    const trimmed = text.trim();
+    if (trimmed.length === 0 || trimmed.length > QUOTA_MAX || trimmed.includes("\n")) {
+      return null;
+    }
+    if (!QUOTA_LINE.test(trimmed) || !QUOTA_CLAUSE.test(trimmed)) {
+      return null;
+    }
+    return trimmed.replace(/^⚠\uFE0F?[ \t]+/, "");
+  }
+
+  export function may_be_quota(pending: string): boolean {
+    const s = pending.trimStart();
+    if (s === "") {
+      return true;
+    }
+    if (!s.startsWith("⚠")) {
+      return false;
+    }
+    const body = s.trimEnd();
+    return body.length <= QUOTA_MAX && !body.includes("\n");
+  }
+
   export function prompt(blocks: Block[]): unknown[] {
     return blocks.flatMap((b) => [{ type: "text", text: b.text }, ...(b.imgs ?? []).map((img) => ({ type: "image", mimeType: img.type, data: img.data }))]);
   }
 
-  // inputTokens leaves out what it read from the cache
+  // prompt-result usage is cumulative across the whole turn (and may include
+  // internal calls): log it for diagnostics, never as live context (#248)
   export function used(ask: Ask, result: unknown): void {
     const u = get(result, "usage");
     if (rec(u)) {
-      Agent.cached(ask, Number(u.cachedReadTokens) || 0, Number(u.cachedWriteTokens) || 0, Number(u.inputTokens) || 0);
+      Agent.cached(ask, Number(u.cachedReadTokens) || 0, Number(u.cachedWriteTokens) || 0, Number(u.inputTokens) || 0, false);
     }
   }
 
@@ -414,6 +482,16 @@ export namespace Agy {
   export function flush(t: Turn): void {
     const text = t.words.slice(t.logged).trim();
     t.logged = t.words.length;
+    if (t.held !== "") {
+      if (text !== "") {
+        if (t.thought) {
+          Agy.flush_mind(t);
+        }
+        t.emit("reply", t.held);
+      }
+      t.held = "";
+    }
+    t.holding = true;
     if (text !== "") {
       t.replies.push(text);
       t.on({ $: "Entry", kind: "reply", text });
@@ -426,14 +504,46 @@ export namespace Agy {
   export function update(t: Turn, m: Msg): void {
     const u = get(m.params, "update");
     const content = get(u, "content");
-    t.spoke = true;
+    if (t.prompting) {
+      t.spoke = true;
+    }
     switch (get(u, "sessionUpdate")) {
+      case "usage_update": {
+        if (!t.prompting) {
+          return;
+        }
+        const used = get(u, "used");
+        if (typeof used === "number" && Number.isFinite(used) && used > 0) {
+          t.ask.used?.(used, t.ask);
+        }
+        return;
+      }
       case "agent_message_chunk": {
+        const meta = Agy.quota_meta(u) ?? Agy.quota_meta(content) ?? Agy.quota_meta(m.params);
+        const text = text_of(get(content, "text"));
+        if (meta !== null || t.quota !== null) {
+          t.quota ??= meta;
+          t.quota_say += text;
+          return;
+        }
+        t.words += text;
+        if (t.holding) {
+          t.held += text;
+          if (Agy.may_be_quota(t.held)) {
+            return;
+          }
+          t.holding = false;
+          const release = t.held;
+          t.held = "";
+          if (t.thought) {
+            Agy.flush_mind(t);
+          }
+          t.emit("reply", release);
+          return;
+        }
         if (t.thought) {
           Agy.flush_mind(t);
         }
-        const text = text_of(get(content, "text"));
-        t.words += text;
         t.emit("reply", text);
         return;
       }

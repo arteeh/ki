@@ -29,6 +29,19 @@ const openai = (type: string | null, code: string | null, message: string) => ({
 
 const failed = (code: string, message: string) => (at: At) => ({ code, message, model: at.model });
 
+// agy 1.5.21, 2026-12-03 (52.beta5, #249): HTTP 429 ResourceExhausted arrives
+// on ACP as normal agent_message_chunk text with leading/trailing newline,
+// followed by stopReason "end_turn" (no JSON-RPC error), even after tool calls
+// with a usage record
+export function agy_quota_warning(reset: number, now = Date.now()): string {
+  const s = Math.max(1, Math.ceil((reset - now) / 1e3));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const span = (h > 0 ? h + "h" : "") + (m > 0 || (h > 0 && sec > 0) ? m + "m" : "") + (sec > 0 || (h === 0 && m === 0) ? sec + "s" : "");
+  return "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in " + span + ".\n";
+}
+
 export const CASES: Record<Kind, Record<Seen, Case>> = {
   "prompt-too-long": {
     "claude-api": { status: 400, body: () => anthropic("invalid_request_error", "prompt is too long: 1048123 tokens > 1000000 maximum"), source: CODE + "Agent.ts TOO_LONG); claude-sub's \"invalid_request: Prompt is too long\" in " + LOG + ", 2026-10-31, is Claude Code's word for it" },

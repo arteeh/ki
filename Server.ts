@@ -281,10 +281,6 @@ export namespace Chat {
     const saved = mem.pick === null ? null : Chat.pick_name(mem.pick as Pick);
     if (saved !== null && saved !== Chat.pick_name(pick)) {
       mem.pick = pick;
-      mem.used = null;
-      if (mem.talk_was !== null) {
-        mem.talk_was.used = null;
-      }
       Memory.save(mem);
       Main.keep_picks();
       Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Chat.pick_name(pick) + ".");
@@ -659,9 +655,9 @@ export namespace Chat {
     const model = chat.pick.model;
     const talking = snap.talk !== null;
     const session = snap.id;
-    const used = (tokens: number) => {
-      if (talking && session !== null && chat.pick.model === model) {
-        Chat.used(chat, tokens, session);
+    const used = (tokens: number, by: Pick) => {
+      if (talking && session !== null) {
+        Chat.used(chat, tokens, session, by);
       }
     };
     const ask = { ...Chat.share(chat, Chat.system(chat)), searches: SEARCHES, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, used, minds: config.THINKING };
@@ -981,6 +977,7 @@ export namespace Chat {
     chat.mem.talk_cuts = [];
     chat.mem.talk_head = null;
     chat.mem.talk_was = null;
+    chat.mem.used = {};
     chat.talk_id = 0;
     chat.talk_was_id = 0;
     chat.mem.talked.clear();
@@ -990,15 +987,24 @@ export namespace Chat {
     Chat.note(chat, why.replace("{id}", String(from)).replace("{model}", Chat.model_name(chat)));
   }
 
-  export function used(chat: Chat, tokens: number, session: number): void {
+  export function used_key(pick: { vendor: Vendor; model: string }): string {
+    return pick.vendor + ":" + pick.model;
+  }
+
+  export function used(chat: Chat, tokens: number, session: number, by: Pick): void {
+    if (!Number.isFinite(tokens) || tokens <= 0) {
+      return;
+    }
+    const key = Chat.used_key(by);
+    const entry = { tokens: Math.round(tokens), at: chat.mem.count };
     if (chat.mem.talk !== null && chat.talk_id === session) {
-      chat.mem.used = tokens;
-      chat.mem.used_at = chat.mem.count;
+      chat.mem.used[key] = entry;
       Memory.save(chat.mem);
-      Chat.talked(chat);
+      if (key === Chat.used_key(chat.pick)) {
+        Chat.talked(chat);
+      }
     } else if (chat.mem.talk_was !== null && chat.talk_was_id === session) {
-      chat.mem.talk_was.used = tokens;
-      chat.mem.talk_was.used_at = chat.mem.count;
+      chat.mem.talk_was.used[key] = entry;
       Memory.save(chat.mem);
     }
   }
@@ -1009,8 +1015,10 @@ export namespace Chat {
       return null;
     }
     const input = Pick.input(chat.pick, config.OFFER.catalog);
-    const tokens = mem.used === null ? Chat.guess(chat) : mem.used + Math.ceil(Memory.talk_size(mem, mem.count, mem.used_at) / TOKEN);
-    return { from: mem.talk, used: Math.min(1, tokens / input), tokens, input, model: Chat.model_name(chat), guess: mem.used === null };
+    const kept = mem.used[Chat.used_key(chat.pick)];
+    const valid = kept !== undefined && kept.at >= mem.talk && kept.at <= mem.count ? kept : null;
+    const tokens = valid === null ? Chat.guess(chat) : valid.tokens + Math.ceil(Memory.talk_size(mem, mem.count, valid.at) / TOKEN);
+    return { from: mem.talk, used: Math.min(1, tokens / input), tokens, input, model: Chat.model_name(chat), guess: valid === null };
   }
 
   export function guess(chat: Chat): number {
@@ -1214,7 +1222,7 @@ export namespace Chat {
     // a name no other agent's subagent has, now or before: it keys the
     // seat at the tools, the jobs' reports and the scratch folder
     const it = name ?? Memory.agent_new(chat.mem, (n) => [...Main.chats.values()].some((c) => c.subs.has(n) || Memory.agent(c.mem, n) !== null));
-    const sub: Sub<Msg> = { name: it, role, pick: Memory.agent_pick(chat.mem, it), task, view, replies: [], why: null, run: Run.make<Told, Msg>(it, Chat.sub_kind(chat, () => sub)), doing: "starting", at: Date.now(), used: null, used_at: 0, bytes: 0, told: false };
+    const sub: Sub<Msg> = { name: it, role, pick: Memory.agent_pick(chat.mem, it), task, view, replies: [], why: null, run: Run.make<Told, Msg>(it, Chat.sub_kind(chat, () => sub)), doing: "starting", at: Date.now(), used: {}, bytes: 0, told: false };
     sub.bytes = (Memory.agent(chat.mem, it) ?? []).reduce((n, root) => n + Chat.sub_bytes(root), 0);
     chat.subs.set(it, sub);
     // a job's report reaches it while it runs, else its spawner
@@ -1320,10 +1328,13 @@ export namespace Chat {
     if (pick === null) {
       return null;
     }
-    const input = Pick.input(asks ?? pick, config.OFFER.catalog);
+    const target = asks ?? pick;
+    const input = Pick.input(target, config.OFFER.catalog);
     const start = Memory.bytes(Prompts.prompt("sub")) + sub.view.reduce((n, b) => n + Memory.bytes(b.text), 0);
-    const tokens = sub.used === null ? Math.ceil((start + sub.bytes) / TOKEN) : sub.used + Math.ceil((sub.bytes - sub.used_at) / TOKEN);
-    return { from: 0, used: Math.min(1, tokens / input), tokens, input, model: (asks ?? pick).model, guess: sub.used === null };
+    const kept = sub.used[Chat.used_key(target)];
+    const valid = kept !== undefined && kept.at <= sub.bytes ? kept : null;
+    const tokens = valid === null ? Math.ceil((start + sub.bytes) / TOKEN) : valid.tokens + Math.ceil((sub.bytes - valid.at) / TOKEN);
+    return { from: 0, used: Math.min(1, tokens / input), tokens, input, model: target.model, guess: valid === null };
   }
 
   export function sub_row(chat: Chat, sub: Sub<Msg>): SubRow {
@@ -1347,9 +1358,11 @@ export namespace Chat {
     const starter = start?.note === undefined ? [] : [{ text: AskAI.labeled({ text: start.note, imgs: [], from: Prompts.sender("ki") }), mark: false }];
     // (what is at work changes by the minute: it goes after the cached chat)
     const blocks = [...sub.view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), history, Tools.at_work(chat.tools, sub.name), ...starter, ...(after === "" ? [] : [{ text: after, mark: false }])];
-    const used = (tokens: number) => {
-      [sub.used, sub.used_at] = [tokens, sub.bytes];
-      Main.team_soon();
+    const used = (tokens: number, by: Pick) => {
+      if (Number.isFinite(tokens) && tokens > 0) {
+        sub.used[Chat.used_key(by)] = { tokens: Math.round(tokens), at: sub.bytes };
+        Main.team_soon();
+      }
     };
     const pick = Chat.sub_pick(chat, sub);
     Chat.sub_picked(chat, sub, pick);
@@ -1924,10 +1937,6 @@ export namespace Chat {
     chat.pick = pick;
     if (saved !== null && saved !== Chat.pick_name(pick)) {
       chat.mem.pick = pick;
-      chat.mem.used = null;
-      if (chat.mem.talk_was !== null) {
-        chat.mem.talk_was.used = null;
-      }
       Memory.save(chat.mem);
       Main.keep_picks();
       Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Chat.pick_name(pick) + ".");
@@ -2111,14 +2120,11 @@ export namespace Chat {
         if (pick === null) {
           return { error: (Pick.refused(msg.to, config.OFFER) ?? "No pick " + JSON.stringify(msg.to)) + "." };
         }
-        if (pick.model !== chat.pick.model) {
-          chat.mem.used = null;
-          if (chat.mem.talk_was !== null) {
-            chat.mem.talk_was.used = null;
-          }
-        }
+        const explicit = msg.move === "effort" || (msg.move === undefined && pick.model === chat.pick.model && pick.effort !== chat.pick.effort);
         chat.pick = chat.mem.pick = pick;
-        Catalog.used(pick);
+        if (explicit) {
+          Catalog.used(pick);
+        }
         chat.main.fell = null;
         Memory.save(chat.mem);
         Main.keep_picks();
@@ -2144,11 +2150,12 @@ export namespace Chat {
           if (mem.talk === null) {
             return {};
           }
-          mem.talk_was = { talk: mem.talk, cuts: [...mem.talk_cuts], head: mem.talk_head, used: mem.used, used_at: mem.used_at };
+          mem.talk_was = { talk: mem.talk, cuts: [...mem.talk_cuts], head: mem.talk_head, used: { ...mem.used } };
           chat.talk_was_id = chat.talk_id;
           mem.talk = null;
           mem.talk_cuts = [];
           mem.talk_head = null;
+          mem.used = {};
           chat.talk_id = 0;
           mem.talked.clear();
           Memory.save(mem);
@@ -2162,8 +2169,7 @@ export namespace Chat {
           mem.talk = mem.talk_was.talk;
           mem.talk_cuts = mem.talk_was.cuts;
           mem.talk_head = mem.talk_was.head;
-          mem.used = mem.talk_was.used;
-          mem.used_at = mem.talk_was.used_at;
+          mem.used = { ...mem.talk_was.used };
           chat.talk_id = chat.talk_was_id;
           mem.talk_was = null;
           chat.talk_was_id = 0;
@@ -2183,8 +2189,7 @@ export namespace Chat {
         mem.talk = from;
         mem.talk_cuts = [];
         mem.talk_head = null;
-        mem.used = null;
-        mem.used_at = mem.count;
+        mem.used = {};
         chat.talk_id = ++SEQ.n;
         mem.talked.clear();
         Memory.save(mem);

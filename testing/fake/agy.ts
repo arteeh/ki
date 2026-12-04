@@ -1,15 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { get, list, rec, str } from "../../Json.ts";
+import { agy_quota_warning } from "./cases.ts";
 import { CONTROL, type Order } from "./server.ts";
 
 // the rig's Antigravity CLI (google-sub, #202): `agy acp` as Ki runs it,
 // answering as the fake server says (server.ts agy), Ki's tools called
 // through Ki's MCP server as agy calls them; `agy acp --login` takes any
-// code. Its shapes are agy 1.5.13's, seen 2026-11-20 on a real Google AI
-// Pro plan (initialize, session/new, its updates and its prompt's result);
-// its errors' words are the fake's own, as no live limit or expired
-// sign-in has been seen yet
+// code. Its shapes are agy 1.5.13's (seen 2026-11-20 on a real Google AI
+// Pro plan) and agy 1.5.21's quota warning text + end_turn shape (seen
+// 2026-12-03, #249); other errors' words are the fake's own
 
 type Rpc = { jsonrpc: "2.0"; id?: number; method?: string; params?: unknown; result?: unknown; error?: { code: number; message: string } };
 
@@ -71,15 +71,24 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
   let latest = (texts.at(-1)?.replace(/<chat>[\s\S]*<\/chat>/, "").split(/^A new message from [^:\n]+:$/m).pop() ?? "").trim();
   const usage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 0 };
   for (;;) {
-    const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, system, tools, latest, first: texts[0] ?? "", segs: [system, tools.join(), ...texts] }) });
+    const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, latest, first: texts[0] ?? "", segs: [system, tools.join(), ...texts] }) });
     const { order, used } = (await res.json()) as { order: Order; used: { input: number; read: number; write: number } };
-    usage.inputTokens += used.input;
-    usage.cachedReadTokens += used.read;
-    usage.cachedWriteTokens += used.write;
-    update(sessionId, { sessionUpdate: "usage_update", used: used.input + used.read + used.write, size: ROOM });
     if (order.what === "error") {
+      if (order.kind === "usage-limit") {
+        // real agy 1.5.21 sends the quota warning as normal text chunks and
+        // ends with end_turn (no JSON-RPC error), keeping prior step usage if any
+        for (const text of chunks(agy_quota_warning(order.reset))) {
+          update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+          await Bun.sleep(15);
+        }
+        const had = usage.inputTokens + usage.cachedReadTokens > 0;
+        if (had) {
+          usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
+        }
+        send({ id, result: { stopReason: "end_turn", ...(had ? { usage } : {}) } });
+        return;
+      }
       const words: Record<string, string> = {
-        "usage-limit"     : "You have exhausted your quota on this model. Your quota will reset after " + Math.max(1, Math.ceil((order.reset - Date.now()) / 1e3)) + "s.",
         "rate-limit"      : "Resource exhausted: too many requests, please retry later.",
         "prompt-too-long" : "The request has too many input tokens for this model.",
         overloaded        : "The model is overloaded. Please try again later.",
@@ -88,6 +97,10 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
       send({ id, error: { code: -32000, message: words[order.kind] } });
       return;
     }
+    usage.inputTokens += used.input;
+    usage.cachedReadTokens += used.read;
+    usage.cachedWriteTokens += used.write;
+    update(sessionId, { sessionUpdate: "usage_update", used: used.input + used.read + used.write, size: ROOM });
     if (order.what === "stall") {
       await new Promise((ok) => {
         setTimeout(ok, order.ms);

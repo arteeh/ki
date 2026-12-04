@@ -100,9 +100,11 @@ const ROOMS = new Map<string, Room>();
 
 export namespace Agent {
 
-  export function cached(ask: Ask, read: number, write: number | null, input: number): void {
+  export function cached(ask: Ask, read: number, write: number | null, input: number, measure = true): void {
     console.error("cache " + ask.vendor + " " + ask.model + " " + (ask.who ?? "main") + ": read " + read + (write === null ? "" : ", write " + write) + ", uncached " + input);
-    ask.used?.(read + (write ?? 0) + input);
+    if (measure) {
+      ask.used?.(read + (write ?? 0) + input, ask);
+    }
   }
 
   export function ask(ask: Ask, on: (ev: Event) => void): Try {
