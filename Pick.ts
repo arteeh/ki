@@ -210,7 +210,7 @@ export namespace Pick {
     const speed = below.filter((s) => model.speeds.includes(s)).pop() ?? "slow";
     const saved = Pick.saved(model, efforts, catalog);
     const effort = model.efforts.length === 0 ? ""
-      : pick.model === model.label && pick.effort !== "" ? Pick.closest(model, pick.effort)
+      : pick.vendor === vendor && pick.model === model.label && pick.effort !== "" ? Pick.closest(model, pick.effort)
       : saved !== undefined ? saved
       : pick.effort !== "" ? Pick.closest(model, pick.effort)
       : model.effort;
@@ -297,8 +297,7 @@ export namespace Pick {
     const named = Pick.named(own, catalog);
     const list = falls.map((f) => {
       const on = Pick.on(named, f.vendor, f.model, efforts, catalog);
-      const pin = f.effort === undefined ? undefined : Pick.take(f.model, f.effort) ?? f.effort;
-      return Pick.ask({ ...on, effort: pin ?? on.effort, speed: f.speed ?? on.speed }, catalog);
+      return Pick.ask({ ...on, effort: f.effort ?? on.effort, speed: f.speed ?? on.speed }, catalog);
     });
     return [own, ...list].filter((p, k, all) => all.findIndex((q) => q.vendor === p.vendor && q.model === p.model) === k);
   }

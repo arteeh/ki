@@ -55,7 +55,8 @@ export namespace Limit {
       if (l.ask.fallback === true || Limit.ends(l.ask, acted, ms)) {
         return Limit.off("usage limit", until, l.ask, l.n);
       }
-      await Limit.park(l, ms, true, undefined);
+      const wait = Math.min(ms, 2 ** 31 - 1);
+      await Limit.park(l, wait, wait === ms, undefined);
     }
     return null;
   }

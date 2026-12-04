@@ -621,7 +621,7 @@ function config_efforts_read(): Efforts {
     if (!rec(got)) {
       return {};
     }
-    const out: Efforts = {};
+    const out: Efforts = Object.create(null) as Efforts;
     for (const [k, v] of Object.entries(got)) {
       if (typeof v === "string" && v !== "") {
         out[k] = v;

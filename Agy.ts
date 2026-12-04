@@ -117,7 +117,6 @@ type Turn = {
   spoke         : boolean;
   prompting     : boolean;
   step_at       : number;
-  step_reply_at : number | null;
   step_updates  : number;
   step_streamed : boolean;
   pending_used  : { used: number; len: number } | null;
@@ -340,7 +339,7 @@ export namespace Agy {
   // step from agy's start on, it ends
   export async function call(ask: Ask, blocks: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
     const start_at = ask.context?.at() ?? 0;
-    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_reply_at: null, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false };
+    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false };
     let timer: Timer | undefined;
     let why: "quiet" | "stop" | null = null;
     let halt = (_: "quiet" | "stop") => {};
@@ -374,8 +373,6 @@ export namespace Agy {
       if (ask.effort !== "") {
         await set("thought_level", Agy.level(options, ask.effort));
       }
-      t.step_at = ask.context?.at() ?? 0;
-      t.last_at = t.step_at;
       t.prompting = true;
       const prompt = peer.call<unknown>("session/prompt", { sessionId: id, prompt: Agy.prompt(blocks) });
       prompt.catch(() => {});
@@ -472,11 +469,11 @@ export namespace Agy {
     const span = QUOTA_RESET_SPAN.exec(why)?.[1] ?? "";
     const UNIT: Record<string, number> = { d: 86400e3, h: 3600e3, m: 60e3, s: 1e3 };
     const ms = [...span.toLowerCase().matchAll(/([\d.]+)[ \t\u00A0]*([dhms])/g)].reduce((sum, m) => sum + Number(m[1]) * UNIT[m[2]], 0);
-    if (ms > 0 && ms < 2 ** 31) {
+    if (ms > 0 && Number.isSafeInteger(Math.round(now + ms))) {
       return now + ms;
     }
     const at = Date.parse(QUOTA_ISO.exec(why)?.[0] ?? "");
-    return at > now && at - now < 2 ** 31 ? at : null;
+    return at > now ? at : null;
   }
 
   export function quota_meta(x: unknown): string | null {
@@ -493,33 +490,31 @@ export namespace Agy {
     return null;
   }
 
+  export function quota_line(text: string): string | null {
+    if (text.length > QUOTA_MAX || !QUOTA_LINE.test(text) || !QUOTA_CLAUSE.test(text)) {
+      return null;
+    }
+    return text.replace(/^⚠[\uFE0E\uFE0F]?[ \t\u00A0]+/, "");
+  }
+
   export function quota_warning(text: string): string | null {
-    const trimmed = text.trim();
-    if (trimmed.length === 0 || trimmed.length > QUOTA_MAX || trimmed.includes("\n")) {
-      return null;
-    }
-    if (!QUOTA_LINE.test(trimmed) || !QUOTA_CLAUSE.test(trimmed)) {
-      return null;
-    }
-    return trimmed.replace(/^⚠[\uFE0E\uFE0F]?[ \t\u00A0]+/, "");
+    const lines = text.trimEnd().split(/\r\n|[\r\n]/).map((line) => line.trimEnd()).filter(Boolean);
+    const warnings = lines.map(Agy.quota_line);
+    return warnings.includes(null) ? null : warnings.at(-1) ?? null;
   }
 
   export function may_be_quota_tail(tail: string): boolean {
-    const s = tail.replace(/^[\r\n]+/, "");
-    if (s === "") {
+    const lines = tail.split(/\r\n|[\r\n]/);
+    const line = lines.pop() ?? "";
+    const complete = lines.map((s) => s.trimEnd()).filter(Boolean);
+    if (complete.some((s) => Agy.quota_line(s) === null)) {
+      return false;
+    }
+    if (line === "" || (complete.length > 0 && line.trim() === "")) {
       return true;
     }
-    if (!s.startsWith("⚠")) {
+    if (!line.startsWith("⚠") || line.length > QUOTA_MAX) {
       return false;
-    }
-    const nl = s.search(/[\r\n]/);
-    const line = nl < 0 ? s : s.slice(0, nl);
-    const after = nl < 0 ? "" : s.slice(nl);
-    if (/[^\r\n]/.test(after) || line.length > QUOTA_MAX) {
-      return false;
-    }
-    if (after !== "") {
-      return Agy.quota_warning(line) !== null;
     }
     let body = line.slice(1);
     if (body === "") {
@@ -689,9 +684,6 @@ export namespace Agy {
       t.fresh();
     }
     const after = t.ask.context?.at() ?? t.step_at;
-    if (text !== "") {
-      t.step_reply_at = after;
-    }
     const pending = t.pending_used;
     t.pending_used = null;
     t.step_streamed = false;
@@ -717,7 +709,7 @@ export namespace Agy {
           if (t.step_streamed) {
             t.pending_used = { used, len: t.words.length + t.held.length };
           } else {
-            Agy.record_used(t, used, t.step_reply_at ?? t.step_at);
+            Agy.record_used(t, used, t.step_at);
           }
         }
         return;
@@ -784,7 +776,6 @@ export namespace Agy {
             t.missed_step = true;
           }
           t.step_at = t.ask.context?.at() ?? t.step_at;
-          t.step_reply_at = null;
           t.step_updates = 0;
           t.step_streamed = false;
           t.pending_used = null;
