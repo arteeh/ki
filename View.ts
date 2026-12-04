@@ -1,7 +1,7 @@
 import type { Again, Kind, Parked, Vendor } from "./AskAI.ts";
 import * as Call from "./Call.ts";
 import * as Md from "./Md.ts";
-import { type Catalog, type Fall, type Move, Pick } from "./Pick.ts";
+import { type Catalog, type Efforts, type Fall, type Move, Pick } from "./Pick.ts";
 import { WHO } from "./Theme.ts";
 import type { Timer } from "./Timer.ts";
 import type { Bg, Job } from "./Machine.ts";
@@ -75,7 +75,7 @@ type Offered = {
   models    : string[];
   profiles? : Record<string, Fall[]>;
   catalog   : Catalog;
-  efforts?  : Record<string, string>;
+  efforts?  : Efforts;
 };
 
 type ChatSet = {
@@ -331,7 +331,7 @@ export function talk_percent(talk: Talk): number {
 
 export function talk_tokens(talk: Talk): string {
   const k = (n: number) => (n >= 1e6 ? +(n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "K" : String(n));
-  return "about " + k(talk.tokens) + " of " + talk.model + "'s " + k(talk.input) + " input tokens" + (talk.guess ? ", estimated" : "");
+  return "about " + k(talk.tokens) + " of " + talk.model + "'s " + k(talk.input) + " input tokens";
 }
 
 export function view_new(agent: string): View {

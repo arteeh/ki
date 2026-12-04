@@ -154,12 +154,13 @@ export namespace Catalog {
     return { ...m, effort, input: m.input || r?.input || 0 };
   }
 
-  // the effort last used with a model, kept for its next pick (#229)
+  // the effort explicitly picked for a model, kept for its next pick (#229, #250)
   export function used(pick: Picked): void {
-    if (pick.profile !== undefined || pick.effort === "" || config.EFFORTS[pick.model] === pick.effort) {
+    const prev = config.EFFORTS[pick.model];
+    if (pick.profile !== undefined || pick.effort === "" || (typeof prev === "object" && prev !== null && prev.effort === pick.effort)) {
       return;
     }
-    config.EFFORTS[pick.model] = pick.effort;
+    config.EFFORTS[pick.model] = { effort: pick.effort };
     write_whole(config.EFFORTS_PATH, JSON.stringify(config.EFFORTS, null, 2) + "\n");
   }
 

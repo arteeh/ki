@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { AskAI, type Again, type Ask, type Block, type Call, type End as Answered, type Event, type Img, type Kind, type Say } from "./AskAI.ts";
+import { AskAI, type Again, type Asked, type Block, type Call, type End as Answered, type Event, type Img, type Kind, type Say } from "./AskAI.ts";
 import { clip_page, text_pages } from "./Clip.ts";
 import * as config from "./Config.ts";
 import { Disk } from "./Disk.ts";
@@ -34,7 +34,7 @@ type View = { parts: Part[]; size: number; batch: boolean; high: number };
 type Sum = Part & { kind: Served };
 type Served = "compactor" | "import";
 
-export type Share = Omit<Ask, "blocks">;
+export type Share = Omit<Asked, "blocks">;
 
 export type Room = { take: (n: number) => string | null; wrote: (n: number) => void; end: () => void };
 

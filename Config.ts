@@ -5,7 +5,7 @@ import * as path from "node:path";
 import type { Vendor } from "./AskAI.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
-import { VENDORS, Pick, type Fall, type Lists, type Offer } from "./Pick.ts";
+import { VENDORS, Pick, type Efforts, type Fall, type Lists, type Offer } from "./Pick.ts";
 import { install_cmd } from "./Update.ts";
 import { write_whole } from "./Write.ts";
 
@@ -96,7 +96,7 @@ let FOLLOWED = config_usable().join();
 const LISTS_PATH = DIR + "/models.json";
 export const LISTS: Lists = config_lists_read();
 export const EFFORTS_PATH = DIR + "/efforts.json";
-export const EFFORTS: Record<string, string> = config_efforts_read();
+export const EFFORTS: Efforts = config_efforts_read();
 
 let KEPT: string[] = [];
 
@@ -386,7 +386,7 @@ function config_run(key: string, text: string, offer: Offer): Pick {
   if (text === "") {
     return { vendor: offer.vendors[0] ?? VENDORS[0], model: "", effort: "", speed: "slow" };
   }
-  const profile = Pick.profile(text, offer, "", "slow");
+  const profile = Pick.profile(text, offer, "medium", "slow");
   if (profile !== null) {
     return profile;
   }
@@ -433,12 +433,19 @@ function config_fall(name: string, f: string, offer: Offer): Fall {
   if (model === undefined || parts.length > 4) {
     throw new Error("config: profile " + JSON.stringify(name) + " has no vendor:model[:effort[:speed]] offered here: " + f);
   }
-  // an effort or speed its model no longer has: its own (#229)
-  const keeps = (effort === undefined || Pick.takes(model, effort)) && (speed === undefined || model.speeds.includes(speed) || !model.known);
-  if (!keeps) {
-    config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + " isn't offered as it is: it runs at " + label + "'s own effort and speed");
+  // an effort or speed its model no longer has: its own (#229, #250)
+  const pin_effort = effort === undefined ? undefined : Pick.take(model, effort);
+  const bad_effort = effort !== undefined && pin_effort === null;
+  const bad_speed = speed !== undefined && !(model.speeds.includes(speed) || !model.known);
+  if (bad_effort || bad_speed) {
+    config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + " isn't offered as it is: it runs at " + label + "'s own " + (bad_effort && bad_speed ? "effort and speed" : bad_effort ? "effort" : "speed"));
   }
-  return keeps ? { vendor, model, effort, speed } : { vendor, model };
+  return {
+    vendor,
+    model,
+    ...(pin_effort !== null && pin_effort !== undefined ? { effort: pin_effort } : {}),
+    ...(!bad_speed && speed !== undefined ? { speed } : {}),
+  };
 }
 
 function config_vendors(text: string): Vendor[] {
@@ -608,10 +615,21 @@ function config_lists_read(): Lists {
   return rec(got) && rec(got.own) && Array.isArray(got.router) ? got as Lists : { own: {}, router: [] };
 }
 
-function config_efforts_read(): Record<string, string> {
+function config_efforts_read(): Efforts {
   try {
     const got: unknown = JSON.parse(fs.readFileSync(EFFORTS_PATH, "utf8"));
-    return rec(got) ? Object.fromEntries(Object.entries(got).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
+    if (!rec(got)) {
+      return {};
+    }
+    const out: Efforts = {};
+    for (const [k, v] of Object.entries(got)) {
+      if (typeof v === "string" && v !== "") {
+        out[k] = v;
+      } else if (rec(v) && typeof v.effort === "string" && v.effort !== "") {
+        out[k] = { effort: v.effort };
+      }
+    }
+    return out;
   } catch {
     return {};
   }

@@ -5,7 +5,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import type { ServerWebSocket } from "bun";
 import type { Out as Done } from "./Agent.ts";
-import { AskAI, type Ask, type Block, type Call, type Cap, type End, type Event, type Kind, type Parked, type Said, type Vendor } from "./AskAI.ts";
+import { AskAI, type Asked, type Block, type Call, type Cap, type End, type Event, type Kind, type Parked, type Said, type Vendor } from "./AskAI.ts";
 import { call_parse, call_text, report_read, tool_name } from "./Call.ts";
 import { Sub, type How, type Role, type Row as SubRow, type Spawn, type Told } from "./Sub.ts";
 import { Disk } from "./Disk.ts";
@@ -557,7 +557,7 @@ export namespace Chat {
     return Memory.whole(chat.mem, chat.main.wait[0].id, true);
   }
 
-  export async function call(chat: Chat, take: () => Msg[]): Promise<Ask | null> {
+  export async function call(chat: Chat, take: () => Msg[]): Promise<Asked | null> {
     const mem = chat.mem;
     const halt = chat.main.halt;
     const limits = Chat.limits(chat);
@@ -655,12 +655,13 @@ export namespace Chat {
     const model = chat.pick.model;
     const talking = snap.talk !== null;
     const session = snap.id;
-    const used = (tokens: number, by: Pick) => {
+    const used = (tokens: number, by: Pick, at?: number) => {
       if (talking && session !== null) {
-        Chat.used(chat, tokens, session, by);
+        Chat.used(chat, tokens, session, by, at);
       }
     };
-    const ask = { ...Chat.share(chat, Chat.system(chat)), searches: SEARCHES, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, used, minds: config.THINKING };
+    const context = talking ? { at: () => chat.mem.count, bytes: (from: number, to: number) => Memory.talk_size(chat.mem, to, from) } : undefined;
+    const ask = { ...Chat.share(chat, Chat.system(chat)), searches: SEARCHES, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, used, context, minds: config.THINKING };
     chat.model = model;
     chat.asked = true;
     return ask;
@@ -991,19 +992,26 @@ export namespace Chat {
     return pick.vendor + ":" + pick.model;
   }
 
-  export function used(chat: Chat, tokens: number, session: number, by: Pick): void {
+  export function used(chat: Chat, tokens: number, session: number, by: Pick, at = chat.mem.count): void {
     if (!Number.isFinite(tokens) || tokens <= 0) {
       return;
     }
     const key = Chat.used_key(by);
-    const entry = { tokens: Math.round(tokens), at: chat.mem.count };
+    const bound = Math.min(Math.max(0, at), chat.mem.count);
+    const entry = { tokens: Math.round(tokens), at: bound };
     if (chat.mem.talk !== null && chat.talk_id === session) {
+      if (bound < chat.mem.talk) {
+        return;
+      }
       chat.mem.used[key] = entry;
       Memory.save(chat.mem);
       if (key === Chat.used_key(chat.pick)) {
         Chat.talked(chat);
       }
     } else if (chat.mem.talk_was !== null && chat.talk_was_id === session) {
+      if (bound < chat.mem.talk_was.talk) {
+        return;
+      }
       chat.mem.talk_was.used[key] = entry;
       Memory.save(chat.mem);
     }
@@ -1348,7 +1356,7 @@ export namespace Chat {
 
   // a chat's subagents share one prompt and one cache ("sub"): what is
   // each one's own, its name and folder, comes after the view
-  export function sub_ask(chat: Chat, sub: Sub<Msg>, start?: Msg): Ask {
+  export function sub_ask(chat: Chat, sub: Sub<Msg>, start?: Msg): Asked {
     const log = Memory.agent(chat.mem, sub.name) ?? [];
     const before = start === undefined ? log : log.filter((root) => root.i < start.id);
     const after = start === undefined ? "" : Memory.agent_text(log.filter((root) => root.i >= start.id));
@@ -1358,16 +1366,17 @@ export namespace Chat {
     const starter = start?.note === undefined ? [] : [{ text: AskAI.labeled({ text: start.note, imgs: [], from: Prompts.sender("ki") }), mark: false }];
     // (what is at work changes by the minute: it goes after the cached chat)
     const blocks = [...sub.view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), history, Tools.at_work(chat.tools, sub.name), ...starter, ...(after === "" ? [] : [{ text: after, mark: false }])];
-    const used = (tokens: number, by: Pick) => {
+    const used = (tokens: number, by: Pick, at?: number) => {
       if (Number.isFinite(tokens) && tokens > 0) {
-        sub.used[Chat.used_key(by)] = { tokens: Math.round(tokens), at: sub.bytes };
+        sub.used[Chat.used_key(by)] = { tokens: Math.round(tokens), at: Math.min(Math.max(0, at ?? sub.bytes), sub.bytes) };
         Main.team_soon();
       }
     };
+    const context = { at: () => sub.bytes, bytes: (from: number, to: number) => Math.max(0, to - from) };
     const pick = Chat.sub_pick(chat, sub);
     Chat.sub_picked(chat, sub, pick);
     const fresh = !log.some((root) => root.kind === "tool" || root.kind === "reply");
-    return { ...Pick.ask(pick, config.OFFER.catalog), system: Prompts.prompt("sub"), chat: chat.id, own, blocks, searches: SEARCHES, server: Tools.at(chat.tools, sub.name), agent: true, who: sub.name, used, minds: config.THINKING, fresh };
+    return { ...Pick.ask(pick, config.OFFER.catalog), system: Prompts.prompt("sub"), chat: chat.id, own, blocks, searches: SEARCHES, server: Tools.at(chat.tools, sub.name), agent: true, who: sub.name, used, context, minds: config.THINKING, fresh };
   }
 
   export function sub_put(chat: Chat, run: Talk, msg: Log, sent: boolean): Msg {

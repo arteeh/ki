@@ -53,11 +53,33 @@ const KI = "You are Ki.";
 
 const QUOTA = /quota|rate.?limit|resource.?exhausted|usage limit|too many requests/i;
 
+const WS = "[ \\t\\u00A0]";
+const SPAN_PART = "\\d+(?:\\.\\d+)?(?:" + WS + "*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))(?![a-z])";
+const SPAN = SPAN_PART + "(?:(?:" + WS + "*," + WS + "*|" + WS + "+and" + WS + "+|" + WS + "*)" + SPAN_PART + "){0,4}";
+const ISO = "\\d{4}-\\d\\d-\\d\\dT[\\d:.]+(?:Z|[+-]\\d\\d:?\\d\\d)?";
+
 // agy 1.5.21 delivers HTTP 429 ResourceExhausted as normal assistant text
 // followed by end_turn (#249); match only its standalone single-line warning
-const QUOTA_LINE = /^⚠\uFE0F?[ \t]+(?:(?:individual|model|account|daily|weekly|hourly|monthly|usage|plan|subscription)[ \t]+)?(?:quota[ \t]+(?:reached|exceeded|exhausted)|usage[ \t]+limit[ \t]+reached)\.(?:[ \t]+please[ \t]+upgrade\b[^.\n]*\.)?(?:[ \t]+(?:(?:your[ \t]+quota[ \t]+will[ \t]+|it[ \t]+will[ \t]+)?reset(?:s|ting)?[ \t]+(?:(?:in|after)[ \t]+(?:\d+(?:\.\d+)?[dhms][ \t]*)+|at[ \t]+\d{4}-\d\d-\d\dT[\d:.]+Z?|[a-z0-9: ,/-]{1,40})\.?|please[ \t]+try[ \t]+again[ \t]+(?:in[ \t]+(?:\d+(?:\.\d+)?[dhms][ \t]*)+|later)\.?))?$/i;
-const QUOTA_CLAUSE = /(?:please[ \t]+upgrade|reset(?:s|ting)?|try[ \t]+again)/i;
+const QUOTA_LINE = new RegExp(
+  "^⚠[\\uFE0E\\uFE0F]?" + WS + "+"
+  + "(?:(?:individual|model|account|daily|weekly|hourly|monthly|usage|plan|subscription)" + WS + "+)?"
+  + "(?:quota" + WS + "+(?:reached|exceeded|exhausted)|usage" + WS + "+limit" + WS + "+reached)\\."
+  + "(?:" + WS + "+please" + WS + "+upgrade\\b[^.\\n]*\\.)?"
+  + "(?:" + WS + "+(?:"
+  + "(?:(?:your" + WS + "+quota" + WS + "+will" + WS + "+|it" + WS + "+will" + WS + "+)?reset(?:s|ting)?" + WS + "+(?:(?:in|after)" + WS + "+" + SPAN + "|at" + WS + "+" + ISO + ")\\.?)"
+  + "|(?:please" + WS + "+try" + WS + "+again" + WS + "+(?:in" + WS + "+" + SPAN + "|later)\\.?)"
+  + "))?$",
+  "i",
+);
+const QUOTA_CLAUSE = new RegExp("(?:please" + WS + "+upgrade|reset(?:s|ting)?|try" + WS + "+again)", "i");
+const QUOTA_RESET_SPAN = new RegExp("(?:reset(?:s|ting)?|try" + WS + "+again)(?:" + WS + "+(?:in|after))?[: \\t\\u00A0]+(" + SPAN + ")", "i");
+const QUOTA_ISO = new RegExp(ISO);
 const QUOTA_MAX = 300;
+const QUOTA_SCOPES = ["individual", "model", "account", "daily", "weekly", "hourly", "monthly", "usage", "plan", "subscription"];
+const QUOTA_HEADS = [...QUOTA_SCOPES, "quota"];
+const QUOTA_ENDINGS = ["reached.", "exceeded.", "exhausted."];
+const QUOTA_CLAUSES = ["please upgrade", "your quota will reset", "it will reset", "reset", "please try again"];
+const QUOTA_FIRST = /^(?:(?:individual|model|account|daily|weekly|hourly|monthly|usage|plan|subscription) )?(?:quota (?:reached|exceeded|exhausted)|usage limit reached)\.$/;
 
 // agy's words for a sign-in it doesn't have, or has no longer
 const SIGNED_OUT = /authentication required|unauthenticated|not (signed|logged) in|please (sign|log) in|(sign|log).?in (has )?expired|invalid_grant/i;
@@ -69,29 +91,53 @@ const CLEANED = { done: false };
 
 const OLD = 86400e3;
 
-// a call's: what streamed of the reply (words) and was logged of it, held
-// text that might still be a standalone quota warning, the tool calls open
-// (searches: true), reasoning text (mind), whether it thinks, whether agy
-// spoke, whether session/prompt is in flight, and any structured quota meta
+type Fence = { ch: string; len: number };
+
+// a call's: released reply text (words), current line and markdown fence state,
+// held tail that may still be a standalone terminal quota warning, open tool
+// calls (searches: true), reasoning text (mind), whether it thinks, whether agy
+// spoke, whether session/prompt is in flight, structured quota meta, and
+// per-step context-boundary tracking for untagged ACP usage_update events
 type Turn = {
-  ask       : Ask;
-  emit      : Emit;
-  on        : (ev: Event) => void;
-  acted     : { v: boolean };
-  fresh     : () => void;
-  tools     : Map<string, boolean>;
-  words     : string;
-  logged    : number;
-  held      : string;
-  holding   : boolean;
-  quota     : string | null;
-  quota_say : string;
-  replies   : string[];
-  mind      : string;
-  thought   : boolean;
-  spoke     : boolean;
-  prompting : boolean;
+  ask           : Ask;
+  emit          : Emit;
+  on            : (ev: Event) => void;
+  acted         : { v: boolean };
+  fresh         : () => void;
+  tools         : Map<string, boolean>;
+  words         : string;
+  line          : string;
+  fence         : Fence | null;
+  held          : string;
+  quota         : string | null;
+  quota_say     : string;
+  replies       : string[];
+  mind          : string;
+  thought       : boolean;
+  spoke         : boolean;
+  prompting     : boolean;
+  step_at       : number;
+  step_reply_at : number | null;
+  step_updates  : number;
+  step_streamed : boolean;
+  pending_used  : { used: number; len: number } | null;
+  last_used     : number | null;
+  last_at       : number;
+  missed_step   : boolean;
 };
+
+function fence_open(line: string): Fence | null {
+  const m = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ""));
+  if (m === null || (m[1][0] === "`" && m[2].includes("`"))) {
+    return null;
+  }
+  return { ch: m[1][0], len: m[1].length };
+}
+
+function fence_close(line: string, fence: Fence): boolean {
+  const m = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line.replace(/\r$/, ""));
+  return m !== null && m[1][0] === fence.ch && m[1].length >= fence.len;
+}
 
 export namespace Agy {
 
@@ -250,10 +296,11 @@ export namespace Agy {
     // from there, and runs no tool again (AskAI.handoff)
     const done: Array<Extract<Event, { $: "Entry" }>> = [];
     const started = new Set<string>();
+    const turn = ask.steer !== undefined;
     const log = (ev: Event) => {
       if (ev.$ === "Start") {
         started.add(ev.of);
-      } else if (ev.$ === "Entry" && (ev.kind === "reply" || ev.kind === "tool" || ev.kind === "echo")) {
+      } else if (turn && ev.$ === "Entry" && (ev.kind === "reply" || ev.kind === "tool" || ev.kind === "echo")) {
         done.push(ev);
       }
       on(ev);
@@ -292,7 +339,8 @@ export namespace Agy {
   // picked; quiet too long (Ki's tools running aside) or stopped, at any
   // step from agy's start on, it ends
   export async function call(ask: Ask, blocks: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
-    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", logged: 0, held: "", holding: true, quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false };
+    const start_at = ask.context?.at() ?? 0;
+    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_reply_at: null, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false };
     let timer: Timer | undefined;
     let why: "quiet" | "stop" | null = null;
     let halt = (_: "quiet" | "stop") => {};
@@ -326,6 +374,8 @@ export namespace Agy {
       if (ask.effort !== "") {
         await set("thought_level", Agy.level(options, ask.effort));
       }
+      t.step_at = ask.context?.at() ?? 0;
+      t.last_at = t.step_at;
       t.prompting = true;
       const prompt = peer.call<unknown>("session/prompt", { sessionId: id, prompt: Agy.prompt(blocks) });
       prompt.catch(() => {});
@@ -340,20 +390,29 @@ export namespace Agy {
       Agy.used(ask, got);
       const stopped = str(get(got, "stopReason"));
       if (stopped === "end_turn") {
-        const pending = t.words.slice(t.logged);
-        const warned = Agy.quota_warning(pending);
+        const held = t.held;
+        const warned = Agy.quota_warning(held);
+        const combined = t.quota !== null && held !== "" ? Agy.quota_warning(held + t.quota_say) : null;
         const quota = t.quota ?? Agy.quota_meta(got) ?? warned;
         if (quota !== null) {
-          if (t.quota !== null && warned === null && pending.trim() !== "") {
+          t.held = "";
+          if (held !== "" && warned === null && combined === null) {
+            Agy.emit_text(t, held);
+          }
+          if (t.words.trim() !== "") {
             Agy.flush_mind(t);
             Agy.flush(t);
           }
-          const why = warned ?? Agy.quota_warning(t.quota_say) ?? quota;
-          const until = Agy.reset(why) ?? Agy.reset(t.quota_say) ?? Agy.reset(pending);
+          const why = warned ?? combined ?? Agy.quota_warning(t.quota_say) ?? quota;
+          const until = Agy.reset(why) ?? Agy.reset(t.quota_say) ?? Agy.reset(held);
           if (ask.patient !== true) {
             console.error("google-sub: " + why.slice(0, 300));
           }
           return { limit: { until, why } };
+        }
+        if (held !== "") {
+          t.held = "";
+          Agy.emit_text(t, held);
         }
         Agy.flush_mind(t);
         Agy.flush(t);
@@ -370,6 +429,11 @@ export namespace Agy {
       return Agy.failed(ask, err);
     } finally {
       t.prompting = false;
+      if (t.held !== "" && t.quota === null && Agy.quota_warning(t.held) === null) {
+        const held = t.held;
+        t.held = "";
+        Agy.emit_text(t, held);
+      }
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
       if (s !== null) {
@@ -403,16 +467,15 @@ export namespace Agy {
   }
 
   // when a limit's message says it resets (ms since 1970): after a span
-  // (1h2m3s) or at a time; null: it doesn't say
+  // (1h2m3s, 30s, 5 minutes) or at a time; null: it doesn't say
   export function reset(why: string, now = Date.now()): number | null {
-    const at_reset = why.search(/reset/i);
-    const span = at_reset < 0 ? "" : /(?:\d+(?:\.\d+)?[dhms](?![a-z])[ \t]*)+/i.exec(why.slice(at_reset))?.[0] ?? "";
+    const span = QUOTA_RESET_SPAN.exec(why)?.[1] ?? "";
     const UNIT: Record<string, number> = { d: 86400e3, h: 3600e3, m: 60e3, s: 1e3 };
-    const ms = [...span.toLowerCase().matchAll(/([\d.]+)([dhms])/g)].reduce((sum, m) => sum + Number(m[1]) * UNIT[m[2]], 0);
-    if (ms > 0) {
+    const ms = [...span.toLowerCase().matchAll(/([\d.]+)[ \t\u00A0]*([dhms])/g)].reduce((sum, m) => sum + Number(m[1]) * UNIT[m[2]], 0);
+    if (ms > 0 && ms < 2 ** 31) {
       return now + ms;
     }
-    const at = Date.parse(/\d{4}-\d\d-\d\dT[\d:.]+Z?/.exec(why)?.[0] ?? "");
+    const at = Date.parse(QUOTA_ISO.exec(why)?.[0] ?? "");
     return at > now && at - now < 2 ** 31 ? at : null;
   }
 
@@ -438,31 +501,166 @@ export namespace Agy {
     if (!QUOTA_LINE.test(trimmed) || !QUOTA_CLAUSE.test(trimmed)) {
       return null;
     }
-    return trimmed.replace(/^⚠\uFE0F?[ \t]+/, "");
+    return trimmed.replace(/^⚠[\uFE0E\uFE0F]?[ \t\u00A0]+/, "");
   }
 
-  export function may_be_quota(pending: string): boolean {
-    const s = pending.trimStart();
+  export function may_be_quota_tail(tail: string): boolean {
+    const s = tail.replace(/^[\r\n]+/, "");
     if (s === "") {
       return true;
     }
     if (!s.startsWith("⚠")) {
       return false;
     }
-    const body = s.trimEnd();
-    return body.length <= QUOTA_MAX && !body.includes("\n");
+    const nl = s.search(/[\r\n]/);
+    const line = nl < 0 ? s : s.slice(0, nl);
+    const after = nl < 0 ? "" : s.slice(nl);
+    if (/[^\r\n]/.test(after) || line.length > QUOTA_MAX) {
+      return false;
+    }
+    if (after !== "") {
+      return Agy.quota_warning(line) !== null;
+    }
+    let body = line.slice(1);
+    if (body === "") {
+      return true;
+    }
+    if (body[0] === "\uFE0E" || body[0] === "\uFE0F") {
+      body = body.slice(1);
+      if (body === "") {
+        return true;
+      }
+    }
+    if (!/^[ \t\u00A0]/.test(body)) {
+      return false;
+    }
+    body = body.replace(/^[ \t\u00A0]+/, "");
+    if (body === "") {
+      return true;
+    }
+    const low = body.toLowerCase();
+    const dot = low.indexOf(".");
+    const head = (dot < 0 ? low : low.slice(0, dot + 1)).replace(/[ \t\u00A0]+/g, " ");
+    if (dot < 0) {
+      const words = head.split(" ");
+      if (words.length === 1) {
+        return QUOTA_HEADS.some((w) => w.startsWith(words[0]));
+      }
+      const has_scope = QUOTA_SCOPES.includes(words[0]) && !(words[0] === "usage" && (words[1] === "" || "limit".startsWith(words[1])));
+      if (!has_scope && !QUOTA_HEADS.includes(words[0])) {
+        return false;
+      }
+      const r = has_scope ? words.slice(1) : words;
+      if (r[0] === "quota") {
+        return r.length === 2 ? QUOTA_ENDINGS.some((e) => e.startsWith(r[1])) : r.length === 3 && r[2] === "" && QUOTA_ENDINGS.includes(r[1]);
+      }
+      if (r[0] === "usage") {
+        if (r.length === 2) {
+          return "limit".startsWith(r[1]);
+        }
+        return r[1] === "limit" && (r.length === 3 ? "reached.".startsWith(r[2]) : r.length === 4 && r[3] === "" && r[2] === "reached.");
+      }
+      return r.length === 1 && ("quota".startsWith(r[0]) || "usage".startsWith(r[0]));
+    }
+    if (!QUOTA_FIRST.test(head.trimEnd())) {
+      return false;
+    }
+    const rest = low.slice(dot + 1).replace(/^[ \t\u00A0]+/, "").replace(/[ \t\u00A0]+/g, " ");
+    return rest === "" || QUOTA_CLAUSES.some((c) => rest.startsWith(c) || c.startsWith(rest));
   }
 
   export function prompt(blocks: Block[]): unknown[] {
     return blocks.flatMap((b) => [{ type: "text", text: b.text }, ...(b.imgs ?? []).map((img) => ({ type: "image", mimeType: img.type, data: img.data }))]);
   }
 
-  // prompt-result usage is cumulative across the whole turn (and may include
-  // internal calls): log it for diagnostics, never as live context (#248)
+  // prompt-result usage aggregates across the turn's tool loop, not live
+  // context occupancy: log it for diagnostics only (#248)
   export function used(ask: Ask, result: unknown): void {
     const u = get(result, "usage");
     if (rec(u)) {
-      Agent.cached(ask, Number(u.cachedReadTokens) || 0, Number(u.cachedWriteTokens) || 0, Number(u.inputTokens) || 0, false);
+      Agent.log_cache(ask, Number(u.cachedReadTokens) || 0, Number(u.cachedWriteTokens) || 0, Number(u.inputTokens) || 0);
+    }
+  }
+
+  export function min_growth(bytes: number): number {
+    return bytes <= 0 ? 0 : bytes < 4096 ? 1 : Math.floor(bytes / 16);
+  }
+
+  export function record_used(t: Turn, used: number, at: number): boolean {
+    if (t.missed_step) {
+      return false;
+    }
+    if (t.last_used !== null) {
+      if (at < t.last_at) {
+        return false;
+      }
+      if (at === t.last_at) {
+        if (used <= t.last_used) {
+          return false;
+        }
+      } else {
+        const delta = t.ask.context?.bytes(t.last_at, at) ?? 0;
+        if (used <= t.last_used || used - t.last_used < Agy.min_growth(delta)) {
+          return false;
+        }
+      }
+    } else if (at > t.step_at) {
+      const delta = t.ask.context?.bytes(t.step_at, at) ?? 0;
+      if (used < Agy.min_growth(delta)) {
+        return false;
+      }
+    }
+    t.last_used = used;
+    t.last_at = at;
+    t.step_updates += 1;
+    t.ask.used?.(used, at);
+    return true;
+  }
+
+  export function emit_text(t: Turn, s: string): void {
+    if (s === "") {
+      return;
+    }
+    if (t.thought) {
+      Agy.flush_mind(t);
+    }
+    t.words += s;
+    t.step_streamed = true;
+    let rest = s;
+    for (let nl = rest.indexOf("\n"); nl >= 0; nl = rest.indexOf("\n")) {
+      const full = t.line + rest.slice(0, nl);
+      t.line = "";
+      t.fence = t.fence === null ? fence_open(full) : fence_close(full, t.fence) ? null : t.fence;
+      rest = rest.slice(nl + 1);
+    }
+    t.line += rest;
+    t.emit("reply", s);
+  }
+
+  export function feed(t: Turn, chunk: string): void {
+    let rest = t.held + chunk;
+    t.held = "";
+    while (rest.length > 0) {
+      const can_hold = t.fence === null && (
+        t.line === ""
+          ? Agy.may_be_quota_tail(rest)
+          : fence_open(t.line) === null && /^[\r\n]/.test(rest) && Agy.may_be_quota_tail(rest)
+      );
+      if (can_hold) {
+        t.held = rest;
+        return;
+      }
+      if (t.fence !== null || (t.line !== "" && fence_open(t.line) !== null) || /^[\r\n]/.test(rest)) {
+        const nl = rest.indexOf("\n");
+        const take = nl < 0 ? rest.length : nl + 1;
+        Agy.emit_text(t, rest.slice(0, take));
+        rest = rest.slice(take);
+        continue;
+      }
+      const br = rest.search(/[\r\n]/);
+      const take = br < 0 ? rest.length : br;
+      Agy.emit_text(t, rest.slice(0, take));
+      rest = rest.slice(take);
     }
   }
 
@@ -480,21 +678,25 @@ export namespace Agy {
 
   // the reply since the last tool call, logged as one entry
   export function flush(t: Turn): void {
-    const text = t.words.slice(t.logged).trim();
-    t.logged = t.words.length;
-    if (t.held !== "") {
-      if (text !== "") {
-        if (t.thought) {
-          Agy.flush_mind(t);
-        }
-        t.emit("reply", t.held);
-      }
-      t.held = "";
-    }
-    t.holding = true;
+    const raw = t.words;
+    const text = raw.trim();
+    t.words = "";
+    t.line = "";
+    t.fence = null;
     if (text !== "") {
       t.replies.push(text);
       t.on({ $: "Entry", kind: "reply", text });
+      t.fresh();
+    }
+    const after = t.ask.context?.at() ?? t.step_at;
+    if (text !== "") {
+      t.step_reply_at = after;
+    }
+    const pending = t.pending_used;
+    t.pending_used = null;
+    t.step_streamed = false;
+    if (pending !== null && raw.trimEnd().length <= pending.len) {
+      Agy.record_used(t, pending.used, after);
     }
   }
 
@@ -504,9 +706,7 @@ export namespace Agy {
   export function update(t: Turn, m: Msg): void {
     const u = get(m.params, "update");
     const content = get(u, "content");
-    if (t.prompting) {
-      t.spoke = true;
-    }
+    t.spoke = true;
     switch (get(u, "sessionUpdate")) {
       case "usage_update": {
         if (!t.prompting) {
@@ -514,7 +714,11 @@ export namespace Agy {
         }
         const used = get(u, "used");
         if (typeof used === "number" && Number.isFinite(used) && used > 0) {
-          t.ask.used?.(used, t.ask);
+          if (t.step_streamed) {
+            t.pending_used = { used, len: t.words.length + t.held.length };
+          } else {
+            Agy.record_used(t, used, t.step_reply_at ?? t.step_at);
+          }
         }
         return;
       }
@@ -526,25 +730,7 @@ export namespace Agy {
           t.quota_say += text;
           return;
         }
-        t.words += text;
-        if (t.holding) {
-          t.held += text;
-          if (Agy.may_be_quota(t.held)) {
-            return;
-          }
-          t.holding = false;
-          const release = t.held;
-          t.held = "";
-          if (t.thought) {
-            Agy.flush_mind(t);
-          }
-          t.emit("reply", release);
-          return;
-        }
-        if (t.thought) {
-          Agy.flush_mind(t);
-        }
-        t.emit("reply", text);
+        Agy.feed(t, text);
         return;
       }
       case "agent_thought_chunk": {
@@ -567,6 +753,11 @@ export namespace Agy {
         const input: Record<string, unknown> = rec(raw) ? { ...raw } : {};
         delete input[SUMMARY];
         const shown = search ? "web_search" : name.replace(new RegExp("^mcp_" + MCP + "_"), "");
+        if (t.held !== "") {
+          const held = t.held;
+          t.held = "";
+          Agy.emit_text(t, held);
+        }
         Agy.flush(t);
         Agy.flush_mind(t);
         t.acted.v ||= !search;
@@ -588,6 +779,16 @@ export namespace Agy {
         const text = shown !== "" ? shown : search ? "Done. Google gives no details of what it found." : "(no output shown)";
         t.on({ $: "Entry", kind: "echo", text: (status === "failed" ? "error: " : "") + text, of: id });
         t.fresh();
+        if (t.tools.size === 0) {
+          if (t.step_updates === 0) {
+            t.missed_step = true;
+          }
+          t.step_at = t.ask.context?.at() ?? t.step_at;
+          t.step_reply_at = null;
+          t.step_updates = 0;
+          t.step_streamed = false;
+          t.pending_used = null;
+        }
         return;
       }
     }

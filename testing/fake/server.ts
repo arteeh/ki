@@ -3,10 +3,12 @@ import * as path from "node:path";
 import { get, list, rec, str } from "../../Json.ts";
 import { CASES, type Kind, type Vendor } from "./cases.ts";
 
+export type UsageMode = "none" | "zero" | "late" | "dup" | "after";
+
 export type Order =
-  | { what: "reply"; text: string; think?: string }
-  | { what: "tool"; calls: Array<[string, unknown]>; pace?: number; think?: string }
-  | { what: "error"; kind: Kind; reset: number }
+  | { what: "reply"; text: string; think?: string; usage?: UsageMode }
+  | { what: "tool"; calls: Array<[string, unknown]>; pace?: number; think?: string; usage?: UsageMode }
+  | { what: "error"; kind: Kind; reset: number; prefix?: string; meta?: "update" | "result"; split?: boolean; text?: string }
   | { what: "stall"; ms: number }
   | { what: "cut" };
 

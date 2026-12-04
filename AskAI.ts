@@ -26,6 +26,11 @@ export type Said = Say & { from: string };
 
 export type Block = { text: string; mark: boolean; back?: boolean; imgs?: Img[] };
 
+type Context = {
+  at    : () => number;
+  bytes : (from: number, to: number) => number;
+};
+
 // system: the part every agent shares, which ends a cache entry; own:
 // the agent's own part after it; handoff: the turn's progress before this
 // call, after its blocks (AskAI.handoff); taken: the messages steered into
@@ -48,7 +53,8 @@ export type Ask = Pick & {
   fresh?    : boolean;
   talk?     : boolean;
   repick?   : () => Pick;
-  used?     : (tokens: number, by: Pick) => void;
+  used?     : (tokens: number, at?: number) => void;
+  context?  : Context;
   steer?    : Steer;
   taken?    : Say[];
   limits?   : number;
@@ -58,6 +64,8 @@ export type Ask = Pick & {
   // run starts); else the model reasons all the same, its text left out
   minds?    : boolean;
 };
+
+export type Asked = Omit<Ask, "used"> & { used?: (tokens: number, by: Pick, at?: number) => void };
 
 type Prefix = { warm_until: number; writing: Promise<void> | null };
 
@@ -145,7 +153,7 @@ const DOWN = new Map<string, Down & { until: number }>();
 
 export namespace AskAI {
 
-  export function ask(ask: Ask, on: (ev: Event) => void): Call {
+  export function ask(ask: Asked, on: (ev: Event) => void): Call {
     const halt = new AbortController();
     const wake = () => call.wake();
     const stop = () => {
@@ -220,7 +228,7 @@ export namespace AskAI {
       const probe = picks.length > 1 && DOWN.has(AskAI.down_key(run));
       const fallback = k < picks.length - 1;
       const named = Pick.named(run, config.OFFER.catalog);
-      const used = ask.used === undefined ? undefined : (tokens: number) => ask.used?.(tokens, named);
+      const used = ask.used === undefined ? undefined : (tokens: number, at?: number) => ask.used?.(tokens, named, at);
       return AskAI.start({ ...ask, ...run, handoff, taken, probe, fallback, limits, fresh: ask.fresh && !acted, used }, hear);
     };
     let call = go();
@@ -337,14 +345,14 @@ export namespace AskAI {
   }
 
   export function falls(pick: Pick): Pick[] {
-    return Pick.falls(pick, pick.profile === undefined ? [] : config.OFFER.profiles?.[pick.profile] ?? [], config.OFFER.catalog);
+    return Pick.falls(pick, pick.profile === undefined ? [] : config.OFFER.profiles?.[pick.profile] ?? [], config.OFFER.catalog, config.OFFER.efforts);
   }
 
   export function same(a: Pick[], b: Pick[]): boolean {
     return a.map(Pick.label).join() === b.map(Pick.label).join();
   }
 
-  export async function nap_till_woken(ask: Ask, picks: Pick[], vendor: Vendor | null, ms: number, stopped: AbortSignal): Promise<void> {
+  export async function nap_till_woken(ask: { repick?: () => Pick }, picks: Pick[], vendor: Vendor | null, ms: number, stopped: AbortSignal): Promise<void> {
     const repicked = AskAI.repicked(ask, picks);
     try {
       const woken = AbortSignal.any([stopped, repicked.signal]);
@@ -354,7 +362,7 @@ export namespace AskAI {
     }
   }
 
-  export function repicked(ask: Ask, picks: Pick[]): { signal: AbortSignal; done: () => void } {
+  export function repicked(ask: { repick?: () => Pick }, picks: Pick[]): { signal: AbortSignal; done: () => void } {
     const moved = new AbortController();
     const reread = () => {
       if (ask.repick !== undefined && !AskAI.same(AskAI.falls(ask.repick()), picks)) {

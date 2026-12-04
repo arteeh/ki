@@ -1,6 +1,6 @@
 import { get, list, str } from "../../Json.ts";
 import type { Kind } from "./cases.ts";
-import { CONTROL, type Order } from "./server.ts";
+import { CONTROL, type Order, type UsageMode } from "./server.ts";
 
 const USE = `fake reply "text"              the next call streams this text
 fake reply --think "t" "text"  the same after 5 s of thinking, then its text "t" ("" for none; none
@@ -39,27 +39,62 @@ function flag(args: string[], name: string): string | undefined {
   return k < 0 ? undefined : args.splice(k, 2)[1];
 }
 
+const USAGE_MODES: UsageMode[] = ["none", "zero", "late", "dup", "after"];
+
+function usage_flag(args: string[]): UsageMode | undefined {
+  const raw = flag(args, "--usage");
+  if (raw === undefined) {
+    return undefined;
+  }
+  const mode = USAGE_MODES.find((m) => m === raw);
+  if (mode === undefined) {
+    throw new Error("--usage " + USAGE_MODES.join(" | "));
+  }
+  return mode;
+}
+
 function order(what: string | undefined, args: string[], reset: string | undefined): Order {
   switch (what) {
     case "reply": {
       const think = flag(args, "--think");
-      return { what, text: args.join(" "), ...(think === undefined ? {} : { think }) };
+      const usage = usage_flag(args);
+      return { what, text: args.join(" "), ...(think === undefined ? {} : { think }), ...(usage === undefined ? {} : { usage }) };
     }
     case "tool": {
       const pace = flag(args, "--pace");
       const think = flag(args, "--think");
+      const usage = usage_flag(args);
       const calls: Array<[string, unknown]> = [];
       for (let k = 0; k < args.length; k += 2) {
         calls.push([args[k], JSON.parse(args[k + 1] ?? "{}")]);
       }
-      return { what, calls, ...(pace === undefined ? {} : { pace: span(pace) }), ...(think === undefined ? {} : { think }) };
+      return { what, calls, ...(pace === undefined ? {} : { pace: span(pace) }), ...(think === undefined ? {} : { think }), ...(usage === undefined ? {} : { usage }) };
     }
     case "error": {
+      const prefix = flag(args, "--prefix");
+      const meta = flag(args, "--meta");
+      const text = flag(args, "--text");
+      const split_at = args.indexOf("--split");
+      const split = split_at >= 0;
+      if (split) {
+        args.splice(split_at, 1);
+      }
+      if (meta !== undefined && meta !== "update" && meta !== "result") {
+        throw new Error("--meta update | result");
+      }
       const kind = KINDS.find((k) => k === args[0]);
       if (kind === undefined) {
         throw new Error("fake error " + KINDS.join(" | "));
       }
-      return { what, kind, reset: Date.now() + span(reset ?? (kind === "usage-limit" ? "1h" : "60s")) };
+      return {
+        what,
+        kind,
+        reset: Date.now() + span(reset ?? (kind === "usage-limit" ? "1h" : "60s")),
+        ...(prefix === undefined ? {} : { prefix }),
+        ...(meta === undefined ? {} : { meta }),
+        ...(split ? { split } : {}),
+        ...(text === undefined ? {} : { text }),
+      };
     }
     case "stall":
       return { what, ms: span(args[0]) };

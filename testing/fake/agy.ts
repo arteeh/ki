@@ -68,16 +68,53 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
   const own = /^tools:((?:\n {2}- .*)*)/m.exec(agent)?.[1].split("\n  - ").slice(1) ?? [];
   const tools = s.mcp === "" ? [] : list(get(await mcp(s.mcp, "tools/list", {}), "tools")).map((t) => str(get(t, "name")) ?? "");
   const texts = parts.map((p) => str(get(p, "text")) ?? "").filter((t) => t !== "");
+  const history: string[] = [...texts];
   let latest = (texts.at(-1)?.replace(/<chat>[\s\S]*<\/chat>/, "").split(/^A new message from [^:\n]+:$/m).pop() ?? "").trim();
   const usage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 0 };
   for (;;) {
-    const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, latest, first: texts[0] ?? "", segs: [system, tools.join(), ...texts] }) });
+    const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, latest, first: texts[0] ?? "", segs: [system, tools.join(), ...history] }) });
     const { order, used } = (await res.json()) as { order: Order; used: { input: number; read: number; write: number } };
     if (order.what === "error") {
       if (order.kind === "usage-limit") {
         // real agy 1.5.21 sends the quota warning as normal text chunks and
         // ends with end_turn (no JSON-RPC error), keeping prior step usage if any
-        for (const text of chunks(agy_quota_warning(order.reset))) {
+        const warning = order.text ?? agy_quota_warning(order.reset);
+        const prefix = order.prefix ?? "";
+        if (order.meta === "result") {
+          if (prefix !== "") {
+            for (const text of chunks(prefix)) {
+              update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+              await Bun.sleep(15);
+            }
+          }
+          const had = usage.inputTokens + usage.cachedReadTokens > 0;
+          if (had) {
+            usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
+          }
+          send({ id, result: { stopReason: "end_turn", ...(had ? { usage } : {}), _meta: { code: 429, message: warning.trim() } } });
+          return;
+        }
+        if (order.meta === "update") {
+          if (prefix !== "") {
+            for (const text of chunks(prefix)) {
+              update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+              await Bun.sleep(15);
+            }
+          }
+          update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: warning }, _meta: { code: 429, message: warning.trim() } });
+          const had = usage.inputTokens + usage.cachedReadTokens > 0;
+          if (had) {
+            usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
+          }
+          send({ id, result: { stopReason: "end_turn", ...(had ? { usage } : {}) } });
+          return;
+        }
+        const parts_out = order.split
+          ? [...(prefix === "" ? [] : [prefix]), ...warning.match(/[\r\n]|⚠|[\uFE0E\uFE0F]|[^\r\n⚠\uFE0E\uFE0F]{1,8}/g) ?? [warning]]
+          : prefix !== ""
+            ? [prefix + warning]
+            : chunks(warning);
+        for (const text of parts_out) {
           update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
           await Bun.sleep(15);
         }
@@ -100,7 +137,13 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
     usage.inputTokens += used.input;
     usage.cachedReadTokens += used.read;
     usage.cachedWriteTokens += used.write;
-    update(sessionId, { sessionUpdate: "usage_update", used: used.input + used.read + used.write, size: ROOM });
+    const step_used = used.input + used.read + used.write;
+    const mode = order.what === "reply" || order.what === "tool" ? order.usage : undefined;
+    if (mode === undefined || mode === "dup") {
+      update(sessionId, { sessionUpdate: "usage_update", used: step_used, size: ROOM });
+    } else if (mode === "zero") {
+      update(sessionId, { sessionUpdate: "usage_update", used: 0, size: ROOM });
+    }
     if (order.what === "stall") {
       await new Promise((ok) => {
         setTimeout(ok, order.ms);
@@ -117,9 +160,13 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
       chunks(think || "Thinking it over.").forEach((text) => update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }));
     }
     if (order.what !== "tool") {
-      for (const text of chunks(order.what === "reply" ? order.text : "ok")) {
+      const reply_text = order.what === "reply" ? order.text : "ok";
+      for (const text of chunks(reply_text)) {
         update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
         await Bun.sleep(15);
+      }
+      if (mode === "after") {
+        update(sessionId, { sessionUpdate: "usage_update", used: step_used + Math.ceil(reply_text.length / 4), size: ROOM });
       }
       usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
       send({ id, result: { stopReason: "end_turn", usage } });
@@ -139,6 +186,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
         update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
         await Bun.sleep(1000);
         update(sessionId, { sessionUpdate: "tool_call_update", status: "completed", ...call });
+        history.push("search_web " + JSON.stringify({ query }), "searched " + query);
         results.push("searched " + query);
         continue;
       }
@@ -148,8 +196,12 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
       const out = await mcp(s.mcp, "tools/call", { name, arguments: raw });
       const text = list(get(out, "content")).map((c) => str(get(c, "text")) ?? "").join("\n");
       update(sessionId, { sessionUpdate: "tool_call_update", status: get(out, "isError") === true ? "failed" : "completed", ...call, content: [{ type: "content", content: { type: "text", text } }] });
+      history.push(name + " " + JSON.stringify(args), text);
       results.push(text);
       await Bun.sleep(order.pace ?? 0);
+    }
+    if (mode === "late" || mode === "dup") {
+      update(sessionId, { sessionUpdate: "usage_update", used: step_used, size: ROOM });
     }
     latest = results.join("\n");
   }

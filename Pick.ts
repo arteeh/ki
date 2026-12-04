@@ -21,8 +21,11 @@ type Model = { label: string; id: string; speeds: string[]; efforts: string[]; e
 // (#229): built by build, in the order of the user's models
 export type Catalog = Partial<Record<Vendor, Model[]>>;
 
-// efforts: the effort last used with each model (#229)
-export type Offer = { vendors: Vendor[]; models: string[]; profiles?: Record<string, Fall[]>; catalog: Catalog; efforts?: Record<string, string> };
+// efforts: the effort last used with each model (#229, #250); a string is a
+// legacy Beta 5 entry of unknown provenance, an object is an explicit choice
+export type Efforts = Record<string, string | { effort: string }>;
+
+export type Offer = { vendors: Vendor[]; models: string[]; profiles?: Record<string, Fall[]>; catalog: Catalog; efforts?: Efforts };
 
 export type Fall = { vendor: Vendor; model: Model; effort?: string; speed?: string };
 
@@ -160,14 +163,52 @@ export namespace Pick {
     return catalog[vendor]?.find((m) => m.label === label);
   }
 
+  // remembered effort for model: explicit choices always win when supported;
+  // legacy Beta 5 string entries equal to any known vendor default for this
+  // model (or on an unlisted model) are ignored so autosaves don't trump carry (#250)
+  export function saved(model: Model, efforts: Efforts, catalog?: Catalog): string | undefined {
+    if (!Object.hasOwn(efforts, model.label)) {
+      return undefined;
+    }
+    const raw = efforts[model.label];
+    const explicit = typeof raw !== "string";
+    const value = explicit ? raw.effort : raw;
+    const hit = model.efforts.find((e) => e.toLowerCase() === value.toLowerCase());
+    if (hit === undefined) {
+      return undefined;
+    }
+    if (explicit) {
+      return hit;
+    }
+    if (!model.known) {
+      return undefined;
+    }
+    const low = hit.toLowerCase();
+    const defaults = [model.effort, ...(catalog === undefined ? [] : Object.values(catalog).flatMap((ms) => ms?.filter((m) => m.label === model.label && m.known).map((m) => m.effort) ?? []))];
+    return defaults.some((d) => d.toLowerCase() === low) ? undefined : hit;
+  }
+
+  // case-insensitive resolution of a configured effort pin to the model's
+  // advertised wire spelling (or as-is for an unlisted model)
+  export function take(model: Model, effort: string): string | null {
+    if (model.efforts.length === 0) {
+      return effort === "" ? "" : null;
+    }
+    const low = effort.toLowerCase();
+    const hit = model.efforts.find((e) => e.toLowerCase() === low);
+    if (hit !== undefined) {
+      return hit;
+    }
+    return !model.known && (effort === "" || LEVELS.includes(low)) ? (effort === "" ? "" : low) : null;
+  }
+
   // on another model: keep an explicit remembered effort for it, else carry
   // the current effort to its exact or closest supported level, else its
   // vendor default (#229, #250)
-  export function on(pick: Pick, vendor: Vendor, model: Model, efforts: Record<string, string> = {}): Pick {
+  export function on(pick: Pick, vendor: Vendor, model: Model, efforts: Efforts = {}, catalog?: Catalog): Pick {
     const below = SPEEDS.slice(0, SPEEDS.indexOf(pick.speed) + 1);
     const speed = below.filter((s) => model.speeds.includes(s)).pop() ?? "slow";
-    const last = Object.hasOwn(efforts, model.label) ? efforts[model.label] : undefined;
-    const saved = last === undefined ? undefined : model.efforts.find((e) => e.toLowerCase() === last.toLowerCase());
+    const saved = Pick.saved(model, efforts, catalog);
     const effort = model.efforts.length === 0 ? ""
       : pick.model === model.label && pick.effort !== "" ? Pick.closest(model, pick.effort)
       : saved !== undefined ? saved
@@ -196,7 +237,7 @@ export namespace Pick {
   export function options(pick: Pick, move: Move, offer: Offer): Array<[string, Pick]> {
     const model = Pick.model(offer.catalog, pick.vendor, pick.model);
     const { profile: _, ...plain } = pick;
-    const all = Pick.models(offer.catalog, offer.vendors, offer.models).map(([v, m]): [string, Pick] => [m.label, Pick.on(plain, v, m, offer.efforts)]);
+    const all = Pick.models(offer.catalog, offer.vendors, offer.models).map(([v, m]): [string, Pick] => [m.label, Pick.on(plain, v, m, offer.efforts, offer.catalog)]);
     const profiles = Object.keys(offer.profiles ?? {}).flatMap((name): [string, Pick][] => {
       const on = Pick.to_profile(plain, name, offer);
       return on === null ? [] : [[name, on]];
@@ -229,7 +270,7 @@ export namespace Pick {
   export function to_model(pick: Pick, label: string, offer: Offer): Pick | null {
     const all = Pick.models(offer.catalog, offer.vendors, offer.models).filter(([, m]) => m.label === label);
     const hit = all.find(([v]) => v === pick.vendor) ?? all[0];
-    return hit === undefined ? null : Pick.on(pick, hit[0], hit[1], offer.efforts);
+    return hit === undefined ? null : Pick.on(pick, hit[0], hit[1], offer.efforts, offer.catalog);
   }
 
   export function twin(catalog: Catalog, vendor: Vendor, label: string, vendors: Vendor[]): boolean {
@@ -251,11 +292,13 @@ export namespace Pick {
     return { ...run, model: model?.label ?? run.model };
   }
 
-  export function falls(run: Pick, falls: Fall[], catalog: Catalog): Pick[] {
+  export function falls(run: Pick, falls: Fall[], catalog: Catalog, efforts: Efforts = {}): Pick[] {
     const own = { vendor: run.vendor, model: run.model, effort: run.effort, speed: run.speed };
+    const named = Pick.named(own, catalog);
     const list = falls.map((f) => {
-      const on = Pick.on(own, f.vendor, f.model);
-      return Pick.ask({ ...on, effort: f.effort ?? Pick.closest(f.model, own.effort), speed: f.speed ?? on.speed }, catalog);
+      const on = Pick.on(named, f.vendor, f.model, efforts, catalog);
+      const pin = f.effort === undefined ? undefined : Pick.take(f.model, f.effort) ?? f.effort;
+      return Pick.ask({ ...on, effort: pin ?? on.effort, speed: f.speed ?? on.speed }, catalog);
     });
     return [own, ...list].filter((p, k, all) => all.findIndex((q) => q.vendor === p.vendor && q.model === p.model) === k);
   }
@@ -265,7 +308,7 @@ export namespace Pick {
     if (first === undefined) {
       return null;
     }
-    const on = Pick.on(pick, first.vendor, first.model, offer.efforts);
+    const on = Pick.on(pick, first.vendor, first.model, offer.efforts, offer.catalog);
     return { ...on, effort: first.effort ?? on.effort, speed: first.speed ?? on.speed, profile: name };
   }
 

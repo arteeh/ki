@@ -1,4 +1,4 @@
-import { AskAI, type Ask, type Call, type End, type Event, type Parked, type Said, type Steer } from "./AskAI.ts";
+import { AskAI, type Asked, type Call, type End, type Event, type Parked, type Said, type Steer } from "./AskAI.ts";
 import type { Pick } from "./Pick.ts";
 import type { Live } from "./View.ts";
 import { err_stack, err_why } from "./Err.ts";
@@ -61,7 +61,7 @@ type InboxHooks<Q, M> = {
 
 type CallHooks<Q, M> = {
   pick   : () => Pick;
-  ask    : (run: Run<Q, M>, take: () => M[]) => Ask | null | Promise<Ask | null>;
+  ask    : (run: Run<Q, M>, take: () => M[]) => Asked | null | Promise<Asked | null>;
   ended  : (run: Run<Q, M>, end: End) => boolean | Promise<boolean>;
   on     : (run: Run<Q, M>, ev: Heard) => void;
 };
