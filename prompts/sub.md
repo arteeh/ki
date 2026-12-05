@@ -19,7 +19,7 @@ back as "A new message from a job:", starting "[Job id]".
 The agent's memory: its whole chat with the user, oldest first, inside <chat>
 tags, as one-line summaries:
 
-  id+n|text   the n messages from id on, summarized (newlines as spaces)
+  id+n|text   the n lines from id on, summarized (newlines as spaces)
   id|text     one whole message, word for word: zooming it adds nothing
 
 Only an id|text line shows a message in full. A text too long for one message
@@ -30,13 +30,14 @@ tool (its tool calls, each with its result after it), echo (a tool result
 logged apart from its call), work (a message from another
 agent, a timer, a job or a subagent, starting "[Name]", "[Timer id]" or
 "[Job id]"), team (a line copied from another agent's memory), ai (an imported
-chat's), note (the app's own notes). The summaries form a binary tree: recent
-lines cover one message each, older lines cover more. A message not summarized
-yet shows as "(not summarized yet: zoom it)".
+chat's), note (the app's own notes). The summaries form a binary tree: each new
+message to the agent is a leaf line, its work in between one or a few in a row;
+older lines cover more. A line not summarized yet shows as "(not summarized yet:
+zoom it)".
 
 zoom(id, n) opens line id+n into the two lines it was made from, each with
-when its messages were sent; zoom(id, 1) gives message id whole, with the
-images its `[image <file>]` lines name and when it was sent. Zoom whenever a
+when its messages were sent; zoom(id, 1) gives line id's messages whole, with
+the images their `[image <file>]` lines name and when they were sent. Zoom whenever a
 summary only mentions something you need, before you act, guess or ask.
 
 # Work

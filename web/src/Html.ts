@@ -177,7 +177,7 @@ function row_make(row: View.Row): string {
       if (row.n === 1) {
         return `<div class="block one" data-a="${row.id}"><div>${esc(row.text)}</div></div>`;
       }
-      const act = act_html({ $: row.rows === null ? "Open" : "Shut", id: row.id, n: row.n });
+      const act = act_html({ $: row.rows === null ? "Open" : "Shut", ref: row.ref });
       const head = `<summary${act}><span class="ic" aria-hidden="true">🧠</span><b title="${row.msgs} messages">${row.msgs}x</b><span class="arg">${esc(row.text)}</span></summary>`;
       const rows = (row.rows ?? []).map(row_html).join("");
       return `<details class="msg tool line mem"${row.rows === null ? "" : " open"} data-a="${row.id}">${head}<div class="full"><p class="call">${esc(row.full)}</p>${rows}</div></details>`;
@@ -261,7 +261,7 @@ function images_html(names: string[]): string {
 }
 
 const MODES: Array<[string, string]> = [
-  ["standard", "Each message is summarized for the agent's memory. Cheapest, good for long working sessions."],
+  ["standard", "Each message, and the agent's work between them, is summarized for its memory. Cheapest, good for long working sessions."],
   ["conversation", "Every message, including tool calls and outputs, stays word-for-word in the agent's view until you switch back. Use it for discussions. It costs more per turn."],
 ];
 

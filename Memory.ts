@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import { AskAI, type Again, type Asked, type Block, type Call, type End as Answered, type Event, type Img, type Kind, type Say } from "./AskAI.ts";
+import { tool_name } from "./Call.ts";
 import { clip_page, text_pages } from "./Clip.ts";
 import * as config from "./Config.ts";
 import { Disk } from "./Disk.ts";
@@ -28,6 +29,16 @@ export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; 
 export type Pair = { of?: string; tool?: string; result?: number };
 
 type Part = { l: number; i: number };
+
+// a leaf of the tree (#252): an incoming message's page (single), or a
+// stretch of the agent's work from character x of message a's source on,
+// to where the next leaf starts
+type Leaf = { a: number; x: number; work: boolean };
+
+// a message's source in a leaf of work: its text, each run of it up to
+// its end with the units a character weighs; tool: a call, a result: a
+// tool or echo message, as a cut goes before a call or after its result
+type Source = { text: string; runs: Array<[number, number]>; tool: boolean; result: boolean };
 
 type View = { parts: Part[]; size: number; batch: boolean; high: number };
 
@@ -94,7 +105,11 @@ type Unlogged = {
   interrupted: boolean;
 };
 
+// leaves: the tree's leaves, in order; grouped: the message the next
+// leaf starts at, all before it in a leaf
 type Tree = {
+  leaves : Leaf[];
+  grouped: number;
   nodes  : Map<number, string>;
   view   : View;
   seen   : View;
@@ -119,6 +134,12 @@ export type Memory = Logs & Chosen & Unlogged & Tree & Hooks;
 
 const NODE  = 512;
 const PART_BEGINS = 150;
+
+// a leaf of work's source, at most, in units: a character of the agent's
+// text or a call's input is one, of a tool's result a quarter (#252)
+const LEAF = 4000;
+const RESULT = 1 / 4;
+const LEAVES = "/leaves.jsonl";
 
 // a line after a message's first that reads as a line of the view or a
 // zoom ("12|", "8+4|", "12 · 2026-11-24 10:47 +01:00|")
@@ -168,7 +189,7 @@ export namespace Memory {
     const mem: Memory = {
       dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, goal: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: VIEW_HIGH }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
-      busy: new Map(), sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null,
+      leaves: [], grouped: 0, busy: new Map(), sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null,
     };
     const saved = Memory.saved(dir);
     mem.pick = saved?.pick ?? null;
@@ -193,6 +214,7 @@ export namespace Memory {
     while (Memory.message(mem, mem.count - 1)?.more) {
       mem.count -= 1;
     }
+    Memory.leaves_load(mem);
     mem.used = saved?.talk != null && saved.talk_cuts === undefined ? {} : Memory.read_used(saved?.used, mem.talk, mem.count);
     mem.talk_was = saved?.talk_was != null && typeof saved.talk_was.talk === "number"
       ? { talk: saved.talk_was.talk, cuts: Array.isArray(saved.talk_was.cuts) ? saved.talk_was.cuts.filter((n) => typeof n === "number") : [], head: typeof saved.talk_was.head === "string" ? saved.talk_was.head : null, used: Memory.read_used(saved.talk_was.used, saved.talk_was.talk, mem.count) }
@@ -208,10 +230,260 @@ export namespace Memory {
     }
     Memory.open(mem, mem.view, saved);
     Memory.open(mem, mem.seen, saved?.seen ?? saved);
-    Memory.roots(mem.count).flatMap((part) => Memory.todo(mem, part)).forEach((part) => Memory.ready(mem, part, true));
+    Memory.roots(mem.leaves.length).flatMap((part) => Memory.todo(mem, part)).forEach((part) => Memory.ready(mem, part, true));
     Memory.fit(mem);
     Memory.save(mem);
     return mem;
+  }
+
+  // the leaves laid so far; a memory from before they were kept (52) has
+  // a leaf for each of its messages' pages, as it was summarized
+  export function leaves_load(mem: Memory): void {
+    const file = mem.dir + LEAVES;
+    if (!fs.existsSync(file)) {
+      Memory.append(file, [JSON.stringify({ base: mem.count })]);
+    }
+    for (const line of Memory.lines(file)) {
+      const [base, laid, grouped] = [get(line, "base"), get(line, "l"), get(line, "g")];
+      if (typeof base === "number") {
+        mem.leaves = Array.from({ length: base }, (_, a) => ({ a, x: 0, work: false }));
+        mem.grouped = base;
+      } else if (Array.isArray(laid) && typeof grouped === "number") {
+        mem.leaves.push(...(laid as Array<[number, number, number]>).map(([a, x, w]) => ({ a, x, work: w === 1 })));
+        mem.grouped = grouped;
+      }
+    }
+    while ((mem.leaves.at(-1)?.a ?? -1) >= mem.count) {
+      mem.leaves.pop();
+    }
+    mem.grouped = Math.min(mem.grouped, mem.count);
+  }
+
+  export function lay(mem: Memory, leaves: Leaf[], grouped: number): void {
+    const j = mem.leaves.length;
+    Memory.append(mem.dir + LEAVES, [JSON.stringify({ g: grouped, l: leaves.map((leaf) => [leaf.a, leaf.x, leaf.work ? 1 : 0]) })]);
+    mem.leaves.push(...leaves);
+    mem.grouped = grouped;
+    leaves.forEach((_, k) => Memory.ready(mem, { l: 0, i: j + k }, true));
+  }
+
+  // each page of a message from outside the agent's work is a leaf as it
+  // comes, after the work before it, which its coming ends (#252)
+  export function laid(mem: Memory, ids: number[]): void {
+    const fresh: Leaf[] = [];
+    let grouped = mem.grouped;
+    for (const i of ids.filter((i) => Memory.incoming(Memory.at(mem, i)))) {
+      fresh.push(...Memory.chunks(mem, grouped, i), { a: i, x: 0, work: false });
+      grouped = i + 1;
+    }
+    if (fresh.length > 0) {
+      Memory.lay(mem, fresh, grouped);
+    }
+  }
+
+  // the work since the last leaf, as the agent's call that did it ends
+  export function close(mem: Memory): void {
+    if (mem.grouped < mem.count) {
+      Memory.lay(mem, Memory.chunks(mem, mem.grouped, mem.count), mem.count);
+      Memory.fit(mem);
+      Memory.pump(mem);
+    }
+  }
+
+  // the user's message, another agent's, a timer's, a job's, a report, the
+  // app's, an import's: none of the agent's own work
+  export function incoming(root: Root): boolean {
+    return root.imported === true || !["reply", "tool", "echo"].includes(root.kind);
+  }
+
+  // the work of messages s to e as leaves: one, or as few as hold at most
+  // LEAF units each, of about equal units, each cut nearest its share at
+  // a tool call's edge (before a call, after a result), else after a
+  // line, else anywhere, within a quarter share of it
+  export function chunks(mem: Memory, s: number, e: number): Leaf[] {
+    const starts: number[] = [];
+    const srcs: Source[] = [];
+    for (let q = s; q < e; q = Memory.pages_of(mem, q)[1]) {
+      starts.push(q);
+      srcs.push(Memory.work(mem, q));
+    }
+    if (srcs.length === 0) {
+      return [];
+    }
+    const text = srcs.map((src) => src.text).join("\n");
+    const at: number[] = [];
+    const ends: number[] = [];
+    const sums: number[] = [];
+    const units: number[] = [];
+    const run = (end: number, unit: number) => {
+      const from = ends.at(-1) ?? 0;
+      if (end > from) {
+        sums.push((sums.at(-1) ?? 0) + (end - from) * unit);
+        ends.push(end);
+        units.push(unit);
+      }
+    };
+    srcs.forEach((src, k) => {
+      at.push(k === 0 ? 0 : (ends.at(-1) ?? 0) + 1);
+      run(at[k], 1);
+      src.runs.forEach(([end, unit]) => run(at[k] + end, unit));
+    });
+    const find = (list: number[], x: number) => {
+      let [lo, hi] = [0, list.length];
+      while (lo < hi) {
+        const m = (lo + hi) >> 1;
+        [lo, hi] = list[m] < x ? [m + 1, hi] : [lo, m];
+      }
+      return lo;
+    };
+    const weight = (pos: number) => {
+      const r = find(ends, pos);
+      return r === ends.length ? sums.at(-1) ?? 0 : sums[r] - (ends[r] - pos) * units[r];
+    };
+    const place = (w: number) => {
+      const r = Math.min(find(sums, w), sums.length - 1);
+      const from = ends[r - 1] ?? 0;
+      return Math.min(ends[r], from + Math.max(0, Math.ceil((w - (sums[r - 1] ?? 0)) / units[r] - 1e-9)));
+    };
+    const total = weight(text.length);
+    const edges = at.filter((_, k) => k > 0 && (srcs[k].tool || srcs[k - 1].result));
+    const cuts = (n: number): number[] | null => {
+      const out: number[] = [];
+      let from = 0;
+      for (let left = n; left > 1; left--) {
+        const share = (total - weight(from)) / left;
+        const want = weight(from) + share;
+        const lo = Math.max(want - share / 4, total - (left - 1) * LEAF);
+        const hi = Math.min(want + share / 4, weight(from) + LEAF);
+        const fits = (pos: number) => pos > from && pos < text.length && weight(pos) >= lo - 1e-9 && weight(pos) <= hi + 1e-9;
+        const nearest = (list: number[]) => list.filter(fits).sort((x, y) => Math.abs(weight(x) - want) - Math.abs(weight(y) - want))[0];
+        const p = place(Math.min(hi, Math.max(lo, want)));
+        const k = find(edges, p);
+        const back = text.lastIndexOf("\n", p - 1);
+        const on = text.indexOf("\n", p);
+        const hard = [p, p - 1, p + 1].filter((x) => fits(x) && !(text.charCodeAt(x) >> 10 === 0x37 && text.charCodeAt(x - 1) >> 10 === 0x36));
+        const cut = nearest([edges[k - 1], edges[k]].filter((x) => x !== undefined)) ?? nearest([back, on].filter((x) => x >= 0).map((x) => x + 1)) ?? hard[0];
+        if (lo > hi || cut === undefined) {
+          return null;
+        }
+        out.push(cut);
+        from = cut;
+      }
+      return total - weight(from) <= LEAF + 1e-9 ? out : null;
+    };
+    let found: number[] | null = total <= LEAF ? [] : null;
+    for (let n = Math.ceil(total / LEAF); found === null && n <= Math.ceil(total) + 1; n++) {
+      found = cuts(n);
+    }
+    const leaves: Leaf[] = [{ a: s, x: 0, work: true }];
+    for (const pos of found ?? []) {
+      const k = find(at, pos + 1) - 1;
+      const leaf = pos - at[k] < srcs[k].text.length ? { a: starts[k], x: pos - at[k], work: true } : { a: starts[k + 1], x: 0, work: true };
+      const last = leaves[leaves.length - 1];
+      if (leaf.a !== last.a || leaf.x !== last.x) {
+        leaves.push(leaf);
+      }
+    }
+    return leaves;
+  }
+
+  // a message of the agent's work as a leaf holds it: as the view would
+  // show it, a zoom by its call alone (its line, #188), a zoom's result
+  // logged apart from its call not at all
+  export function work(mem: Memory, q: number): Source {
+    const [a, b] = Memory.pages_of(mem, q);
+    const pages = Array.from({ length: b - a }, (_, k) => Memory.at(mem, a + k));
+    const m = pages[0];
+    const [tool, result] = [m.kind === "tool", m.kind === "tool" || m.kind === "echo"];
+    if (m.line !== undefined) {
+      return { text: m.line, runs: [[m.line.length, 1]], tool, result };
+    }
+    if (m.kind === "echo" && tool_name(m.tool ?? "") === "zoom") {
+      return { text: "", runs: [], tool, result };
+    }
+    const head = m.kind + ": ";
+    const body = pages.map((p) => p.text).join("");
+    const pics = pages.flatMap((p) => p.images ?? []).map((name) => "\n[image docs/images/" + name + "]").join("");
+    const own = m.kind === "echo" ? 0 : m.result === undefined ? body.length : m.result + 1;
+    return { text: head + body + pics, runs: [[head.length + own, 1], [head.length + body.length, RESULT], [head.length + body.length + pics.length, 1]], tool, result };
+  }
+
+  // where leaf j ends: where the next one starts, or the first message in none
+  export function leaf_end(mem: Memory, j: number): Leaf {
+    return mem.leaves[j + 1] ?? { a: mem.grouped, x: 0, work: false };
+  }
+
+  // a leaf of work's source: its messages', from where it starts to where
+  // the next leaf does, a line each
+  export function worked(mem: Memory, j: number): string {
+    const { a, x } = mem.leaves[j];
+    const end = Memory.leaf_end(mem, j);
+    const pieces: string[] = [];
+    for (let q = a; q < end.a || (q === end.a && end.x > 0); q = Memory.pages_of(mem, q)[1]) {
+      const text = Memory.work(mem, q).text;
+      pieces.push(text.slice(q === a ? x : 0, q === end.a ? end.x : text.length));
+    }
+    return pieces.filter((piece) => piece !== "").join("\n");
+  }
+
+  // the message a leaf is, if it is one, whole: an incoming one's page,
+  // or one message of work
+  export function leaf_root(mem: Memory, j: number): Root | null {
+    const leaf = mem.leaves[j] as Leaf | undefined;
+    if (leaf === undefined) {
+      return null;
+    }
+    const end = Memory.leaf_end(mem, j);
+    return !leaf.work || (leaf.x === 0 && end.x === 0 && end.a === leaf.a + 1) ? Memory.message(mem, leaf.a) : null;
+  }
+
+  // a leaf's source as a message shows it, with no word of its page
+  export function leaf_text(mem: Memory, j: number): string {
+    const leaf = mem.leaves[j];
+    return leaf.work ? Memory.worked(mem, j) : Memory.show(Memory.without_lead(Memory.at(mem, leaf.a)));
+  }
+
+  // the pages [a, b) a leaf holds some of
+  export function leaf_pages(mem: Memory, j: number): [number, number] {
+    const end = Memory.leaf_end(mem, j);
+    return [mem.leaves[j].a, end.x > 0 ? Memory.pages_of(mem, end.a)[1] : end.a];
+  }
+
+  export function leaf_images(mem: Memory, j: number): Img[] {
+    const [a, b] = Memory.leaf_pages(mem, j);
+    return Array.from({ length: b - a }, (_, k) => Memory.images(mem, a + k)).flat();
+  }
+
+  // the leaves that hold all before message i: those that start before it
+  export function leaf_at(mem: Memory, i: number): number {
+    let [lo, hi] = [0, mem.leaves.length];
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      [lo, hi] = mem.leaves[m].a < i ? [m + 1, hi] : [lo, m];
+    }
+    return lo;
+  }
+
+  // the leaf message i starts in, past the last one while it is in none
+  export function leaf_of(mem: Memory, i: number): number {
+    if (i >= mem.grouped) {
+      return mem.leaves.length;
+    }
+    const j = Memory.leaf_at(mem, i);
+    return mem.leaves[j]?.a === i && mem.leaves[j].x === 0 ? j : j - 1;
+  }
+
+  // the first page of the messages that start in leaf j on: the chat page
+  // shows a message under the leaf it starts in
+  export function leaf_page(mem: Memory, j: number): number {
+    const leaf = mem.leaves[j] as Leaf | undefined;
+    return leaf === undefined ? mem.grouped : leaf.x === 0 ? leaf.a : Memory.pages_of(mem, leaf.a)[1];
+  }
+
+  // the pages [a, b) of the messages that start in a part
+  export function part_pages(mem: Memory, part: Part): [number, number] {
+    const [a, z] = Memory.span(part);
+    return [Memory.leaf_page(mem, a), Memory.leaf_page(mem, z + 1)];
   }
 
   export function read_used(raw: unknown, talk: number | null, count: number): Record<string, Used> {
@@ -237,7 +509,7 @@ export namespace Memory {
 
   export function open(mem: Memory, view: View, kept: Kept | null): void {
     const keys = kept === null ? null : new Set(kept.parts.map(([l, i]) => Memory.slot(l, i)));
-    view.parts = Memory.roots(mem.count).flatMap((part) => Memory.down(mem, part, keys));
+    view.parts = Memory.roots(mem.leaves.length).flatMap((part) => Memory.down(mem, part, keys));
     view.size = view.parts.reduce((n, part) => n + Memory.size(mem, part), 0);
     view.batch = kept?.batch ?? false;
   }
@@ -492,7 +764,7 @@ export namespace Memory {
     Memory.log(mem, "main", roots);
     mem.open += roots.length - ids.length;
     mem.count += ids.length;
-    ids.forEach((i) => Memory.ready(mem, { l: 0, i }, true));
+    Memory.laid(mem, ids);
     Memory.fit(mem, true);
     Memory.pump(mem);
     return roots;
@@ -681,8 +953,9 @@ export namespace Memory {
   // a team message waits for its line from the agent's memory (fill)
   export function source(mem: Memory, l: number, i: number): string | null {
     if (l === 0) {
-      const root = Memory.message(mem, i);
-      return root === null ? null : root.line ?? (root.kind === "team" ? null : Memory.part_of(mem, i) + Memory.show(Memory.without_lead(root)));
+      const leaf = mem.leaves[i] as Leaf | undefined;
+      const root = leaf === undefined || leaf.work ? null : Memory.message(mem, leaf.a);
+      return leaf?.work === true ? Memory.worked(mem, i) : root === null ? null : root.line ?? (root.kind === "team" ? null : Memory.part_of(mem, root.i) + Memory.show(Memory.without_lead(root)));
     }
     const [a, b] = Memory.halves({ l, i }).map((half) => Memory.node(mem, half));
     return a === null || b === null ? null : Memory.flat(a) + "\n" + Memory.flat(b);
@@ -730,12 +1003,19 @@ export namespace Memory {
   }
 
   export function first(mem: Memory, k = 0, side = 0): number {
-    return (mem.ready[side][0] ?? [])[k] ?? mem.count;
+    return (mem.ready[side][0] ?? [])[k] ?? mem.leaves.length;
   }
 
+  // whether the leaves before message end are summarized
+  export function built_to(mem: Memory, end: number): boolean {
+    return Memory.first(mem) >= Memory.leaf_at(mem, end);
+  }
+
+  // the leaves before message end not summarized yet
   export function unbuilt(mem: Memory, end: number): number {
     const queue = mem.ready[0][0] ?? [];
-    const k = queue.findIndex((i) => i >= end);
+    const leaves = Memory.leaf_at(mem, end);
+    const k = queue.findIndex((i) => i >= leaves);
     return k < 0 ? queue.length : k;
   }
 
@@ -753,7 +1033,7 @@ export namespace Memory {
 
   export function side(mem: Memory, l: number, i: number): number {
     const last = (i + 1) * 2 ** l - 1;
-    const side = mem.sides.get(last) ?? (Memory.message(mem, last)?.imported === true ? 1 : 0);
+    const side = mem.sides.get(last) ?? (Memory.message(mem, mem.leaves[last]?.a ?? -1)?.imported === true ? 1 : 0);
     mem.sides.set(last, side);
     return side;
   }
@@ -831,7 +1111,7 @@ export namespace Memory {
 
   // a message's line, made in another memory (a tag on it may go over NODE)
   export function fill(mem: Memory, i: number, text: string): void {
-    if (mem.done || Memory.built(mem, 0, i) || Memory.message(mem, i) === null) {
+    if (mem.done || Memory.built(mem, 0, i) || Memory.leaf_root(mem, i) === null) {
       return;
     }
     Memory.store(mem, [{ l: 0, i, text }]);
@@ -849,7 +1129,7 @@ export namespace Memory {
   export async function build(mem: Memory, l: number, i: number, text: string): Promise<void> {
     const task = { text: Memory.task(mem, l, i) + text + "\n</input>", mark: false };
     const upto = Math.min(Memory.ctx(l, i), Memory.first(mem, 0, Memory.side(mem, l, i)));
-    const blocks = [...Memory.view(mem, upto, Memory.last(mem, Memory.before(mem.seen.parts, upto), config.COMPACTOR_CONTEXT)), task];
+    const blocks = [...Memory.blocks(mem, upto, Memory.last(mem, Memory.before(mem.seen.parts, upto), config.COMPACTOR_CONTEXT)), task];
     const { lines, end } = await Memory.ask_till_fits(mem, l, i, blocks);
     if (lines.length === 0 && Memory.cut_short(end)) {
       throw new Error(end.text);
@@ -972,8 +1252,8 @@ export namespace Memory {
     let changed = false;
     const sides = [0, 1].filter((side) => mem.hold[side] === null).map((side) => Memory.first(mem, 0, side));
     mem.seen.high = config.COMPACTOR_CONTEXT;
-    Memory.reach(mem, mem.view, mem.count);
-    Memory.reach(mem, mem.seen, Math.min(mem.count, ...sides));
+    Memory.reach(mem, mem.view, mem.leaves.length);
+    Memory.reach(mem, mem.seen, Math.min(mem.leaves.length, ...sides));
     for (const view of [mem.view, mem.seen]) {
       if (view === mem.view && (mem.talk !== null || mem.talk_was !== null)) {
         continue;
@@ -1093,7 +1373,7 @@ export namespace Memory {
   export function settle(mem: Memory, end: number, signal: AbortSignal): Promise<string | null> {
     return new Promise((resolve) => {
       const check = () => {
-        const built = Memory.first(mem) >= end;
+        const built = Memory.built_to(mem, end);
         const why = signal.aborted ? "Stopped." : built ? null : mem.hold[0];
         if (built || why !== null) {
           mem.wait.delete(check);
@@ -1141,7 +1421,7 @@ export namespace Memory {
   export function is_whole(mem: Memory, i: number, node: string): boolean {
     let whole = mem.whole.get(i);
     if (whole === undefined) {
-      const root = Memory.bytes(node) <= NODE ? Memory.message(mem, i) : null;
+      const root = Memory.bytes(node) <= NODE ? Memory.leaf_root(mem, i) : null;
       whole = root !== null && Memory.alone(root) && root.line === undefined && node === Memory.show(root) && !LISTED.test(node);
       mem.whole.set(i, whole);
     }
@@ -1159,14 +1439,14 @@ export namespace Memory {
   // line yet is its start (#168)
   export function tail(mem: Memory, n: number): string[] {
     const out: string[] = [];
-    for (let [end, l] = [mem.count, -1]; out.length < n && end > 0; ) {
+    for (let [end, l] = [mem.leaves.length, -1]; out.length < n && end > 0; ) {
       let up = l + 1;
       while (up > 0 && (end % 2 ** up !== 0 || Memory.node(mem, { l: up, i: end / 2 ** up - 1 }) === null)) {
         up--;
       }
       const part = { l: up, i: end / 2 ** up - 1 };
       const node = Memory.node(mem, part);
-      out.push(node === null ? Memory.line(part, Memory.cut(Memory.flat(Memory.show(Memory.without_lead(Memory.at(mem, end - 1)))))) : Memory.entry(mem, part, node));
+      out.push(node === null ? Memory.line(part, Memory.cut(Memory.flat(Memory.leaf_text(mem, end - 1)))) : Memory.entry(mem, part, node));
       [end, l] = [end - 2 ** up, up];
     }
     return out.reverse();
@@ -1189,10 +1469,13 @@ export namespace Memory {
     return parts.slice(k);
   }
 
+  // the view before message end
   export function view(mem: Memory, end = mem.count, parts = mem.view.parts, talk: number | null = null, cuts: number[] = [], head: string | null = null): Block[] {
-    if (talk !== null) {
-      return Memory.talking(mem, end, parts, talk, cuts, head);
-    }
+    return talk !== null ? Memory.talking(mem, end, parts, talk, cuts, head) : Memory.blocks(mem, Memory.leaf_at(mem, end), parts);
+  }
+
+  // the view of the parts before leaf end
+  export function blocks(mem: Memory, end: number, parts: Part[]): Block[] {
     const lines = Memory.before(parts, end).filter((part) => Memory.built(mem, part.l, part.i)).map((part) => Memory.entry(mem, part, Memory.text(mem, part)) + "\n");
     const whole = Math.floor(lines.length / BLOCK);
     const blocks: Block[] = [{ text: "<chat>\n", mark: whole === 0 }];
@@ -1204,12 +1487,12 @@ export namespace Memory {
   }
 
   export function talk_prefix(mem: Memory, end: number, parts: Part[], talk: number): string {
-    const before = parts.flatMap((part) => Memory.upto(mem, part, Math.min(talk, end)));
+    const before = parts.flatMap((part) => Memory.upto(mem, part, Memory.leaf_at(mem, Math.min(talk, end))));
     const lines = before.flatMap((part) => {
       const text = Memory.node(mem, part);
       return text === null ? [] : [Memory.entry(mem, part, text) + "\n"];
     });
-    return "<chat>\n" + lines.join("") + Prompts.prompt("talking", { id: String(talk) }) + "\n";
+    return "<chat>\n" + lines.join("") + Prompts.prompt("talking", { id: String(Memory.leaf_of(mem, talk)) }) + "\n";
   }
 
   export function talking(mem: Memory, end: number, parts: Part[], talk: number, cuts: number[], head: string | null = null): Block[] {
@@ -1244,9 +1527,13 @@ export namespace Memory {
     return Memory.halves(part).flatMap((half) => Memory.upto(mem, half, end));
   }
 
+  // a message whole, under the id of the leaf it starts in: bare if it is
+  // that leaf, whole
   export function talk_line(mem: Memory, i: number): string {
     const root = Memory.at(mem, i);
-    return (Memory.alone(root) ? String(i) : Memory.ref({ l: 0, i })) + "|" + Memory.show(root).replace(/<\/chat>/gi, "<\\/chat>");
+    const j = Memory.leaf_of(mem, i);
+    const whole = Memory.alone(root) && Memory.leaf_root(mem, j)?.i === i;
+    return (whole ? String(j) : Memory.ref({ l: 0, i: j })) + "|" + Memory.show(root).replace(/<\/chat>/gi, "<\\/chat>");
   }
 
   export function talk_room(input: number): number {
@@ -1281,17 +1568,28 @@ export namespace Memory {
 
   export function part(mem: Memory, id: number, n: number): Part | null {
     const l = Math.log2(n);
-    const ok = Number.isInteger(id) && Number.isInteger(l) && id >= 0 && id % n === 0 && id + n <= mem.count;
+    const ok = Number.isInteger(id) && Number.isInteger(l) && id >= 0 && id % n === 0 && id + n <= mem.leaves.length;
     return ok ? { l, i: id / n } : null;
   }
 
+  // the part a ref (id+n) names
+  export function part_of_ref(mem: Memory, ref: string): Part | null {
+    const [id, n] = ref.split("+").map(Number);
+    return Memory.part(mem, id, n);
+  }
+
+  // a leaf whole, as it was summarized: an incoming page, or its work
   export function zoom(mem: Memory, id: number, n: number, at: number): string {
     const part = Memory.part(mem, id, n);
-    const root = n === 1 ? Memory.message(mem, id) : null;
+    const leaf = part === null || n !== 1 ? null : mem.leaves[id];
     if (part === null) {
-      const roots = Memory.roots(mem.count).map((root) => Memory.ref(root)).join(", ");
+      const roots = Memory.roots(mem.leaves.length).map((root) => Memory.ref(root)).join(", ");
       return "No line " + id + "+" + n + ": n is a power of 2, id a multiple of n. The tree's roots: " + roots + ".";
     }
+    if (leaf?.work === true) {
+      return id + " · " + Memory.span_when(mem, part) + "|" + clip_page(Memory.worked(mem, id), at);
+    }
+    const root = leaf === null ? null : Memory.at(mem, leaf.a);
     if (root !== null) {
       const images = at === 0 ? root.images : undefined;
       return id + " · " + Memory.when(root.date) + "|" + Memory.show({ ...root, text: clip_page(root.text, at), images });
@@ -1304,8 +1602,14 @@ export namespace Memory {
   }
 
   export function span_when(mem: Memory, part: Part): string {
-    const [a, b] = Memory.span(part);
+    const [a, b] = Memory.span_pages(mem, part);
     return Memory.when(Memory.at(mem, a).date, a === b ? undefined : Memory.at(mem, b).date);
+  }
+
+  // the first and last page a part holds some of
+  export function span_pages(mem: Memory, part: Part): [number, number] {
+    const [a, z] = Memory.span(part);
+    return [mem.leaves[a].a, Memory.leaf_pages(mem, z)[1] - 1];
   }
 
   // when messages were sent: one's minute, or the first's and the last's,
@@ -1325,34 +1629,40 @@ export namespace Memory {
     return x.day + " " + x.time + (x.zone === y.zone ? "" : " " + x.zone) + " – " + end;
   }
 
+  // the page the turn on view starts at: its last user's or work message
+  // whole in the view, else its first, else the first in no leaf
   export function turn(mem: Memory): number {
     const whole = mem.view.parts.slice(mem.view.parts.findLastIndex((part) => part.l > 0) + 1);
-    const user = whole.findLast((part) => ["user", "work"].includes(Memory.message(mem, part.i)?.kind ?? ""));
-    return (user ?? whole[0])?.i ?? mem.count;
+    const user = whole.findLast((part) => !mem.leaves[part.i].work && ["user", "work"].includes(Memory.message(mem, mem.leaves[part.i].a)?.kind ?? ""));
+    const part = user ?? whole[0];
+    return part === undefined ? mem.grouped : Memory.leaf_page(mem, part.i);
   }
 
   export function levels(mem: Memory): number[] {
-    return Array.from({ length: mem.count.toString(2).length }, (_, l) => l);
+    return Array.from({ length: mem.leaves.length.toString(2).length }, (_, l) => l);
   }
 
   export function meta(mem: Memory): { count: number; has: string[]; parts: [number, number][]; view: { h: string; t: string }[] } {
-    const index = Memory.pread(Memory.fd(mem, mem.dir + "/tree.index"), 0, 2 * mem.count * SLOT);
+    const count = mem.leaves.length;
+    const index = Memory.pread(Memory.fd(mem, mem.dir + "/tree.index"), 0, 2 * count * SLOT);
     const built = (at: number) => at + SLOT <= index.length && index.readUInt32LE(at + 8) !== 0;
-    const has = Memory.levels(mem).map((l) => Array.from({ length: Math.floor(mem.count / 2 ** l) }, (_, i) => (built(Memory.slot(l, i) * SLOT) ? 1 : 0)).join(""));
+    const has = Memory.levels(mem).map((l) => Array.from({ length: Math.floor(count / 2 ** l) }, (_, i) => (built(Memory.slot(l, i) * SLOT) ? 1 : 0)).join(""));
     const view = mem.view.parts.map((part) => Memory.card(mem, part.l, part.i) ?? { h: "LVL" + part.l + " #" + part.i, t: Prompts.prompt("not-summarized") });
-    return { count: mem.count, has, parts: mem.view.parts.map((part) => [part.l, part.i]), view };
+    return { count, has, parts: mem.view.parts.map((part) => [part.l, part.i]), view };
   }
 
+  // a node of the tree, or (l -1) a leaf's source, as the tree page shows it
   export function card(mem: Memory, l: number, i: number): { h: string; t: string; k?: string } | null {
-    const root = l === -1 ? Memory.message(mem, i) : null;
-    const part = Number.isInteger(l) && l >= 0 ? Memory.part(mem, i * 2 ** l, 2 ** l) : null;
-    const text = root?.text ?? (part && Memory.node(mem, part));
-    if (typeof text !== "string") {
+    const root = l === -1 && Number.isInteger(i) && i >= 0 && i < mem.leaves.length ? Memory.at(mem, mem.leaves[i].a) : null;
+    const part = Number.isInteger(l) && l >= 0 ? Memory.part(mem, i * 2 ** l, 2 ** l) : root === null ? null : { l: 0, i };
+    const text = root !== null ? Memory.leaf_text(mem, i) : part && Memory.node(mem, part);
+    if (part === null || typeof text !== "string") {
       return null;
     }
-    const [a, b] = part === null ? [i, i] : Memory.span(part);
-    const when = Memory.when(Memory.at(mem, a).date, a === b ? undefined : Memory.at(mem, b).date, true);
-    const head = root === null ? ["LVL" + l + " #" + a + (a === b ? "" : "-" + b), when, Memory.bytes(text) + " B"] : ["ROOT #" + i, when, root.kind, root.size + " B"];
+    const [a, b] = Memory.span(part);
+    const [x, y] = Memory.span_pages(mem, part);
+    const when = Memory.when(Memory.at(mem, x).date, x === y ? undefined : Memory.at(mem, y).date, true);
+    const head = root === null ? ["LVL" + l + " #" + a + (a === b ? "" : "-" + b), when, Memory.bytes(text) + " B"] : ["ROOT #" + i, when, root.kind, Memory.bytes(text) + " B"];
     return { h: head.join(" · "), t: text, k: root?.kind };
   }
 

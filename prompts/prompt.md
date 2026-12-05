@@ -13,7 +13,7 @@ followed by "Turn:" and the new messages, each after a line saying who sent it:
 Your memory: the whole chat between you and the user, oldest first, inside
 <chat> tags, as one-line summaries:
 
-  id+n|text   the n messages from id on, summarized (newlines as spaces)
+  id+n|text   the n lines from id on, summarized (newlines as spaces)
   id|text     one whole message, word for word: zooming it adds nothing
 
 Each message has a kind:
@@ -29,16 +29,20 @@ Each message has a kind:
 - ai: another AI's replies and tool calls, from an imported chat; not yours
 - note: the app's own notes, and memories from before this chat
 
-The summaries form a binary tree: each message is compressed into a line (a
-short message is its own line), then adjacent lines are merged in pairs, again
-and again. So recent lines cover one message each, and older lines cover more. A
-message not summarized yet shows as "(not summarized yet: zoom it)". A text too
-long for one message is split over several in a row.
+The summaries form a binary tree. Its leaves are lines: each new message to you
+is one; your work in between (replies, and tool calls with their results) is one
+line, or a few in a row when long, a zoom's result left out (memory holds it
+already); older memory has a line for each message. A short leaf is its own
+text, else it is compressed. Then adjacent lines are merged in pairs, again and
+again. So recent lines cover a message or a stretch of work each, and older lines
+cover more. A line not summarized yet shows as "(not summarized yet: zoom it)". A
+text too long for one message is split over several in a row.
 
 Tools:
 - zoom(id, n) opens line id+n into the two lines it was made from, each
   with when its messages were sent;
-- zoom(id, 1) gives message id whole, with its images and when it was sent
+- zoom(id, 1) gives line id's messages whole, as it was made from them, with
+  their images and when they were sent
 
 # Turns
 

@@ -67,7 +67,8 @@ type Eye = { parts: Part[]; from: number };
 type Check = { call: Call; goal: string };
 
 type Kept  = { a: number; b: number; said: number; spent: number };
-type Batch = Kept & { micros: number[][]; open: number[]; left: number; all: number };
+// from: the leaf the import's first page is
+type Batch = Kept & { from: number; micros: number[][]; open: number[]; left: number; all: number };
 
 // id: its agent's, also its name at the tools and its scratch folder's
 // (who)
@@ -546,6 +547,7 @@ namespace Chat {
   }
 
   export function finish(chat: Chat): void {
+    Memory.close(chat.mem);
     chat.fresh = true;
     Chat.live(chat, chat.main, []);
     Chat.phone(chat, true);
@@ -667,7 +669,9 @@ namespace Chat {
     return ask;
   }
 
+  // the work of the call that ended goes into memory (#252)
   export async function ended(chat: Chat, end: End): Promise<boolean> {
+    Memory.close(chat.mem);
     const main = chat.main;
     const halt = main.halt;
     const turn_talk = chat.turn_talk;
@@ -708,12 +712,9 @@ namespace Chat {
 
   export function check(chat: Chat, goal: string): Check {
     const mem  = chat.mem;
-    const at   = Memory.whole(mem, 0);
-    const tail = Array.from({ length: mem.count - at }, (_, k) => at + k).map((i) => {
-      const msg = Memory.at(mem, i);
-      return Memory.line({ l: 0, i }, msg.kind + ": " + msg.text) + "\n";
-    });
-    const blocks = [...Memory.view(mem, at, Memory.fitted(mem)), ...Chat.leader_block(chat.leader), { text: tail.join("") + "\n" + Prompts.prompt("goal-ask") + "\n\n" + goal, mark: true }];
+    const at   = Memory.leaf_at(mem, Memory.whole(mem, 0));
+    const tail = Array.from({ length: mem.leaves.length - at }, (_, k) => at + k).map((j) => Memory.line({ l: 0, i: j }, Memory.leaf_text(mem, j)) + "\n");
+    const blocks = [...Memory.blocks(mem, at, Memory.fitted(mem)), ...Chat.leader_block(chat.leader), { text: tail.join("") + "\n" + Prompts.prompt("goal-ask") + "\n\n" + goal, mark: true }];
     return { call: AskAI.ask({ ...Chat.share(chat, { system: Prompts.prompt("goal", { Name: Chat.name(chat) }) }), blocks, no_wait: true, limits: Chat.limits(chat), who: "goal" }, () => {}), goal };
   }
 
@@ -1618,10 +1619,11 @@ namespace Chat {
 
   export function batch(chat: Chat, { a, b, said, spent }: Kept): Batch {
     const sizes = Array.from({ length: b - a }, (_, k) => Memory.message(chat.mem, a + k)?.size ?? 0);
-    const micros = Import.import_guess(a, sizes);
-    const batch = { a, b, said, spent, micros, open: micros.map((level) => level.length), left: micros.flat().reduce((x, y) => x + y, 0), all: 0 };
+    const from = Memory.leaf_at(chat.mem, a);
+    const micros = Import.import_guess(from, sizes);
+    const batch = { a, b, said, spent, from, micros, open: micros.map((level) => level.length), left: micros.flat().reduce((x, y) => x + y, 0), all: 0 };
     batch.all = Chat.time(batch);
-    micros.forEach((level, l) => level.forEach((_, j) => Memory.node(chat.mem, { l, i: Math.floor(a / 2 ** l) + j }) !== null && Chat.built(batch, l, j)));
+    micros.forEach((level, l) => level.forEach((_, j) => Memory.node(chat.mem, { l, i: Math.floor(from / 2 ** l) + j }) !== null && Chat.built(batch, l, j)));
     return batch;
   }
 
@@ -1724,12 +1726,11 @@ namespace Chat {
 
   export function made(chat: Chat, l: number, i: number): void {
     if (chat.batch !== null) {
-      Chat.built(chat.batch, l, i - Math.floor(chat.batch.a / 2 ** l));
+      Chat.built(chat.batch, l, i - Math.floor(chat.batch.from / 2 ** l));
     }
-    const [a] = Memory.span({ l, i });
     for (const sock of chat.socks) {
-      if (sock.data.seen.has(a + "+" + 2 ** l)) {
-        Chat.know(chat, sock, a, 2 ** l);
+      if (sock.data.seen.has("leaves " + Memory.ref({ l, i }))) {
+        Chat.know(chat, sock, { l, i });
       }
     }
   }
@@ -1739,13 +1740,13 @@ namespace Chat {
   export function copies(): void {
     for (const chat of Main.chats.values()) {
       for (const at of chat.mem.ready.flatMap((side) => side[0] ?? [])) {
-        const m = Memory.message(chat.mem, at);
+        const m = Memory.leaf_root(chat.mem, at);
         if (m?.kind !== "team") {
           continue;
         }
         const from = m.from === undefined ? undefined : Main.chats.get(m.from);
         const root = from === undefined || m.copy === undefined ? null : Memory.message(from.mem, m.copy);
-        const line = from === undefined || root === null ? null : Memory.node(from.mem, { l: 0, i: root.i }) ?? Memory.cut(Memory.show(root));
+        const line = from === undefined || root === null ? null : Memory.node(from.mem, { l: 0, i: Memory.leaf_of(from.mem, root.i) }) ?? Memory.cut(Memory.show(root));
         Memory.fill(chat.mem, at, line === null ? m.text : m.text + " " + Memory.flat(line));
       }
     }
@@ -1933,11 +1934,11 @@ namespace Chat {
       return "";
     }
     if (chat.sums !== null) {
-      return Memory.first(chat.mem) < chat.sums.from ? SUMMARIES : "";
+      return Memory.built_to(chat.mem, chat.sums.from) ? "" : SUMMARIES;
     }
     const from = Chat.from(chat);
     const upto = chat.mem.talk === null ? from : chat.mem.talk_head !== null ? 0 : Math.min(from, chat.mem.talk);
-    return Memory.first(chat.mem) < upto ? SUMMARIES : "";
+    return Memory.built_to(chat.mem, upto) ? "" : SUMMARIES;
   }
 
   export function offer(chat: Chat): void {
@@ -2056,16 +2057,16 @@ namespace Chat {
         }
         return {};
       }
+      // what an opened fold holds: its halves
       case "zoom": {
-        if (!Array.isArray(msg.part)) {
-          throw new Error("A zoom has no part.");
+        const ref = text_of(msg.ref);
+        const part = Memory.part_of_ref(chat.mem, ref);
+        if (part === null || part.l === 0) {
+          throw new Error("No fold " + ref + ".");
         }
-        const [id, n] = msg.part.map(Number);
-        if (n > 1 && Memory.part(chat.mem, id, n) !== null) {
-          const parts: Part[] = [[id, n / 2], [id + n / 2, n / 2]];
-          Chat.teach(chat, sock, parts);
-          Chat.send(sock, { $: "zoom", id, n, parts });
-        }
+        const parts = Memory.halves(part).flatMap((half) => Chat.web_part(chat.mem, half));
+        Chat.teach(chat, sock, parts);
+        Chat.send(sock, { $: "zoom", ref, parts });
         return {};
       }
     }
@@ -2268,24 +2269,33 @@ namespace Chat {
     Memory.log(chat.mem, "main", [{ act: id, ...rec }]);
   }
 
+  // a part of the tree as the chat page has it (#252): a leaf as the pages
+  // of the messages that start in it, each whole, a merged one as those
+  // pages under its ref, a fold; none if no message starts in it
+  export function web_part(mem: Memory, part: { l: number; i: number }): Part[] {
+    const [a, b] = Memory.part_pages(mem, part);
+    return part.l === 0 ? Array.from({ length: b - a }, (_, k): Part => [a + k, 1]) : b > a ? [[a, b - a, Memory.ref(part)]] : [];
+  }
+
   export function eye(mem: Memory, from: number): Eye {
-    const parts = Memory.before(mem.view.parts, from).map((part): Part => [Memory.span(part)[0], 2 ** part.l]);
+    const parts = Memory.before(mem.view.parts, Memory.leaf_at(mem, from)).flatMap((part) => Chat.web_part(mem, part));
     return { parts, from };
   }
 
-  export function import_cover(chat: Chat, count: number): [number, number] {
+  export function import_cover(chat: Chat): [number, number] {
+    const mem = chat.mem;
     const [a, hi] = chat.batch === null ? [0, 0] : [chat.batch.a, chat.batch.b];
-    const root = Memory.roots(count).find((part) => Memory.span(part)[1] >= a);
-    const lo = root === undefined ? a : Memory.span(root)[0];
+    const root = Memory.roots(mem.leaves.length).find((part) => Memory.part_pages(mem, part)[1] > a);
+    const lo = root === undefined ? a : Memory.part_pages(mem, root)[0];
     const near = chat.eye.parts.filter(([id, n]) => id < hi && id + n > lo);
     return [Math.min(lo, ...near.map(([id]) => id)), Math.max(hi, ...near.map(([id, n]) => id + n))];
   }
 
   export function show(chat: Chat, sock: To): void {
     const [from, count] = [chat.eye.from, chat.mem.count];
-    const cover = Chat.import_cover(chat, count);
+    const cover = Chat.import_cover(chat);
     const eye = chat.eye.parts.filter(([id, n]) => id + n <= cover[0] || id >= cover[1]);
-    const tree = Memory.roots(count).flatMap((part) => Chat.blocks(part, cover));
+    const tree = Memory.roots(chat.mem.leaves.length).flatMap((part) => Chat.blocks(chat.mem, part, cover));
     const ids = (a: number, b: number) => Array.from({ length: Math.max(0, b - a) }, (_, k): Part => [a + k, 1]);
     const raw = [...ids(from, cover[0]), ...ids(Math.max(from, cover[1]), count)];
     const parts = [...eye, ...tree, ...raw].sort((x, y) => x[0] - y[0]);
@@ -2294,23 +2304,24 @@ namespace Chat {
     Chat.send(sock, { $: "view", parts, turn: from });
   }
 
-  export function blocks(part: { l: number; i: number }, [a, b]: [number, number]): Part[] {
-    const [first, last] = Memory.span(part);
-    if (last < a || first >= b) {
+  export function blocks(mem: Memory, part: { l: number; i: number }, [a, b]: [number, number]): Part[] {
+    const [first, end] = Memory.part_pages(mem, part);
+    if (end <= a || first >= b) {
       return [];
     }
-    if (first >= a && last < b) {
-      return [[first, 2 ** part.l]];
+    if ((first >= a && end <= b) || part.l === 0) {
+      return Chat.web_part(mem, part);
     }
-    return Memory.halves(part).flatMap((half) => Chat.blocks(half, [a, b]));
+    return Memory.halves(part).flatMap((half) => Chat.blocks(mem, half, [a, b]));
   }
 
   // a page of a message split in memory goes as the whole message, under
   // its first page's id, with how many pages it has (#151)
   export function teach(chat: Chat, sock: To, parts: Part[]): void {
     const starts: number[] = [];
-    for (const [id, n] of parts.filter(([id, n]) => !sock.data.seen.has(id + "+" + n))) {
-      sock.data.seen.add(id + "+" + n);
+    const key = ([id, n, ref]: Part) => (ref === undefined ? id + "+" + n : "leaves " + ref);
+    for (const [id, n, ref] of parts.filter((part) => !sock.data.seen.has(key(part)))) {
+      sock.data.seen.add(key([id, n, ref]));
       const [a, b] = n === 1 ? Memory.pages_of(chat.mem, id) : [0, 0];
       if (n === 1 && !sock.data.seen.has("whole " + a)) {
         sock.data.seen.add("whole " + a);
@@ -2321,7 +2332,12 @@ namespace Chat {
         const images = pages.flatMap((p) => p.images ?? []);
         Chat.send(sock, { $: "know", whole: { [a]: { kind: m.kind, ...said, date: m.date, images, of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}) } } });
       }
-      Chat.know(chat, sock, id, n);
+      // a fold's summary, or a team copy's line under its page
+      const team = ref === undefined && Memory.message(chat.mem, id)?.kind === "team" ? { l: 0, i: Memory.leaf_of(chat.mem, id) } : null;
+      const part = ref === undefined ? team : Memory.part_of_ref(chat.mem, ref);
+      if (part !== null) {
+        Chat.know(chat, sock, part, ref ?? id + "+" + n);
+      }
     }
     Chat.noted_to(chat, sock, starts);
   }
@@ -2342,10 +2358,10 @@ namespace Chat {
   }
 
 
-  export function know(chat: Chat, sock: To, id: number, n: number): void {
-    const text = Memory.node(chat.mem, { l: Math.log2(n), i: id / n });
+  export function know(chat: Chat, sock: To, part: { l: number; i: number }, key = Memory.ref(part)): void {
+    const text = Memory.node(chat.mem, part);
     if (text !== null) {
-      Chat.send(sock, { $: "know", nodes: { [id + "+" + n]: { text, to: Memory.at(chat.mem, id + n - 1).date } } });
+      Chat.send(sock, { $: "know", nodes: { [key]: { text, to: Memory.at(chat.mem, Memory.span_pages(chat.mem, part)[1]).date } } });
     }
   }
 

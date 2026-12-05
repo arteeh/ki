@@ -8,7 +8,9 @@ import type { Bg, Job } from "./Machine.ts";
 import type { How, Row as SubRow } from "./Sub.ts";
 import { rec } from "./Json.ts";
 
-export type Part = [number, number];
+// the pages [id, id + n) of the chat, a part of the memory tree by its
+// ref (id+n of the tree's leaves) when it holds that ref
+export type Part = [number, number, string?];
 
 // pages: a message split in memory comes whole, under its first page's id
 // (#151); echo: a tool call's result, logged in the call's message (#188);
@@ -120,7 +122,7 @@ export const MOVED = "(moved to the background after ";
 const MOVED_AS = new RegExp("\\" + MOVED + "\\d+ s as job (\\w+), pid ", "g");
 
 // what the view holds of one agent's chat
-const CHAT = ["busy", "wait", "importing", "limit", "queue", "sent", "sums", "again", "timers", "talk", "bg", "pick", "mcp", "parts", "turn", "nodes", "whole", "firsts", "open", "live", "minds", "asides"] as const;
+const CHAT = ["busy", "wait", "importing", "limit", "queue", "sent", "sums", "again", "timers", "talk", "bg", "pick", "mcp", "parts", "turn", "nodes", "whole", "firsts", "open", "kids", "live", "minds", "asides"] as const;
 type Chat = { [K in (typeof CHAT)[number]]: View[K] };
 
 // agent: the agent whose chat is wanted; on: whose chat the server sends
@@ -141,6 +143,7 @@ export type View = State & {
   whole : Map<number, Entry>;
   firsts: Map<number, number>;
   open  : Map<string, boolean>;
+  kids  : Map<string, Part[]>;
   live  : Live[];
   minds : Map<number, string[]>;
   asides: Map<number, string[]>;
@@ -166,7 +169,7 @@ type Pack = { nodes?: Record<string, Node>; whole?: Record<string, Entry>; notes
 export type Server =
   | ({ $: "know" } & Pack)
   | { $: "view"; parts: Part[]; turn: number }
-  | { $: "zoom"; id: number; n: number; parts: Part[] }
+  | { $: "zoom"; ref: string; parts: Part[] }
   | ({ $: "entry"; agent?: string; id?: number; sent?: boolean } & Entry)
   | { $: "delta"; agent?: string; kind: Kind; text: string; fresh?: boolean; at?: At }
   | { $: "live"; agent?: string; live: Live[] }
@@ -201,7 +204,7 @@ export type Client =
   | { $: "done"; agent: string; text: string }
   | { $: "running"; jobs: Bg[] }
   | { $: "unschedule"; id: string }
-  | { $: "zoom"; part: Part }
+  | { $: "zoom"; ref: string }
   | { $: "agent"; name: string; before?: number }
   | { $: "open"; agent: string };
 
@@ -217,15 +220,15 @@ export type Link = {
 export type Act =
   | ({ $: "Send" } & Sent)
   | { $: "Move"; move: Move; to: string }
-  | { $: "Open"; id: number; n: number }
-  | { $: "Shut"; id: number; n: number }
+  | { $: "Open"; ref: string }
+  | { $: "Shut"; ref: string }
   | { $: "Unschedule"; id: string }
   | { $: "Plug"; name: string }
   | { $: "Talk"; on: boolean }
   | { $: "Goto"; name: string | null }
 
 export type Row =
-  | { $: "Sum"; id: number; n: number; msgs: number; text: string; full: string; rows: Row[] | null }
+  | { $: "Sum"; id: number; n: number; ref: string; msgs: number; text: string; full: string; rows: Row[] | null }
   | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmds?: string[] }
   | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase }
   | { $: "Cap"; text: string; think?: true; earlier?: true; wait?: true }
@@ -362,6 +365,7 @@ export function view_new(agent: string): View {
     whole     : new Map(),
     firsts    : new Map(),
     open      : new Map(),
+    kids      : new Map(),
     live      : [],
     minds     : new Map(),
     asides    : new Map(),
@@ -497,7 +501,10 @@ function view_heard(v: View, msg: Server): Client[] {
       }
       return [];
     }
-    case "zoom":
+    case "zoom": {
+      v.kids.set(msg.ref, msg.parts);
+      return [];
+    }
     case "jobs":
     case "job": {
       return [];
@@ -577,10 +584,11 @@ export function view_copy(v: View, from: number): Server[] {
       whole[at] = v.thinking === false ? unminded(entry) : entry;
     }
   }
-  for (const [id, n] of parts) {
-    const node = v.nodes.get(id + "+" + n);
+  for (const [id, n, ref] of parts) {
+    const key = ref ?? id + "+" + n;
+    const node = v.nodes.get(key);
     if (node !== undefined) {
-      nodes[id + "+" + n] = node;
+      nodes[key] = node;
     }
   }
   const last = parts.at(-1);
@@ -685,11 +693,11 @@ export function view_act(v: View, act: Act): Client[] {
       return [{ $: "pick", to, move: act.move }];
     }
     case "Open": {
-      v.open.set(act.id + "+" + act.n, true);
-      return act.n === 1 ? [] : [{ $: "zoom", part: [act.id, act.n] }];
+      v.open.set(act.ref, true);
+      return [{ $: "zoom", ref: act.ref }];
     }
     case "Shut": {
-      v.open.set(act.id + "+" + act.n, false);
+      v.open.set(act.ref, false);
       return [];
     }
     case "Unschedule": {
@@ -783,7 +791,7 @@ function view_lines(rows: Row[]): Row[] {
 
 function view_rows(v: View, parts: Part[]): Row[][] {
   const drawn = new Set<number>();
-  return parts.map(([id, n]) => part_rows(v, id, n, drawn));
+  return parts.map((part) => part_rows(v, part, drawn));
 }
 
 // a busy agent looks busy (#129): waiting for its model, writing, thinking,
@@ -1369,18 +1377,18 @@ export async function post(url: string, body: object, auth: Record<string, strin
 
 // one message is shown as itself, never as a fold of one (#120), a team
 // copy from before 41 as its line; two and more are a fold till opened,
-// which shows its summary and its two halves
+// which shows its summary and its two halves, as the server says they are
+// (kids, #252)
 // a message split in memory shows whole, once, at the first of its pages
 // shown whole (drawn: those shown so far); a fold counts messages (#151);
 // in an opened fold (inside) a message shows without its reasoning or the
 // app's notes (#231)
-function part_rows(v: View, id: number, n: number, drawn: Set<number>, inside = false): Row[] {
-  const key   = id + "+" + n;
+function part_rows(v: View, [id, n, ref]: Part, drawn: Set<number>, inside = false): Row[] {
+  const key   = ref ?? id + "+" + n;
   const at    = n === 1 ? v.firsts.get(id) ?? id : id;
   const entry = v.whole.get(at);
-  const half  = n / 2;
   if (n === 1 && entry?.kind === "team") {
-    return sum_rows(id, 1, 1, v.nodes.get(key));
+    return sum_rows(id, 1, key, 1, v.nodes.get(key));
   }
   if (n === 1 && entry !== undefined) {
     const shown = v.thinking !== false && !inside;
@@ -1393,15 +1401,19 @@ function part_rows(v: View, id: number, n: number, drawn: Set<number>, inside = 
     const rows = whole_rows(at, entry, v.whole.get(before));
     return [...(inside ? [] : aside_rows(v, at)), ...(shown ? mind_rows(entry) : []), ...sent_rows(v.sent.includes(at), inside ? rows.filter((r) => r.$ !== "Msg" || r.kind !== "note") : rows), ...after];
   }
+  const kids = v.kids.get(key);
+  const node = v.nodes.get(key) ?? { text: WAIT, to: "" };
+  const msgs = n - [...v.firsts.keys()].filter((k) => k >= id && k < id + n).length + (drawn.has(v.firsts.get(id) ?? id) ? 0 : v.firsts.has(id) ? 1 : 0);
   if (n === 1 || v.open.get(key) !== true) {
-    const msgs = n - [...v.firsts.keys()].filter((k) => k >= id && k < id + n).length + (drawn.has(v.firsts.get(id) ?? id) ? 0 : v.firsts.has(id) ? 1 : 0);
-    return msgs === 0 ? [] : sum_rows(id, n, msgs, v.nodes.get(key));
+    return msgs === 0 ? [] : sum_rows(id, n, key, msgs, v.nodes.get(key));
+  }
+  if (kids === undefined) {
+    return [{ $: "Sum", id, n, ref: key, msgs, text: Md.md_flat(node.text), full: node.text, rows: [] }];
   }
   const had = drawn.size;
-  const rows = [...part_rows(v, id, half, drawn, true), ...part_rows(v, id + half, half, drawn, true)];
-  const msgs = drawn.size - had + folded(rows);
-  const node = v.nodes.get(key) ?? { text: WAIT, to: "" };
-  return msgs === 0 ? rows : [{ $: "Sum", id, n, msgs, text: Md.md_flat(node.text), full: node.text, rows }];
+  const rows = kids.flatMap((kid) => part_rows(v, kid, drawn, true));
+  const held = drawn.size - had + folded(rows);
+  return held === 0 ? rows : [{ $: "Sum", id, n, ref: key, msgs: held, text: Md.md_flat(node.text), full: node.text, rows }];
 }
 
 const ROWS  = new WeakMap<Entry | Node | string[], Row[]>();
@@ -1570,9 +1582,9 @@ function folded(rows: Row[]): number {
   return rows.reduce((sum, row) => sum + (row.$ !== "Sum" ? 0 : row.rows === null ? row.msgs : folded(row.rows)), 0);
 }
 
-function sum_rows(id: number, n: number, msgs: number, node: Node = { text: WAIT, to: "" }): Row[] {
+function sum_rows(id: number, n: number, ref: string, msgs: number, node: Node = { text: WAIT, to: "" }): Row[] {
   const had = ROWS.get(node);
-  const rows = had?.[0]?.$ === "Sum" && had[0].msgs === msgs ? had : [{ $: "Sum" as const, id, n, msgs, text: Md.md_flat(node.text), full: node.text, rows: null }];
+  const rows = had?.[0]?.$ === "Sum" && had[0].msgs === msgs ? had : [{ $: "Sum" as const, id, n, ref, msgs, text: Md.md_flat(node.text), full: node.text, rows: null }];
   ROWS.set(node, rows);
   return rows;
 }
