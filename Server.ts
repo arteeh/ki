@@ -58,7 +58,7 @@ type Body = { fh: fs.promises.FileHandle; size: number };
 
 // note: the app's own message that starts a turn (go-on, restarted,
 // goal-no), which only that turn's requests say, never kept (#223)
-export type Msg = { id: number; end: number; note?: string };
+type Msg = { id: number; end: number; note?: string };
 
 type Talk = Run<Pending, Msg> | Run<Told, Msg>;
 
@@ -246,7 +246,7 @@ function file_path(x: unknown): string {
   return x;
 }
 
-export namespace Chat {
+namespace Chat {
 
   // hello: the first agent of a new install, which says hello in its empty chat
   export function open(id: string, tools: Tools, hello = false): Chat {
@@ -2351,7 +2351,7 @@ export namespace Chat {
 
 }
 
-export namespace Main {
+namespace Main {
 
   export const chats = new Map<string, Chat>();
   export const socks = new Set<Sock>();

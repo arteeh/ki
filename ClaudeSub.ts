@@ -14,7 +14,7 @@ import { get, text_of } from "./Json.ts";
 
 const DIR = path.join(config.HARNESSES, "claude", "home");
 
-export const SUMS = 4;
+const SUMS = 4;
 
 // not WebFetch: except on a few docs sites, it hands Claude a second
 // model's answer about the page (fetched by this computer), not the page

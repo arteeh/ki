@@ -11,7 +11,7 @@ import { SIGN_IN, sign_in_form } from "./View.ts";
 // sign-in code of `ki serve login` (tries: its wrong ones so far)
 type Ticket = { session: string | null; what: string; tries?: number };
 
-export const FILE = config.DIR + "/ki.db";
+const FILE = config.DIR + "/ki.db";
 
 const COOKIE = "ki";
 

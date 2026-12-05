@@ -3,10 +3,10 @@
 # one, from APKMirror (Google Play needs an account; its Cloudflare lets
 # this curl through, not Ubuntu's)
 FROM quay.io/centos/centos:stream10 AS chrome
-ARG CHROME=158.0.8127.92
-ARG CHROME_PAGE=/apk/google-inc/chrome/google-chrome-158-0-8127-92-release/google-chrome-158-0-8127-92-6-android-apk-download/
-ARG CHROME_SHA256=80e3dfbeeb6e67ad1c6e575fed3ea8434395bd5bcf0fdf6249d7f936ea50b1c3
-RUN A="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36" M=https://www.apkmirror.com \
+ARG CHROME=159.0.8154.33
+ARG CHROME_PAGE=/apk/google-inc/chrome/google-chrome-159-0-8154-33-release/google-chrome-159-0-8154-33-4-android-apk-download/
+ARG CHROME_SHA256=ef1d51d7ce91968c9f35380fd05f2da21a38e14c50ddc700dddf17aea5f3ef4f
+RUN A="Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0" M=https://www.apkmirror.com \
     && no() { echo "Chrome $CHROME from APKMirror: $1. Find Google's x86_64 APK of a current Chrome on apkmirror.com and set CHROME, CHROME_PAGE (its download page) and CHROME_SHA256 here." >&2; exit 1; } \
     && k=$(curl -fsSA "$A" "$M$CHROME_PAGE" | grep -o 'href="[^"]*/download/?key=[^"]*"' | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g') \
     && { [ -n "$k" ] || no "no download link on $M$CHROME_PAGE (the page is gone, or a challenge page came instead)"; } \
