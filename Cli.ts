@@ -69,11 +69,8 @@ async function update(): Promise<void> {
   if (BUN) {
     fail("this ki runs from source (bun): update it with git.");
   }
-  if (Update.PRERELEASE) {
-    fail("ki " + Update.VERSION + " is a pre-release: `ki update` doesn't move from it. Install another release by its own install line (https://github.com/arteeh/ki/releases).");
-  }
   const name = WIN ? "install.ps1" : "install.sh";
-  const url = Update.BASE + "/" + name;
+  const url = (Update.PRERELEASE ? await newest_base() : Update.BASE) + "/" + name;
   console.error("ki: getting " + url + " and its signature");
   const [script, sig] = await Promise.all([get(url), get(url + ".sig")]).catch((err: unknown) => fail("could not download the installer (" + err_why(err) + "); nothing changed."));
   const why = Update.unsigned(script, Buffer.from(sig).toString(), name);
@@ -105,6 +102,22 @@ async function update(): Promise<void> {
   } finally {
     gone();
   }
+}
+
+// a beta moves to the newest release, beta or not, never back (#253)
+async function newest_base(): Promise<string> {
+  console.error("ki: getting the list of releases, " + Update.LIST);
+  const list = await get(Update.LIST).then((got): unknown => JSON.parse(Buffer.from(got).toString())).catch((err: unknown) => fail("could not get the list of releases (" + err_why(err) + "); nothing changed."));
+  const top = Update.newest(list) ?? fail("the list of releases names none; nothing changed.");
+  const order = Update.compare(top, Update.VERSION) ?? 0;
+  if (order === 0) {
+    console.error("ki: ki " + Update.VERSION + " is the newest release; nothing changed.");
+    process.exit(0);
+  }
+  if (order < 0) {
+    fail("the newest release is " + top + " (" + Update.refused(top) + "); nothing changed.");
+  }
+  return Update.release_base(top);
 }
 
 async function get(url: string): Promise<Uint8Array> {

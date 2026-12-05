@@ -2,7 +2,8 @@
 # Installs ki @VER@ (github.com/arteeh/ki):
 #   curl -fsSL https://github.com/arteeh/ki/releases/latest/download/install.sh | sh
 # (or this release's own: .../releases/download/@VER@/install.sh, the only
-# line for a pre-release, N.betaM: its `ki update` refuses)
+# line for a pre-release, N.betaM: its `ki update` moves to the newest
+# release, beta or not; a release's `ki update` never moves to a beta)
 #
 # Downloads ki-<ver>-<os>-<arch>.tar.gz from this release, checks its
 # sha256, and moves the executable to $KI_BIN (default ~/.local/bin/ki).

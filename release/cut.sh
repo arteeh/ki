@@ -8,7 +8,8 @@
 #     ~/Projects/uniichat-wt/release, published as Latest;
 #   N.betaM: a beta pre-release, from origin/beta as checked out
 #     in ~/Projects/uniichat-wt/beta, published as a pre-release, never Latest,
-#     so nothing installs it but its own install line.
+#     so nothing installs it but its own install line and an older beta's
+#     `ki update`.
 #   1. checks: worktree clean; to publish, = origin/main (origin/beta) and tag $VER unused
 #   2. `bun install --frozen-lockfile` then `bun run check` (tsc, eslint, knip) if package.json has a check
 #      script, else strict tsc (no errors beyond base's)

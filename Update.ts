@@ -6,7 +6,14 @@ export const VERSION = "52";
 const PRE = /\.beta[0-9]+$/;
 export const PRERELEASE = PRE.test(VERSION);
 
-export const BASE = "https://github.com/arteeh/ki/releases/" + (PRERELEASE ? "download/" + VERSION : "latest/download");
+const RELEASES = "https://github.com/arteeh/ki/releases/";
+export const BASE = RELEASES + (PRERELEASE ? "download/" + VERSION : "latest/download");
+// the releases, newest first: the newest version is among the latest made
+export const LIST = "https://api.github.com/repos/arteeh/ki/releases?per_page=100";
+
+export function release_base(ver: string): string {
+  return RELEASES + "download/" + ver;
+}
 
 export function install_cmd(win: boolean): string {
   return win ? "irm " + BASE + "/install.ps1 | iex" : "curl -fsSL " + BASE + "/install.sh | sh";
@@ -89,22 +96,50 @@ export function unsigned(data: Uint8Array, sig: string, file: string, key = KEY)
   return crypto.verify(null, signed, verifier, inner[1]) ? null : "the signature doesn't match";
 }
 
-// Reject downgrades and moves between release and pre-release builds.
-export function refused(ver: string): string | null {
-  if (PRE.test(ver) !== PRERELEASE) {
-    return ver + " is " + (PRERELEASE ? "not a pre-release" : "a pre-release");
+// a version's place in the order of releases, its numbers and then its
+// beta's, a release after all its betas (52.beta6 < 52 < 52.1 < 53.beta1)
+function rank(ver: string): number[] | null {
+  const m = /^([1-9][0-9]*(?:\.[0-9]+)*)(?:\.beta([1-9][0-9]*))?$/.exec(ver);
+  return m === null ? null : [...m[1].split(".").map(Number), Number(m[2] ?? Infinity)];
+}
+
+// <0, 0 or >0 as a comes before, with or after b; null for one that is no
+// version
+export function compare(a: string, b: string): number | null {
+  const [x, y] = [rank(a), rank(b)];
+  if (x === null || y === null) {
+    return null;
   }
-  const n = (v: string): number[] => v.split(".").map((p) => Number(p.replace(/^beta/, "")));
-  const [a, b] = [n(ver), n(VERSION)];
-  if (a.some(Number.isNaN)) {
-    return "it installs no known version (" + ver + ")";
-  }
-  for (let k = 0; k < Math.max(a.length, b.length); k++) {
-    if ((a[k] ?? 0) !== (b[k] ?? 0)) {
-      return (a[k] ?? 0) < (b[k] ?? 0) ? ver + " is older than this ki " + VERSION : null;
+  const [xs, ys] = [x.slice(0, -1), y.slice(0, -1)];
+  for (let k = 0; k < Math.max(xs.length, ys.length); k++) {
+    if ((xs[k] ?? 0) !== (ys[k] ?? 0)) {
+      return (xs[k] ?? 0) - (ys[k] ?? 0);
     }
   }
-  return null;
+  return x[x.length - 1] === y[y.length - 1] ? 0 : x[x.length - 1] < y[y.length - 1] ? -1 : 1;
+}
+
+// Reject downgrades, and a release's move to a beta; a beta moves to any
+// newer release, beta or not (#253)
+export function refused(ver: string): string | null {
+  const order = compare(ver, VERSION);
+  if (order === null) {
+    return "it installs no known version (" + ver + ")";
+  }
+  if (!PRERELEASE && PRE.test(ver)) {
+    return ver + " is a pre-release";
+  }
+  return order < 0 ? ver + " is older than this ki " + VERSION : null;
+}
+
+// the newest of the releases GitHub lists, betas too (its releases/latest
+// is the newest that isn't one); a beta's `ki update` installs it
+export function newest(list: unknown): string | null {
+  const tags = (Array.isArray(list) ? list : []).flatMap((r: unknown) => {
+    const tag = typeof r === "object" && r !== null && !("draft" in r && r.draft === true) && "tag_name" in r ? r.tag_name : null;
+    return typeof tag === "string" && rank(tag) !== null ? [tag] : [];
+  });
+  return tags.reduce<string | null>((top, tag) => (top === null || (compare(tag, top) ?? 0) > 0 ? tag : top), null);
 }
 
 // the version an installer (install.sh or install.ps1) installs
