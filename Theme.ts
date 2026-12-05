@@ -31,9 +31,6 @@ const TOOL: Record<string, string> = {
 };
 const TOOL_ANY = "🔧";
 
-// tool calls in a row, one line (#210)
-export const TOOLS = "🛠️";
-
 export function tool_glyph(name: string): string {
   return TOOL[name] ?? TOOL_ANY;
 }

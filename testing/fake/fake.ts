@@ -7,7 +7,6 @@ fake reply --think "t" "text"  the same after 5 s of thinking, then its text "t"
                                when the request asks for no reasoning text)
 fake tool NAME 'JSON' [...]    the next call asks for these tools; --pace 2s: each after the one before
                                by that long, as Claude Code passes each on once it is written;
-                               --think "t": after 5 s of thinking first, its text "t" ("" for none);
                                on openai-api and openai-sub, web_search 'ACTION' is OpenAI's own search
                                ({"type":"search","query":...}), 1 s long, then the answer "ok"; its JSON's
                                "status" ("failed"), "quiet": true (no per-call events) and "end" ("failed",
@@ -62,13 +61,12 @@ function order(what: string | undefined, args: string[], reset: string | undefin
     }
     case "tool": {
       const pace = flag(args, "--pace");
-      const think = flag(args, "--think");
       const usage = usage_flag(args);
       const calls: Array<[string, unknown]> = [];
       for (let k = 0; k < args.length; k += 2) {
         calls.push([args[k], JSON.parse(args[k + 1] ?? "{}")]);
       }
-      return { what, calls, ...(pace === undefined ? {} : { pace: span(pace) }), ...(think === undefined ? {} : { think }), ...(usage === undefined ? {} : { usage }) };
+      return { what, calls, ...(pace === undefined ? {} : { pace: span(pace) }), ...(usage === undefined ? {} : { usage }) };
     }
     case "error": {
       const prefix = flag(args, "--prefix");

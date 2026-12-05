@@ -207,18 +207,12 @@ body.subpage header > .title { display: block; }
 .msg.tool.line > .full { padding: 2px 12px 10px; overflow-wrap: anywhere; }
 .msg.tool.line > .full > :last-child { margin-bottom: 0; }
 .msg.tool.line > .full :not(pre) > code { background: var(--hover); }
-.msg.tool.line:not(.mem, .group) > .full p { white-space: pre-wrap; }
-.msg.tool.line:not(.mem, .group) > .full p + p { margin-top: .85em; }
+.msg.tool.line:not(.mem) > .full p { white-space: pre-wrap; }
+.msg.tool.line:not(.mem) > .full p + p { margin-top: .85em; }
 .msg.tool.line > .full > .call { padding-bottom: 6px; border-bottom: 1px solid var(--hair); margin-bottom: 6px; }
-/* a memory fold (#209) and a group of calls (#210) hold rows: opened, its
-   summary and its halves, or each call's own line (#231) */
-.msg.tool.line:is(.mem, .group) > .full { display: flex; flex-direction: column; gap: 10px; }
-.msg.tool.line:is(.mem, .group) > .full > * { margin: 0; }
-.msg.tool.line.group > .full { padding: 0; gap: 0; border-top: 1px solid var(--hair); }
-.msg.tool.line.group > .full > .msg.tool.line > summary { border-radius: 0; }
-.msg.tool.line.group > .full > .msg.tool.line:last-child:not([open]) > summary { border-radius: 0 0 10px 10px; }
-.msg.tool.line.group > .full > .msg.tool.line[open] { border-radius: 0; }
-.msg.tool.line.group > .full > .msg.tool.line:last-child[open] { border-radius: 0 0 10px 10px; }
+/* a memory fold (#209) holds rows: opened, its summary and its halves (#231) */
+.msg.tool.line.mem > .full { display: flex; flex-direction: column; gap: 10px; }
+.msg.tool.line.mem > .full > * { margin: 0; }
 .msg.tool.line[open] .msg.tool.line[open] { outline: var(--outline); outline-offset: -1px; }
 .pill { flex: none; min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; background: var(--ink); color: var(--paper); font: 600 12px/22px var(--sans); text-align: center; }
 /* two panes, after the GNOME HIG (#199): a sidebar of the chats, each pane

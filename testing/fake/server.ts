@@ -7,7 +7,7 @@ export type UsageMode = "none" | "zero" | "late" | "dup" | "after";
 
 export type Order =
   | { what: "reply"; text: string; think?: string; usage?: UsageMode }
-  | { what: "tool"; calls: Array<[string, unknown]>; pace?: number; think?: string; usage?: UsageMode }
+  | { what: "tool"; calls: Array<[string, unknown]>; pace?: number; usage?: UsageMode }
   | { what: "error"; kind: Kind; reset: number; prefix?: string; meta?: "update" | "result"; split?: boolean; text?: string }
   | { what: "stall"; ms: number }
   | { what: "cut" };
@@ -493,7 +493,7 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
     return failure(vendor, name, order.kind, order.reset);
   }
   const named = (n: string) => tools.find((t) => t === n || t.endsWith("__" + n)) ?? n;
-  const think = (order.what === "reply" || order.what === "tool") && order.think !== undefined ? [{ think: order.think }] : [];
+  const think = order.what === "reply" && order.think !== undefined ? [{ think: order.think }] : [];
   const hosted = (n: string) => !claude && n === "web_search" && tools.includes("web_search");
   // Codex's code mode, for the GPT-6 models: every call the model makes but
   // a search is its exec tool's JavaScript, which calls Ki's tools
@@ -503,7 +503,7 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
   const calls: Sent["blocks"] = order.what === "tool" ? [...(js === "" ? [] : [{ code: { id: id("call_"), js } }]), ...order.calls.filter((c) => !coded.includes(c)).flatMap(([n, input]) => (hosted(n) ? [{ search: rec(input) ? input : {} }] : claude && n === "web_fetch" && tools.includes("web_fetch") ? fetched(input) : [{ id: claude ? id("toolu_01") : id("call_"), name: named(n), json: JSON.stringify(input) }]))] : [];
   // a response of hosted calls only goes on to its answer, as the vendors' do
   const answer = calls.length > 0 && calls.every((b) => "search" in b || "server" in b || "result" in b) ? [{ text: "ok" }] : [];
-  const blocks: Sent["blocks"] = order.what === "tool" ? [...think, ...calls, ...answer] : [...think, { text: order.what === "reply" ? order.text : "ok" }];
+  const blocks: Sent["blocks"] = order.what === "tool" ? [...calls, ...answer] : [...think, { text: order.what === "reply" ? order.text : "ok" }];
   const minds = claude ? get(get(body, "thinking"), "display") === "summarized" : get(get(body, "reasoning"), "summary") !== undefined;
   const sources = list(get(body, "include")).includes("web_search_call.action.sources");
   const sent: Sent = { blocks, stall: order.what === "stall" ? order.ms : 0, cut: order.what === "cut", pace: order.what === "tool" ? order.pace ?? 0 : 0, minds, sources };

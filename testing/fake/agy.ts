@@ -154,7 +154,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
       send({ id, result: { stopReason: "cancelled", usage } });
       return;
     }
-    const think = order.what === "reply" || order.what === "tool" ? order.think : undefined;
+    const think = order.what === "reply" ? order.think : undefined;
     if (think !== undefined) {
       await Bun.sleep(3000);
       chunks(think || "Thinking it over.").forEach((text) => update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }));
