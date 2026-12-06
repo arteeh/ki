@@ -364,9 +364,15 @@ export namespace Agy {
     if (signal.aborted) {
       stop();
     }
+    const max = Math.max(0, blocks.length - 1);
+    const img = blocks.findIndex((b) => (b.imgs?.length ?? 0) > 0);
+    const split = img < 0 ? max : Math.min(img, max);
+    const prefix = blocks.slice(0, split).map((b) => b.text).join("");
+    const tail = blocks.slice(split);
+    const system = prefix === "" ? OpenAI.system(ask) : OpenAI.system(ask) + "\n\n" + prefix;
     let s: Session | null = null;
     try {
-      s = await Agy.open(OpenAI.system(ask), ask.server, ask.searches > 0, (m) => {
+      s = await Agy.open(system, ask.server, ask.searches > 0, (m) => {
         Agy.update(t, m);
         arm(IDLE);
       }, undefined, halted);
@@ -494,7 +500,7 @@ export namespace Agy {
           void drain();
         }
       };
-      send(blocks);
+      send(tail);
       steer.wake = kick;
       if (ask.steer?.pending() === true) {
         kick();
