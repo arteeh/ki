@@ -89,7 +89,7 @@ export type Event =
   | { $: "Start"; of: string }
   | { $: "Limit"; limit: Parked | null }
   | { $: "Again"; again: Again | null }
-  | { $: "Run"; run: Pick; from: Pick | null; why: string; cap: Cap | null };
+  | { $: "Run"; run: Pick; from: Pick | null };
 
 type Progress = Extract<Event, { $: "Entry" }> | Say;
 
@@ -156,7 +156,7 @@ export namespace AskAI {
     const out: Call = { wake, stop, done: promise };
     let picks = AskAI.falls(ask);
     let whys: (string | null)[] = picks.map(() => null);
-    let caps = new Map<number, Cap>();
+    let served: Pick | null = null;
     const progress: Progress[] = [];
     const started = new Set<string>();
     const taken: Say[] = [];
@@ -187,8 +187,9 @@ export namespace AskAI {
     let limits = ask.limits ?? 0;
     const go = (): Try => {
       const run = picks[k];
-      const from = k > 0 ? picks[k - 1] : null;
-      const why = from === null ? "" : whys[k - 1] ?? "";
+      const named = Pick.named(run, config.OFFER.catalog);
+      const first = Pick.named(picks[0], config.OFFER.catalog);
+      const from = served !== null ? (Pick.label(served) === Pick.label(named) ? null : served) : k > 0 ? first : null;
       let heard = picks.length === 1;
       const hear = (ev: Event) => {
         remember_steers();
@@ -199,12 +200,12 @@ export namespace AskAI {
         }
         if (!heard && (ev.$ === "Delta" || (ev.$ === "Entry" && ev.kind !== "mind"))) {
           heard = true;
-          on({ $: "Run", run: Pick.named(run, config.OFFER.catalog), from: from && Pick.named(from, config.OFFER.catalog), why, cap: caps.get(k - 1) ?? null });
+          served = named;
+          on({ $: "Run", run: named, from });
         }
         on(ev);
       };
       const fallback = k < picks.length - 1;
-      const named = Pick.named(run, config.OFFER.catalog);
       const used = ask.used === undefined ? undefined : (tokens: number, at?: number) => ask.used?.(tokens, named, at);
       return AskAI.start({ ...ask, ...run, handoff, taken, fallback, limits, fresh: ask.fresh && !acted, used }, hear);
     };
@@ -219,9 +220,6 @@ export namespace AskAI {
         const reset = failed && end.limits !== undefined ? { until: end.until, why: end.why, limits: end.limits } : undefined;
         whys[k] = failed ? end.text : null;
         acted ||= end.acted === true;
-        if (cap !== null) {
-          caps.set(k, cap);
-        }
         const left = picks[k];
         if (reset !== undefined) {
           hold(left, reset);
@@ -242,7 +240,6 @@ export namespace AskAI {
             picks = now;
             whys = picks.map(() => null);
           }
-          caps = new Map();
           if (!halt.signal.aborted) {
             on({ $: "Again", again: null });
           }

@@ -519,10 +519,24 @@ function html_media(el: Element): Piece | null {
   if (url === null || url.origin !== location.origin) {
     return null;
   }
-  const target = el.nodeName === "A" ? url.pathname + url.search : url.pathname;
-  if (!(el.nodeName === "A" ? View.store_file(target) : View.media_kind(url.pathname) !== null)) {
+  let target = url.pathname;
+  if (el.nodeName === "A") {
+    const q = /^\?name=([^#]*)$/.exec(url.search);
+    let raw = "";
+    if (q !== null) {
+      try {
+        raw = decodeURIComponent(q[1]);
+      } catch {}
+    }
+    const named = raw === "" ? "" : View.media_name(raw);
+    target = named === "" ? url.pathname + url.search : url.pathname + "?name=" + View.media_query_name(named);
+    if (View.store_file(target) === null) {
+      return null;
+    }
+  } else if (View.media_kind(url.pathname) === null) {
     return null;
   }
-  const name = el.getAttribute("download") || el.getAttribute("alt") || el.getAttribute("title") || (url.pathname.split("/").pop() ?? "");
+  const label = el.nodeName === "A" ? el.querySelector(".fname")?.textContent?.trim() || "" : "";
+  const name = label || el.getAttribute("download") || el.getAttribute("alt") || el.getAttribute("title") || (url.pathname.split("/").pop() ?? "");
   return { name, url: target };
 }

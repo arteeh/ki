@@ -63,8 +63,6 @@ const BUSY_ERRORS = ["server_error", "overloaded"];
 
 const DIED = "Claude Code ended early";
 
-const OVERAGE = "usage limit: extra usage";
-
 const STEERING = "new messages came in; they follow, each saying who sent it";
 
 
@@ -72,13 +70,12 @@ const STEERING = "new messages came in; they follow, each saying who sent it";
 type Sdk = typeof import("@anthropic-ai/claude-agent-sdk");
 
 type Code = {
-  q    : Query;
-  box  : ReturnType<typeof ClaudeSub.inbox>;
-  proc : child.ChildProcess | null;
-  exit : Promise<void>;
-  gone : () => void;
-  over : boolean;
-  cut  : "over" | "steer" | null;
+  q       : Query;
+  box     : ReturnType<typeof ClaudeSub.inbox>;
+  proc    : child.ChildProcess | null;
+  exit    : Promise<void>;
+  gone    : () => void;
+  steered : boolean;
 };
 
 type Out = Partial<End> & { limit?: { until: number | null; text: string; usage: boolean }; steered?: boolean };
@@ -254,7 +251,7 @@ export namespace ClaudeSub {
     if (held) {
       void exit.then(ClaudeSub.free);
     }
-    const code = { box, proc: null, exit, gone, over: false, cut: null } as Omit<Code, "q"> as Code;
+    const code = { box, proc: null, exit, gone, steered: false } as Omit<Code, "q"> as Code;
     const spawn = (o: SpawnOptions) => {
       const proc = child.spawn(o.command, o.args, { cwd: o.cwd, env: o.env, signal: o.signal, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
       code.proc = proc;
@@ -416,15 +413,15 @@ export namespace ClaudeSub {
   }
 
   // after a batch of tool calls, before the next request, the turn stops,
-  // the tools' results in: under extra usage (a limit), or for steered
-  // messages, which go on it in our words (go_on), not Claude Code's
+  // the tools' results in, for steered messages, which go on it in our words
+  // (go_on), not Claude Code's
   export function after_tools(code: Code, ask: Ask): SyncHookJSONOutput {
-    code.cut = code.over ? "over" : ask.steer?.pending() === true ? "steer" : null;
-    return code.cut === null ? {} : { continue: false, stopReason: code.cut === "over" ? OVERAGE : STEERING };
+    code.steered = ask.steer?.pending() === true;
+    return code.steered ? { continue: false, stopReason: STEERING } : {};
   }
 
-  export function limit_ended(whole: boolean, hit: boolean, over: boolean, info: SDKRateLimitInfo | null): boolean {
-    return !whole && (hit || over || info?.status === "rejected");
+  export function limit_ended(whole: boolean, hit: boolean, info: SDKRateLimitInfo | null): boolean {
+    return !whole && (hit || info?.status === "rejected");
   }
 
   export async function turn(code: Code, ask: Ask, emit: Emit, log: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void): Promise<Out | null> {
@@ -432,7 +429,7 @@ export namespace ClaudeSub {
     let info: SDKRateLimitInfo | null = null;
     let hit = false;
     let err: string | undefined;
-    [code.over, code.cut] = [false, null];
+    code.steered = false;
     for (;;) {
       const r = await Promise.race([ClaudeSub.read(code), stopped]);
       if (r === "stop") {
@@ -451,7 +448,6 @@ export namespace ClaudeSub {
       }
       if (msg.type === "rate_limit_event") {
         info = msg.rate_limit_info;
-        code.over ||= info.isUsingOverage === true;
       }
       if (msg.type === "assistant" && msg.error === undefined) {
         Anthropic.entries(msg.message.content).forEach((e) => log({ $: "Entry", ...e }));
@@ -472,10 +468,10 @@ export namespace ClaudeSub {
       }
       const ok = msg.subtype === "success" && !msg.is_error;
       const why = msg.subtype === "success" ? msg.result : msg.errors.join("; ");
-      if (ClaudeSub.limit_ended(ok && code.cut !== "over", hit, code.over, info)) {
-        return { limit: { until: info && ClaudeSub.reset(info), text: why, usage: code.over || info?.status === "rejected" } };
+      if (ClaudeSub.limit_ended(ok, hit, info)) {
+        return { limit: { until: info && ClaudeSub.reset(info), text: why, usage: info?.status === "rejected" } };
       }
-      if (ok && code.cut === "steer") {
+      if (ok && code.steered) {
         return { steered: true };
       }
       if (!ok) {

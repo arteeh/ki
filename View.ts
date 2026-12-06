@@ -297,7 +297,9 @@ export function ext_kind(ext: string): string | null {
   return type === undefined ? null : type === "text/html" ? "html" : type.split("/")[0];
 }
 
-const STORE_URL = /^(\/media\/(?:[a-z0-9]{1,16}\/)?([0-9a-f]{16}\.([a-z0-9]{1,10})))(?:\?([^#]*))?$/;
+const STORE_URL = /^(\/media\/(?:[a-z0-9]{1,16}\/)?([0-9a-f]{16}\.([a-z0-9]{1,10})))(?:\?name=([A-Za-z0-9._~%-]+))?$/;
+
+export type StoreUrl = { file: string; ext: string; name: string };
 
 export function media_name(raw: string): string {
   const clean = raw.replace(/^.*[/\\]/, "").replace(/[\x00-\x1f\x7f]/g, "").trim();
@@ -308,25 +310,29 @@ export function media_query_name(name: string): string {
   return encodeURIComponent(name).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 }
 
-export function store_file(url: string): boolean {
+export function store_file(url: string): StoreUrl | null {
   const m = STORE_URL.exec(url);
-  return m !== null && media_kind(m[1]) === null;
+  if (m === null || media_kind(m[1]) !== null) {
+    return null;
+  }
+  let raw = "";
+  if (m[4] !== undefined) {
+    try {
+      raw = decodeURIComponent(m[4]);
+    } catch {}
+  }
+  return { file: m[2], ext: m[3], name: media_name(raw) };
 }
 
-export function store_name(url: string, label: string): string {
-  const m = STORE_URL.exec(url);
-  if (m === null) {
-    return label.trim() || (url.split("?")[0].split("/").pop() ?? "");
-  }
-  const named = m[4] === undefined ? "" : media_name(new URLSearchParams(m[4]).get("name") ?? "");
-  if (named !== "") {
-    return named;
+export function store_name(store: StoreUrl, label: string): string {
+  if (store.name !== "") {
+    return store.name;
   }
   const clean = label.trim();
   if (clean === "") {
-    return m[2];
+    return store.file;
   }
-  return clean.toLowerCase().endsWith("." + m[3].toLowerCase()) ? clean : clean + "." + m[3];
+  return clean.toLowerCase().endsWith("." + store.ext.toLowerCase()) ? clean : clean + "." + store.ext;
 }
 
 export function media_ext(file: string): string {

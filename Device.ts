@@ -60,12 +60,13 @@ export async function run(given: string | undefined): Promise<void> {
     const sock = (ws = new Client.Socket(url.replace(/^http/, "ws") + "/ws" + query, { headers: Client.auth(token) }));
     let heard = Date.now();
     let up = false;
+    let opened = 0;
     let joined = false;
     let next: number | null = RETRY;
     const tick = setInterval(() => Date.now() - heard > PING && sock.close(), PING / 2);
     sock.onopen = () => {
       up = true;
-      next = FAST;
+      opened = Date.now();
       Service.ready("device");
       outs.forEach((msg) => sock.send(JSON.stringify(msg)));
       told = "";
@@ -120,8 +121,9 @@ export async function run(given: string | undefined): Promise<void> {
       if (!up && !await Client.signed(url, token)) {
         Client.fail("this device is signed out: run ki device to sign it in again");
       }
-      if (next !== null) {
-        setTimeout(open, next);
+      const delay = next === RETRY && joined && Date.now() - opened >= RETRY ? FAST : next;
+      if (delay !== null) {
+        setTimeout(open, delay);
       }
     };
   };

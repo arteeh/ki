@@ -202,7 +202,7 @@ export namespace Tools {
   }
 
   export async function look(tools: Tools, only: string | null = null): Promise<void> {
-    const live = Tools.opened(tools).filter(([name, d]) => (only === null || name === only) && [...d.terms.values()].some((t) => t.live()));
+    const live = Tools.opened(tools).filter(([name, d]) => (only === null || name === only) && Tools.live(d));
     await Promise.all(live.map(async ([name, d]) => {
       const run = Tools.start_job(tools, name, { name: "skills", input: {}, cwd: "main" }, crypto.randomUUID());
       if (typeof run === "string") {
@@ -627,7 +627,7 @@ export namespace Tools {
       }
     }
     Mcp.sync(tools.mcp, next);
-    tools.hub.devices(opened.map(([name]) => name));
+    tools.hub.devices(Tools.live_devices(tools));
     tools.hub.change();
   }
 
@@ -671,6 +671,10 @@ export namespace Tools {
 
   export function opened(tools: Tools): [string, Device][] {
     return [...tools.devices].filter(([, d]) => d.terms.size > 0).sort(([a], [b]) => Mcp.by_name(a, b));
+  }
+
+  export function live_devices(tools: Tools): string[] {
+    return Tools.opened(tools).filter(([, d]) => Tools.live(d)).map(([name]) => name);
   }
 
   export function open(tools: Tools, device: string): Device | string {

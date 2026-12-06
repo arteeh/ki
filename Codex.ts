@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { AccountLoginCompletedNotification, AccountRateLimitsUpdatedNotification, AgentMessageDeltaNotification, DynamicToolCallParams, DynamicToolCallResponse, ErrorNotification, GetAccountRateLimitsResponse, GetAccountResponse, InitializeParams, ItemCompletedNotification, ItemStartedNotification, LoginAccountResponse, ModelListResponse, RateLimitSnapshot, ReasoningSummaryPartAddedNotification, ReasoningSummaryTextDeltaNotification, ThreadItem, ThreadStartParams, ThreadStartResponse, ThreadTokenUsageUpdatedNotification, Turn, TurnCompletedNotification, TurnStartParams, TurnStartResponse, UserInput } from "./CodexTypes.ts";
+import type { AccountLoginCompletedNotification, AccountRateLimitsUpdatedNotification, AgentMessageDeltaNotification, DynamicToolCallParams, DynamicToolCallResponse, ErrorNotification, GetAccountRateLimitsResponse, GetAccountResponse, InitializeParams, ItemCompletedNotification, ItemStartedNotification, LoginAccountResponse, ModelListResponse, RateLimitReachedType, RateLimitSnapshot, ReasoningSummaryPartAddedNotification, ReasoningSummaryTextDeltaNotification, ThreadItem, ThreadStartParams, ThreadStartResponse, ThreadTokenUsageUpdatedNotification, Turn, TurnCompletedNotification, TurnStartParams, TurnStartResponse, UserInput } from "./CodexTypes.ts";
 import { AskAI, type Ask, type Block, type End, type Event, type Img, type Try } from "./AskAI.ts";
 import { Agent, BUSY, type Emit, type Tool } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
@@ -41,7 +41,7 @@ type App = {
 // its role) it's for, the only one it serves; turns: how many it ran
 type Thread = { id: string; key: string; who: string; busy: boolean; turns: number };
 
-type Out = Partial<End> & { limit?: { usage: boolean; why: string } };
+type Out = Partial<End> & { limit?: { usage: boolean; why: string; kind: string; reached: RateLimitReachedType | null } };
 
 // what Codex runs with: its update check, analytics, its own tools beyond
 // web search (shell, apps, plugins, browser, computer use, goals, images,
@@ -99,10 +99,10 @@ const IDLE = 1200e3;
 
 const DEVICE = 15 * 60e3;
 
-const OFF = ["unauthorized", "modelNotFound", "usageLimitExceeded", "badRequest"];
+const OFF = ["modelNotFound", "badRequest"];
 const BUSY_ERRORS = ["serverOverloaded", "internalServerError", "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts"];
 
-const STATE = { app: null as Promise<App> | null, cleaned: false, limits: null as RateLimitSnapshot | null };
+const STATE = { app: null as Promise<App> | null, cleaned: false };
 
 export namespace Codex {
 
@@ -132,10 +132,7 @@ export namespace Codex {
     if (STATE.app === null) {
       const clean = !STATE.cleaned;
       STATE.cleaned = true;
-      const started = Codex.spawn(clean).then((a) => {
-        a.notes.add((m) => m.method === "account/rateLimits/updated" && Codex.limits((m.params as AccountRateLimitsUpdatedNotification).rateLimits));
-        return a;
-      });
+      const started = Codex.spawn(clean);
       STATE.app = started;
       const gone = () => (STATE.app === started ? (STATE.app = null) : null);
       started.then((a) => a.exited.then(gone), gone);
@@ -288,8 +285,16 @@ export namespace Codex {
         if (got.out.limit === undefined) {
           return got.out;
         }
+        const snap = await Codex.rate_limits(app);
+        const reached = snap?.rateLimitReachedType ?? got.out.limit.reached;
+        if (/^workspace_/.test(reached ?? "")) {
+          if (ask.patient !== true) {
+            console.error("openai-sub: " + got.out.limit.kind + ": " + got.out.limit.why.slice(0, 300));
+          }
+          return { text: Agent.said(got.out.limit.why), why: got.out.limit.why, stop: "down", off: true, acted: acted.v };
+        }
         limit.n += 1;
-        const until = await Codex.until(app);
+        const until = Codex.until(snap);
         const off = await Limit.hit(limit, until, acted.v, got.out.limit.why, got.out.limit.usage);
         if (off !== null) {
           return Codex.off(ask, off, acted.v);
@@ -451,6 +456,16 @@ export namespace Codex {
         return { contentItems: [{ type: "inputText", text }, ...(out.imgs ?? []).map((img) => ({ type: "inputImage" as const, imageUrl: "data:" + img.type + ";base64," + img.data }))], success: !out.fail };
       },
     };
+    let reached: RateLimitReachedType | null = null;
+    const note = (m: Msg) => {
+      if (m.method === "account/rateLimits/updated") {
+        const r = (m.params as AccountRateLimitsUpdatedNotification).rateLimits.rateLimitReachedType;
+        if (r !== null) {
+          reached = r;
+        }
+      }
+    };
+    app.notes.add(note);
     app.threads.set(thread.id, hear);
     const stop = () => void app.call("turn/interrupt", { threadId: thread.id, turnId: id }).catch(() => {});
     try {
@@ -471,12 +486,13 @@ export namespace Codex {
         stop();
         throw new Gone(DIED);
       }
-      return { turn: id, out: signal.aborted ? {} : Codex.outcome(ask, turn, replies, failed) };
+      return { turn: id, out: signal.aborted ? {} : Codex.outcome(ask, turn, replies, failed, reached) };
     } finally {
       calls.abort();
       await Promise.allSettled(running);
       clearTimeout(idle);
       signal.removeEventListener("abort", stop);
+      app.notes.delete(note);
       app.threads.delete(thread.id);
     }
   }
@@ -559,7 +575,7 @@ export namespace Codex {
   }
 
   // a turn's end, as Ki's call's
-  export function outcome(ask: Ask, turn: Turn, replies: string[], failed: string | null): Out {
+  export function outcome(ask: Ask, turn: Turn, replies: string[], failed: string | null, reached: RateLimitReachedType | null): Out {
     if (turn.status === "completed") {
       return { ok: true, text: replies.join("\n\n") };
     }
@@ -571,10 +587,7 @@ export namespace Codex {
     const kind = typeof info === "string" ? info : info === null || info === undefined ? "" : Object.keys(info)[0] ?? "";
     const status = typeof info === "object" && info !== null ? get(Object.values(info)[0], "httpStatusCode") : undefined;
     if (kind === "usageLimitExceeded" || kind === "rateLimitExceeded") {
-      const workspace = /^workspace_/.test(STATE.limits?.rateLimitReachedType ?? "");
-      if (!workspace) {
-        return { limit: { usage: kind === "usageLimitExceeded", why } };
-      }
+      return { limit: { usage: kind === "usageLimitExceeded", why, kind, reached } };
     }
     if (kind === "unauthorized" || status === 401) {
       return { text: SIGN_IN, why, stop: "down", off: true };
@@ -585,21 +598,18 @@ export namespace Codex {
     if (kind === "contextWindowExceeded") {
       return { text: Agent.said(why), why: "context window exceeded: " + why, stop: "down", long: true };
     }
-    return { text: BUSY_ERRORS.includes(kind) ? BUSY : Agent.said(why), why, stop: "down", off: OFF.includes(kind) || BUSY_ERRORS.includes(kind) || /^workspace_/.test(STATE.limits?.rateLimitReachedType ?? "") };
+    return { text: BUSY_ERRORS.includes(kind) ? BUSY : Agent.said(why), why, stop: "down", off: OFF.includes(kind) || BUSY_ERRORS.includes(kind) };
   }
 
-  // a rolling update leaves out what it doesn't change
-  export function limits(now: RateLimitSnapshot): void {
-    const was = STATE.limits;
-    STATE.limits = was === null ? now : { ...was, ...Object.fromEntries(Object.entries(now).filter(([, v]) => v !== null)) };
+  export async function rate_limits(app: App): Promise<RateLimitSnapshot | null> {
+    const read = await app.call<GetAccountRateLimitsResponse>("account/rateLimits/read", {}).catch(() => null);
+    return read?.rateLimits ?? null;
   }
 
   // when the plan's limit resets, as Codex reads it now: the latest reset
   // of a window used up (ms since 1970); null: not told
-  export async function until(app: App): Promise<number | null> {
-    const read = await app.call<GetAccountRateLimitsResponse>("account/rateLimits/read", {}).catch(() => null);
-    STATE.limits = read?.rateLimits ?? STATE.limits;
-    const windows = [STATE.limits?.primary, STATE.limits?.secondary].filter((w) => w !== null && w !== undefined);
+  export function until(limits: RateLimitSnapshot | null): number | null {
+    const windows = [limits?.primary, limits?.secondary].filter((w) => w !== null && w !== undefined);
     const resets = windows.filter((w) => w.usedPercent >= 100 && w.resetsAt !== null).map((w) => (w.resetsAt ?? 0) * 1e3);
     const at = resets.length > 0 ? Math.max(...resets) : 0;
     return at > Date.now() && at - Date.now() < 2 ** 31 ? at : null;

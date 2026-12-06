@@ -25,9 +25,10 @@ type Loop = {
 };
 
 type Inbox<Q, M> = {
-  queue : Queued<Q>[];
-  wait  : M[];
-  sent  : Sent<Q, M>[];
+  queue   : Queued<Q>[];
+  logging : Q | null;
+  wait    : M[];
+  sent    : Sent<Q, M>[];
 };
 
 // mind: its reasoning since its last reply or tool call, which the next one
@@ -39,7 +40,6 @@ type Calling = {
   calls : Map<string, Waiting>;
   later : Later[];
   limit : Parked | null;
-  fell  : string | null;
 };
 
 export type Run<Q, M> = { name: string; kind: Kind<Q, M> } & Loop & Inbox<Q, M> & Calling;
@@ -71,7 +71,7 @@ type Kind<Q, M> = LoopHooks<Q, M> & InboxHooks<Q, M> & CallHooks<Q, M> & { chang
 export namespace Run {
 
   export function make<Q, M>(name: string, kind: Kind<Q, M>): Run<Q, M> {
-    return { name, kind, busy: false, going: Promise.resolve(), call: null, mind: [], queue: [], wait: [], sent: [], halt: new AbortController(), live: [], calls: new Map(), later: [], limit: null, fell: null };
+    return { name, kind, busy: false, going: Promise.resolve(), call: null, mind: [], queue: [], logging: null, wait: [], sent: [], halt: new AbortController(), live: [], calls: new Map(), later: [], limit: null };
   }
 
   export function take<Q, M>(run: Run<Q, M>, q: Q): Promise<string | null> {
@@ -190,6 +190,7 @@ export namespace Run {
   }
 
   export async function log<Q, M>(run: Run<Q, M>, { q, done }: Queued<Q>, taken: boolean): Promise<M | null> {
+    run.logging = q;
     try {
       const got = run.kind.log(run, q);
       const msg = got instanceof Promise ? await got : got;
@@ -201,6 +202,8 @@ export namespace Run {
       done(why);
       Run.safe(run, () => run.kind.failed(run, why));
       return null;
+    } finally {
+      run.logging = null;
     }
   }
 

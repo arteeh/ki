@@ -5,7 +5,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import type { ServerWebSocket } from "bun";
 import type { Out as Done } from "./Agent.ts";
-import { AskAI, type Asked, type Block, type Call, type Cap, type End, type Event, type Kind, type Parked, type Said, type Vendor } from "./AskAI.ts";
+import { AskAI, type Asked, type Block, type Call, type End, type Event, type Kind, type Parked, type Said, type Vendor } from "./AskAI.ts";
 import { call_parse, call_text, report_read, tool_name } from "./Call.ts";
 import { Sub, type How, type Role, type Row as SubRow, type Spawn, type Told } from "./Sub.ts";
 import { Disk } from "./Disk.ts";
@@ -110,10 +110,11 @@ type Turn = {
   subs  : Map<string, Sub<Msg>>;
   gone  : Map<string, string>;
   leader: string | null;
-  talk_id     : number;
-  talk_was_id : number;
-  turn_talk   : number | null;
-  cut         : string[] | null;
+  talk_id      : number;
+  talk_was_id  : number;
+  turn_talk    : number | null;
+  cut          : string[] | null;
+  resumed_turn : boolean;
 };
 
 type Chat = Parts & Doing & Turn;
@@ -156,8 +157,6 @@ const TALK_OFF_AT = 0.9;
 // the user's Stop: no note in the chat; the next turn starts with it
 const STOPPED    = "Stopped by the user.";
 const STOPPED_TOLD = "(Your last turn was stopped by the user.)";
-// a profile's model that refused for a while, as its fallback goes on (#222)
-const CAPPED: Record<Cap, string> = { usage: " hit its usage limit", credit: " is out of credit", rate: " is rate-limited" };
 const FULL       = "Ki's disk is full; try again soon.";
 const BATCH      = "/import.json";
 const SPARE      = 2 ** 30;
@@ -276,7 +275,7 @@ namespace Chat {
     const chat: Chat = {
       id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", check: null, asked: false,
       eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), gone: new Map(), leader: null,
-      talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, cut: defer ? cut : null,
+      talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, cut: defer ? cut : null, resumed_turn: false,
     };
     const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), subs: Chat.subs_of(chat) };
     tools.seats.set(id, seat);
@@ -352,6 +351,14 @@ namespace Chat {
     return run;
   }
 
+  export function has_act(chat: Chat, id: string): boolean {
+    return chat.main.queue.some((x) => x.q.act === id)
+      || chat.main.logging?.act === id
+      || chat.main.sent.some((s) => s.q.act === id)
+      || chat.mem.held.some((q) => q.act === id)
+      || Owner.act_get(id) !== null;
+  }
+
   export async function say_one(chat: Chat, id: string, sizes: number[], body: Body, cmd: string | null): Promise<Answer> {
     if (Main.resuming !== null) {
       await Main.resuming;
@@ -359,7 +366,7 @@ namespace Chat {
         return { error: "No agent " + chat.id + "." };
       }
     }
-    if (chat.main.queue.some((x) => x.q.act === id)) {
+    if (Chat.has_act(chat, id)) {
       return {};
     }
     if (Chat.archived(chat)) {
@@ -378,9 +385,6 @@ namespace Chat {
     const text = (await Chat.read(body, at, body.size - at)).toString("utf8");
     const pics = [...images, ...await Chat.pictured(chat, text, images)];
     const led = await Chat.led(chat, text, cmd);
-    if (!chat.main.busy) {
-      chat.limits = null;
-    }
     const why = await Run.take(chat.main, { kind: "user", text: led.text, images: pics, act: id, ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }) });
     return why === null ? {} : { error: why };
   }
@@ -579,6 +583,11 @@ namespace Chat {
   export async function call(chat: Chat, take: () => Msg[]): Promise<Asked | null> {
     const mem = chat.mem;
     const halt = chat.main.halt;
+    const resumed = chat.resumed_turn;
+    chat.resumed_turn = false;
+    if (chat.main.wait.at(-1)?.note !== Prompts.prompt("go-on")) {
+      chat.limits = null;
+    }
     const limits = Chat.limits(chat);
     const snap = mem.talk === null
       ? { id: null as number | null, talk: null as number | null, cuts: [] as number[], head: null as string | null }
@@ -597,7 +606,9 @@ namespace Chat {
       return null;
     }
     Chat.change(chat);
-    await Tools.look(chat.tools);
+    if (!resumed) {
+      await Tools.look(chat.tools);
+    }
     if (halt.signal.aborted) {
       chat.turn_talk = null;
       return null;
@@ -1140,25 +1151,14 @@ namespace Chat {
       run.mind = [];
       Chat.unanswered(chat, run);
     }
-    const now = ev.from === null ? null : Pick.label(ev.run);
     if (run === chat.main) {
       chat.model = ev.run.model;
     }
-    if (now === run.fell) {
-      return;
-    }
-    run.fell = now;
     if (ev.from === null) {
       return;
     }
-    const text = ev.cap !== null ? Chat.capped(ev.from, ev.run, ev.cap) : Pick.label(ev.from) + " failed: " + ev.why.replace(/\.$/, "") + ". Going on with " + now + ".";
-    Chat.hold(chat, () => Chat.noted(chat, run, text));
-  }
-
-  // a model of the same name is told by its vendor
-  export function capped(from: Pick, to: Pick, cap: Cap): string {
-    const name = (p: Pick) => (from.model === to.model ? p.vendor + ":" + p.model : p.model);
-    return name(from) + CAPPED[cap] + ". Continuing with " + name(to) + ".";
+    const name = ev.from.model === ev.run.model ? ev.run.vendor + ":" + ev.run.model : ev.run.model;
+    Chat.hold(chat, () => Chat.noted(chat, run, "Continuing with " + name + "."));
   }
 
   // the calls with no result yet, and what waits for them, in order
@@ -1529,7 +1529,7 @@ namespace Chat {
         return {};
       }
     }
-    if (chat.main.queue.some((x) => x.q.act === id) || chat.mem.held.some((q) => q.act === id) || Owner.act_get(id) !== null) {
+    if (Chat.has_act(chat, id)) {
       return {};
     }
     // a subagent's job reports to it while it runs, else to its spawner
@@ -1820,33 +1820,62 @@ namespace Chat {
     return {};
   }
 
+  export function pending_resume(chat: Chat, work: string[]): { subs: string[]; turn: boolean; queued: Pending[] } {
+    return {
+      subs   : work.filter((w) => w !== TURN),
+      turn   : chat.mem.interrupted || work.includes(TURN),
+      queued : chat.mem.queue.filter((post) => post.act === undefined || Owner.act_get(post.act) === null),
+    };
+  }
+
   export function has_resume(chat: Chat, work: string[]): boolean {
-    if (work.some((w) => w !== TURN)) {
-      return true;
-    }
-    if (Chat.archived(chat)) {
+    const p = Chat.pending_resume(chat, work);
+    return p.subs.length > 0 || (!Chat.archived(chat) && (p.turn || p.queued.length > 0 || chat.mem.held.length > 0));
+  }
+
+  export function has_deferred_turn(chat: Chat): boolean {
+    if (chat.cut === null || Chat.archived(chat)) {
       return false;
     }
-    const queued = chat.mem.queue.some((post) => post.act === undefined || Owner.act_get(post.act) === null);
-    return chat.mem.interrupted || work.includes(TURN) || queued || chat.mem.held.length > 0;
+    const p = Chat.pending_resume(chat, chat.cut);
+    return p.turn || p.queued.length > 0 || chat.mem.held.length > 0;
+  }
+
+  export function cancel_deferred(chat: Chat, why: string | null): void {
+    if (chat.cut === null) {
+      return;
+    }
+    chat.cut = chat.cut.filter((w) => w !== TURN);
+    chat.mem.work = [...chat.cut];
+    chat.mem.interrupted = false;
+    chat.mem.queue = [];
+    chat.mem.held = [];
+    Memory.save_queue(chat.mem);
+    Memory.save(chat.mem);
+    Chat.halted(chat, why);
+    Chat.change(chat);
   }
 
   // an archived agent's cut turn and inbox wait with what it holds, for
   // its restore
   export function resume(chat: Chat, work: string[]): void {
-    const queued = chat.mem.queue.filter((post) => post.act === undefined || Owner.act_get(post.act) === null);
-    chat.mem.interrupted ||= work.includes(TURN);
+    const p = Chat.pending_resume(chat, work);
+    chat.mem.interrupted = p.turn;
     // its subagents go on even in an archive: their reports wait there
-    for (const name of work.filter((w) => w !== TURN)) {
+    for (const name of p.subs) {
       void Chat.sub_restart(chat, name);
     }
     if (Chat.archived(chat)) {
-      chat.mem.held = [...queued, ...chat.mem.held];
+      chat.mem.held = [...p.queued, ...chat.mem.held];
       chat.mem.queue = [];
       Memory.save_queue(chat.mem);
       return;
     }
-    Chat.resume_main(chat, [...queued, ...chat.mem.held.splice(0)]);
+    const posts = [...p.queued, ...chat.mem.held.splice(0)];
+    if (chat.mem.interrupted || posts.length > 0) {
+      chat.resumed_turn = true;
+    }
+    Chat.resume_main(chat, posts);
   }
 
   export function resume_main(chat: Chat, posts: Pending[]): void {
@@ -1957,7 +1986,7 @@ namespace Chat {
     const queue: Queued[] = run.queue.filter(({ q }) => q.kind !== "note").map(({ q }) => ({ kind: q.kind, text: shown(q.text.slice(q.lead ?? 0)) }));
     const sent = run.sent.flatMap(({ m }) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k));
     const bg = Tools.bg(chat.tools, (agent) => agent === chat.who || chat.subs.has(agent) || chat.gone.has(agent));
-    return { $: "state", agent: chat.id, busy: run.busy, wait: Chat.waits(chat), pick: chat.pick, ...config.OFFER, importing, limit: run.limit, queue, sent, sums: Chat.sums(chat), again: chat.mem.again, timers, mcp, talk, bg, build: BUILD, thinking: config.THINKING, skills: Tools.slashes(chat.tools) };
+    return { $: "state", agent: chat.id, busy: run.busy || Chat.has_deferred_turn(chat), wait: Chat.waits(chat), pick: chat.pick, ...config.OFFER, importing, limit: run.limit, queue, sent, sums: Chat.sums(chat), again: chat.mem.again, timers, mcp, talk, bg, build: BUILD, thinking: config.THINKING, skills: Tools.slashes(chat.tools) };
   }
 
   export function sums(chat: Chat): Sums | null {
@@ -2140,6 +2169,11 @@ namespace Chat {
   }
 
   export function stop_recorded(chat: Chat, id: string): Answer {
+    if (Chat.has_deferred_turn(chat)) {
+      Chat.mark(chat, id, {});
+      Chat.cancel_deferred(chat, STOPPED);
+      return {};
+    }
     if (!Chat.running(chat).includes(TURN)) {
       return {};
     }
@@ -2176,7 +2210,6 @@ namespace Chat {
         if (explicit) {
           Catalog.used(pick);
         }
-        chat.main.fell = null;
         Memory.save(chat.mem);
         Main.keep_picks();
         Chat.change(chat);
@@ -2416,7 +2449,6 @@ namespace Main {
   export let server: Bun.Server<Sock["data"]>;
   export let resuming: Promise<void> | null = null;
   let devices_expected: Set<string> | null = null;
-  let devices_wait: Promise<void> | null = null;
   let devices_done = () => {};
   let devices_timer: ReturnType<typeof setTimeout> | undefined;
   let devices_saved = "";
@@ -2430,8 +2462,8 @@ namespace Main {
     }
   }
 
-  export function save_devices(names = Tools.opened(Main.tools).map(([name]) => name)): void {
-    const json = JSON.stringify(names);
+  export function save_devices(names = Tools.live_devices(Main.tools)): void {
+    const json = JSON.stringify([...names].sort());
     if (json === devices_saved) {
       return;
     }
@@ -2444,14 +2476,12 @@ namespace Main {
     }
   }
 
-  export function devices_begin(expected: Set<string>): void {
-    if (expected.size === 0) {
-      return;
-    }
+  export function devices_begin(expected: Set<string>): Promise<void> {
     devices_expected = expected;
-    devices_wait = new Promise((ok) => (devices_done = ok));
+    const wait = new Promise<void>((ok) => (devices_done = ok));
     devices_timer = setTimeout(() => Main.devices_finish(), RECONNECT_WAIT);
     devices_timer.unref?.();
+    return wait;
   }
 
   export function devices_finish(): void {
@@ -2461,7 +2491,6 @@ namespace Main {
       return;
     }
     devices_expected = null;
-    devices_wait = null;
     Main.save_devices();
     const done = devices_done;
     devices_done = () => {};
@@ -2473,7 +2502,9 @@ namespace Main {
       const open = new Set(names);
       if ([...devices_expected].every((d) => open.has(d))) {
         Main.devices_finish();
+        return;
       }
+      Main.save_devices([...new Set([...devices_expected, ...names])]);
       return;
     }
     Main.save_devices(names);
@@ -2486,9 +2517,11 @@ namespace Main {
         continue;
       }
       chat.cut = null;
-      Chat.timed(chat);
-      Main.event("resuming the chat", () => Chat.resume(chat, cut));
-      Chat.change(chat);
+      Main.event("resuming the chat", () => {
+        Chat.timed(chat);
+        Chat.resume(chat, cut);
+        Chat.change(chat);
+      });
     }
   }
 
@@ -2554,7 +2587,7 @@ namespace Main {
   export function mates(): Mate[] {
     return Team.all().map((a) => {
       const chat = Main.chats.get(a.id);
-      return { id: a.id, name: a.name, about: a.about, picture: a.picture, unread: a.unread, last: chat === undefined ? "" : Chat.last(chat), busy: chat?.main.busy === true, archived: a.archived, subs: chat === undefined ? [] : [...chat.subs.values()].map((sub) => Chat.sub_row(chat, sub)) };
+      return { id: a.id, name: a.name, about: a.about, picture: a.picture, unread: a.unread, last: chat === undefined ? "" : Chat.last(chat), busy: chat?.main.busy === true || (chat !== undefined && Chat.has_deferred_turn(chat)), archived: a.archived, subs: chat === undefined ? [] : [...chat.subs.values()].map((sub) => Chat.sub_row(chat, sub)) };
     });
   }
 
@@ -3079,7 +3112,6 @@ namespace Main {
     Limit.answering(() => ({ queued: [...Main.chats.values()].some((c) => Run.waiting(c.main)), busy: [...Main.chats.values()].some((c) => c.main.busy) }));
     const expected = Main.load_devices();
     Team.all().forEach((agent) => Chat.open(agent.id, Main.tools, agent.id === hello, true));
-    Main.devices_begin(expected);
     Chat.copies();
     Main.watch();
     setInterval(() => void Main.scratch_sweep(null), SCRATCH_SWEEP).unref();
@@ -3171,10 +3203,10 @@ namespace Main {
     console.log("ki: serving on port " + port + " (127.0.0.1), data in " + config.DIR);
     Service.ready("serve");
     const pending = [...Main.chats.values()].some((c) => Chat.has_resume(c, c.cut ?? []));
-    if (devices_wait === null || !pending) {
+    if (expected.size === 0 || !pending) {
       Main.resume_chats();
     } else {
-      resuming = devices_wait.then(() => {
+      resuming = Main.devices_begin(expected).then(() => {
         resuming = null;
         Main.resume_chats();
       });

@@ -38,7 +38,7 @@ type Box = [number, number, number, number];
 export const WIN = process.platform === "win32";
 const SHELL = WIN ? Bun.which("pwsh") ?? "powershell.exe" : process.env.SHELL ?? "/bin/sh";
 const PWSH  = "$ProgressPreference = 'SilentlyContinue'; $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ";
-const SYSTEMD_ENV = ["INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "NOTIFY_SOCKET"];
+const SYSTEMD_ENV = ["INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "NOTIFY_SOCKET", "MANAGERPID", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE"];
 const SCOPE_ARGS  = ["systemd-run", "--user", "--scope", "--quiet", "-p", "Delegate=yes", "-p", "CollectMode=inactive-or-failed", "--"];
 let SCOPED: boolean | null = null;
 
@@ -238,8 +238,11 @@ export namespace Machine {
 
   export async function shell(cwd: string, command: string, ms: number, signal: AbortSignal): Promise<Out> {
     Machine.tidy();
+    return Machine.shell_run(cwd, command, ms, signal, performance.now(), !WIN && Machine.scoped());
+  }
+
+  export async function shell_run(cwd: string, command: string, ms: number, signal: AbortSignal, start: number, scoped: boolean): Promise<Out> {
     const agent = path.basename(cwd);
-    const start = performance.now();
     const mark = crypto.randomUUID();
     const jobs = Machine.jobs_dir();
     const log = { file: path.join(jobs, "." + mark + ".log"), ok: true };
@@ -250,21 +253,25 @@ export namespace Machine {
     } catch (err) {
       return { text: "The call's output can't be written to " + jobs + " (" + err_why(err) + "): nothing was run.", fail: true };
     }
-    const proc = Machine.spawn_in_group_marked(cwd, command, mark, log.file, exit);
+    const proc = Machine.spawn_in_group_marked(cwd, command, mark, log.file, exit, scoped);
     const group: Group = { pid: proc.pid, proc, mark, win: WIN ? Win.job(proc.pid, mark) : null };
     let kept: Kept = { mark, agent, command, pid: proc.pid, began: Date.now(), win: group.win !== null };
     try {
       Machine.keep(kept);
     } catch (err) {
-      void proc.stdin.end();
+      try {
+        void Promise.resolve(proc.stdin.end()).catch(() => {});
+      } catch {}
       if (group.win !== null) {
         Win.close(group.win);
       }
       fs.rm(log.file, { force: true }, () => {});
       return { text: "The call's record can't be written to " + Machine.records() + " (" + err_why(err) + "): nothing was run.", fail: true };
     }
-    void proc.stdin.write(GO);
-    void proc.stdin.end();
+    try {
+      void Promise.resolve(proc.stdin.write(GO)).catch(() => {});
+      void Promise.resolve(proc.stdin.end()).catch(() => {});
+    } catch {}
     const out = clip();
     SHELLS.set(group, agent);
     const kill = () => Machine.end_own(group);
@@ -299,6 +306,13 @@ export namespace Machine {
     }
     if (!WIN) {
       await proc.exited;
+    }
+    if (scoped && !signal.aborted && proc.signalCode === null && proc.exitCode !== 0 && !fs.existsSync(exit) && !fs.existsSync(exit + ".part") && out.text() === "") {
+      fs.rmSync(log.file, { force: true });
+      Machine.let_go(group);
+      SCOPED = null;
+      console.error("ki: systemd-run failed (exit " + String(proc.exitCode) + "), retrying shell directly");
+      return Machine.shell_run(cwd, command, ms, signal, start, false);
     }
     const code = signal.aborted ? "stopped" : Machine.exit(exit, proc) ?? "ended";
     fs.rm(log.file, { force: true }, () => {});
@@ -646,10 +660,9 @@ export namespace Machine {
   // mark: the shell's own, in its environment; on Unix it runs in WRAP, on
   // Windows its relay, ki itself (relay): each waits for the device's word
   // on its stdin, in its job object by then
-  export function spawn_in_group_marked(cwd: string, cmd: string, mark: string, log: string, exit: string): Bun.Subprocess<"pipe", "ignore", "ignore"> {
+  export function spawn_in_group_marked(cwd: string, cmd: string, mark: string, log: string, exit: string, scoped = false): Bun.Subprocess<"pipe", "ignore", "ignore"> {
     const env = Machine.shell_env(mark);
-    const sh = ["/bin/sh", "-c", WRAP, "ki", SHELL, cmd, log, exit];
-    const args = WIN ? command() : Machine.scoped() ? [...SCOPE_ARGS, ...sh] : sh;
+    const args = WIN ? command() : [...(scoped ? SCOPE_ARGS : []), "/bin/sh", "-c", WRAP, "ki", SHELL, cmd, log, exit];
     return Bun.spawn(args, {
       cwd         : cwd,
       env         : WIN ? { ...env, KI_RELAY: JSON.stringify([cmd, log, exit, mark]) } : env,
