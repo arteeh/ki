@@ -1046,7 +1046,7 @@ export namespace Memory {
       first = Memory.at(mem, k);
     }
     first = Memory.without_lead(first);
-    return "[part " + (i - a + 1) + " of " + (b - a) + " of message " + a + ", " + first.kind + ", which begins: " + Memory.flat(first.text).slice(0, PART_BEGINS) + "…]\n";
+    return "[part " + (i - a + 1) + " of " + (b - a) + " of line " + Memory.leaf_of(mem, a) + ", " + first.kind + ", which begins: " + Memory.flat(first.text).slice(0, PART_BEGINS) + "…]\n";
   }
 
   // the pages [a, b) of the message page i is one of

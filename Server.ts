@@ -288,6 +288,7 @@ namespace Chat {
     }
     if (mem.count === 0 && hello) {
       Memory.push(mem, [{ kind: "reply", text: HELLO, line: HELLO_LINE }]);
+      Memory.close(mem);
     }
     Chat.talked(chat, TALK_SMALL);
     chat.eye = Chat.eye(mem, Memory.turn(mem));
