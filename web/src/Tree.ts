@@ -2,7 +2,7 @@ import { must } from "./Dom.ts";
 
 type Meta = { count: number; has: string[]; parts: [number, number][]; view: Got[] };
 
-type Got = { h: string; t: string; k?: string };
+type Got = { h: string; t: string };
 
 type Card = HTMLDivElement & {
   firstChild: HTMLElement; lastChild: HTMLElement;
@@ -206,9 +206,6 @@ const make = (l: number, i: number) => {
 };
 const fill = (s: Card, x: Got) => {
   s.classList.remove("wait");
-  if (x.k !== undefined && /^\w+$/.test(x.k)) {
-    s.classList.add(x.k);
-  }
   s.firstChild.textContent = x.h;
   s.lastChild.textContent = x.t;
   s.fresh = true;

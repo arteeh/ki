@@ -11,7 +11,7 @@ import { Sub, type How, type Role, type Row as SubRow, type Spawn, type Told } f
 import { Disk } from "./Disk.ts";
 import * as Import from "./Import.ts";
 import * as Md from "./Md.ts";
-import { JOBS, Memory, type Msg as Log, type Pair, type Room, type Root, type Share } from "./Memory.ts";
+import { Memory, type Msg as Log, type Pair, type Room, type Root, type Share } from "./Memory.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Owner } from "./Owner.ts";
 import { Catalog } from "./Catalog.ts";
@@ -1659,7 +1659,7 @@ namespace Chat {
   }
 
   export function time(batch: Batch): number {
-    return batch.left / JOBS + batch.micros.reduce((t, level, l) => t + (batch.open[l] > 0 ? level[level.length - 1] : 0), 0);
+    return batch.left;
   }
 
   export function keep(batch: Batch, chat: Chat): void {
