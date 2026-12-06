@@ -5,7 +5,7 @@ import { AskAI, type Ask, type Block, type End, type Event, type Img, type Try }
 import { Agent, BUSY, type Emit, type Tool } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import * as config from "./Config.ts";
-import { LIMIT, Limit, type Off } from "./Limit.ts";
+import { Limit, type Off } from "./Limit.ts";
 import { OpenAI } from "./OpenAI.ts";
 import type { Listed } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
@@ -277,10 +277,6 @@ export namespace Codex {
     let clean = true;
     try {
       for (;;) {
-        const guarded = await Limit.guard(limit, "openai-sub", acted.v);
-        if (guarded !== null) {
-          return Codex.off(ask, guarded, acted.v);
-        }
         if (signal.aborted) {
           return {};
         }
@@ -294,7 +290,6 @@ export namespace Codex {
         }
         limit.n += 1;
         const until = await Codex.until(app);
-        Limit.note("openai-sub", got.out.limit.usage ? until ?? Date.now() + LIMIT : null);
         const off = await Limit.hit(limit, until, acted.v, got.out.limit.why, got.out.limit.usage);
         if (off !== null) {
           return Codex.off(ask, off, acted.v);
@@ -608,13 +603,6 @@ export namespace Codex {
     const resets = windows.filter((w) => w.usedPercent >= 100 && w.resetsAt !== null).map((w) => (w.resetsAt ?? 0) * 1e3);
     const at = resets.length > 0 ? Math.max(...resets) : 0;
     return at > Date.now() && at - Date.now() < 2 ** 31 ? at : null;
-  }
-
-  // whether the plan's usage limit cleared, as Codex reads it; null: can't tell
-  export async function clear(): Promise<boolean | null> {
-    const read = await (await Codex.app()).call<GetAccountRateLimitsResponse>("account/rateLimits/read", {});
-    const windows = [read.rateLimits.primary, read.rateLimits.secondary].filter((w) => w !== null);
-    return read.ordinaryUsageAllowed ?? (windows.length === 0 ? null : windows.every((w) => w.usedPercent < 100));
   }
 
   // Codex's list of models, as the ChatGPT plan signed in has them, without

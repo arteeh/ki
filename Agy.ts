@@ -4,7 +4,7 @@ import type { Subprocess } from "bun";
 import { AskAI, type Ask, type Block, type End, type Event, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
-import { LIMIT, Limit } from "./Limit.ts";
+import { Limit } from "./Limit.ts";
 import { OpenAI } from "./OpenAI.ts";
 import type { Listed } from "./Pick.ts";
 import { live_push, type Live } from "./View.ts";
@@ -309,10 +309,6 @@ export namespace Agy {
     const blocks = [...ask.blocks, ...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs }])].filter((b) => b.text !== "");
     try {
       for (;;) {
-        const guarded = await Limit.guard(limit, "google-sub", acted.v);
-        if (guarded !== null) {
-          return { text: guarded.say, why: guarded.why, stop: "down", off: true, acted: acted.v, until: guarded.until, limits: guarded.limits, cap: "usage" };
-        }
         if (signal.aborted) {
           return {};
         }
@@ -321,7 +317,6 @@ export namespace Agy {
           return { ...got, acted: acted.v };
         }
         limit.n += 1;
-        Limit.note("google-sub", got.limit.until ?? Date.now() + LIMIT);
         const off = await Limit.hit(limit, got.limit.until, acted.v, got.limit.why, true);
         if (off !== null) {
           return { text: off.say, why: off.why, stop: "down", off: true, acted: acted.v, until: off.until, limits: off.limits, cap: "usage" };

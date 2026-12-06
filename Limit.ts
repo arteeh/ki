@@ -1,6 +1,5 @@
 import { AGAIN, type Ask, type Event, type Vendor } from "./AskAI.ts";
 import { TRIES } from "./Agent.ts";
-import { Codex } from "./Codex.ts";
 import { Machine } from "./Machine.ts";
 import { limit_note } from "./View.ts";
 
@@ -20,19 +19,12 @@ export const LIMIT = 1800e3;
 // the most of a limit's reason a note shows
 const REASON = 200;
 
-const POLL = 300e3;
-
 const STAGGER      = 60e3;
 const STAGGER_LOOK = 1e3;
 
 let ANSWERING: () => { queued: boolean; busy: boolean } = () => ({ queued: false, busy: false });
 
-const LIMITS = new Map<string, number>();
-
-const PARKED = new Set<{ vendor: Vendor; poke: () => void }>();
-
-const USAGE: Partial<Record<Vendor, () => Promise<boolean | null>>> = { "openai-sub": () => Codex.clear() };
-const POLLS = new Map<Vendor, Timer>();
+const PARKED = new Set<() => void>();
 
 export namespace Limit {
 
@@ -46,18 +38,6 @@ export namespace Limit {
       return Limit.off(why, told, l.ask, l.n);
     }
     await Limit.park(l, ms, known, Limit.reason(why), usage && l.ask.agent === true);
-    return null;
-  }
-
-  export async function guard(l: Limit, key: string, acted: boolean): Promise<Off | null> {
-    for (let until = Limit.under([key]); until !== null && !l.signal.aborted; until = Limit.under([key])) {
-      const ms = until - Date.now();
-      if (l.ask.fallback === true || Limit.ends(l.ask, acted, ms)) {
-        return Limit.off("usage limit", until, l.ask, l.n);
-      }
-      const wait = Math.min(ms, 2 ** 31 - 1);
-      await Limit.park(l, wait, wait === ms, undefined);
-    }
     return null;
   }
 
@@ -101,7 +81,7 @@ export namespace Limit {
     }
     const until = AbortSignal.any([l.signal, wake.signal]);
     try {
-      await Limit.wait(vendor, ms, until);
+      await Limit.wait(ms, until);
       if (parked && l.ask.agent === true && !until.aborted && ANSWERING().queued) {
         await Limit.let_lead_answer_first(l, until);
       }
@@ -126,69 +106,21 @@ export namespace Limit {
     }
   }
 
-  export async function wait(vendor: Vendor, ms: number, signal: AbortSignal): Promise<void> {
+  export async function wait(ms: number, signal: AbortSignal): Promise<void> {
     const wake = new AbortController();
-    const me = { vendor, poke: () => wake.abort() };
-    PARKED.add(me);
-    Limit.poll_soon(vendor);
+    const poke = () => wake.abort();
+    PARKED.add(poke);
     try {
       await Machine.nap(ms, AbortSignal.any([signal, wake.signal]));
     } finally {
-      PARKED.delete(me);
-      Limit.poll_off(vendor);
+      PARKED.delete(poke);
     }
   }
 
-  export function note(key: string, until: number | null): void {
-    if (until !== null && until > Date.now()) {
-      LIMITS.set(key, until);
-    } else {
-      LIMITS.delete(key);
-    }
-  }
-
-  export function under(keys: string[]): number | null {
-    const now = Date.now();
-    const told = keys.map((k) => LIMITS.get(k) ?? 0).filter((until) => until > now);
-    return told.length > 0 ? Math.max(...told) : null;
-  }
-
-  export function resume(vendor?: Vendor): number {
-    const woken = [...PARKED].filter((p) => vendor === undefined || p.vendor === vendor);
-    woken.forEach((p) => p.poke());
+  export function resume(): number {
+    const woken = [...PARKED];
+    woken.forEach((poke) => poke());
     return woken.length;
-  }
-
-  export function poll_soon(vendor: Vendor): void {
-    if (USAGE[vendor] === undefined || POLLS.has(vendor)) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      POLLS.delete(vendor);
-      void Limit.poll(vendor);
-    }, POLL);
-    timer.unref?.();
-    POLLS.set(vendor, timer);
-  }
-
-  export function poll_off(vendor: Vendor): void {
-    if (![...PARKED].some((p) => p.vendor === vendor)) {
-      clearTimeout(POLLS.get(vendor));
-      POLLS.delete(vendor);
-    }
-  }
-
-  export async function poll(vendor: Vendor): Promise<boolean> {
-    if (![...PARKED].some((p) => p.vendor === vendor)) {
-      return false;
-    }
-    const clear = await (USAGE[vendor]?.() ?? Promise.resolve(null)).catch(() => null);
-    if (clear === true) {
-      Limit.resume(vendor);
-    } else if ([...PARKED].some((p) => p.vendor === vendor)) {
-      Limit.poll_soon(vendor);
-    }
-    return clear === true;
   }
 
 }

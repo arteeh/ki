@@ -192,7 +192,6 @@ export namespace Agent {
     const signal = run.abort.signal;
     const model = run.ask.model;
     const seat = Agent.seat(run.ask);
-    const tries = run.ask.probe === true && items.length === 1 ? 1 : TRIES;
     try {
       run.limit.n = run.ask.limits ?? 0;
       for (let k = 0; !signal.aborted; ) {
@@ -210,7 +209,7 @@ export namespace Agent {
         if (step.stop === "down" && run.ask.patient !== true) {
           console.error(model + ": " + step.why.slice(0, 300));
         }
-        if (!limit && (step.stop !== "busy" || k >= tries)) {
+        if (!limit && (step.stop !== "busy" || k >= TRIES)) {
           return step.stop === "busy" ? { ...step, stop: "down", off: true, refusal: { why: step.why, say: BUSY } } : step;
         }
         if (Agent.import_seated_elsewhere(seat)) {

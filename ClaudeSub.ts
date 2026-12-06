@@ -6,7 +6,7 @@ import { AskAI, type Ask, type Cap, type End, type Event, type Img, type Try } f
 import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
 import { Anthropic } from "./Anthropic.ts";
 import { Harness } from "./Harness.ts";
-import { LIMIT, Limit, type Off } from "./Limit.ts";
+import { Limit, type Off } from "./Limit.ts";
 import { live_push, type Live } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_why } from "./Err.ts";
@@ -310,12 +310,6 @@ export namespace ClaudeSub {
     return typeof at === "number" && at > 0 ? (at < 1e12 ? at * 1e3 : at) : null;
   }
 
-  export function note(info: SDKRateLimitInfo): void {
-    const bills = info.isUsingOverage === true || info.overageStatus === "allowed" || info.overageStatus === "allowed_warning";
-    const on = info.status === "rejected" || info.isUsingOverage === true;
-    Limit.note("claude-sub", on && bills ? ClaudeSub.reset(info) ?? Date.now() + LIMIT : null);
-  }
-
   export function off(ask: Ask, off: Off, acted: boolean, cap: Cap): Partial<End> {
     if (ask.patient !== true) {
       console.error(ask.model + ": " + off.say.slice(0, 300));
@@ -342,13 +336,6 @@ export namespace ClaudeSub {
     let lead: string[] = [];
     try {
       for (let tries = 0; !signal.aborted; ) {
-        const guarded = await Limit.guard(limit, "claude-sub", acted.v);
-        if (guarded !== null) {
-          return ClaudeSub.off(ask, guarded, acted.v, "usage");
-        }
-        if (signal.aborted) {
-          continue;
-        }
         if (code === null) {
           const held = ask.patient === true;
           if (held && !(await ClaudeSub.slot(ask, signal))) {
@@ -464,7 +451,6 @@ export namespace ClaudeSub {
       }
       if (msg.type === "rate_limit_event") {
         info = msg.rate_limit_info;
-        ClaudeSub.note(info);
         code.over ||= info.isUsingOverage === true;
       }
       if (msg.type === "assistant" && msg.error === undefined) {

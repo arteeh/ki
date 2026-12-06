@@ -44,7 +44,6 @@ export type Ask = Pick & {
   server    : string;
   patient?  : boolean;
   yields?   : string;
-  probe?    : boolean;
   agent?    : boolean;
   fallback? : boolean;
   no_wait?  : boolean;
@@ -140,16 +139,9 @@ const PREFIXES = new Map<string, Prefix>();
 
 const UNLED: Flight = { begun: () => {}, end: () => {} };
 
-const COOL = 60e3;
-
 // a limit a model refused with: when it lifts, the vendor's reason, and how
 // many in a row
 type Reset = { until?: number; why?: string; limits: number };
-
-type Down = { why: string; cap: Cap | null; reset?: Reset };
-
-// until: when its cool-down ends
-const DOWN = new Map<string, Down & { until: number }>();
 
 export namespace AskAI {
 
@@ -184,33 +176,19 @@ export namespace AskAI {
       taken.splice(0);
       seen_steers = 0;
     };
-    // the refusal of this round whose limit lifts first, a skipped model's too
+    // the refusal of this round whose limit lifts first
     let held: (Reset & { pick: Pick; vendor: Vendor }) | undefined;
     const hold = (pick: Pick, reset: Reset) => {
       if (held === undefined || (reset.until ?? Infinity) < (held.until ?? Infinity)) {
         held = { ...reset, pick, vendor: pick.vendor };
       }
     };
-    const skip = (from: number): number => {
-      const to = AskAI.up(picks, from);
-      for (let i = from; i < to; i++) {
-        const down = DOWN.get(AskAI.down_key(picks[i]));
-        whys[i] = (down?.why ?? "") + " (skipped for now)";
-        if (down !== undefined && down.cap !== null) {
-          caps.set(i, down.cap);
-        }
-        if (down?.reset !== undefined) {
-          hold(picks[i], down.reset);
-        }
-      }
-      return to;
-    };
-    let k = skip(0);
+    let k = 0;
     let limits = ask.limits ?? 0;
     const go = (): Try => {
       const run = picks[k];
       const from = k > 0 ? picks[k - 1] : null;
-      const why = from === null ? "" : whys[k - 1] ?? DOWN.get(AskAI.down_key(from))?.why ?? "";
+      const why = from === null ? "" : whys[k - 1] ?? "";
       let heard = picks.length === 1;
       const hear = (ev: Event) => {
         remember_steers();
@@ -225,11 +203,10 @@ export namespace AskAI {
         }
         on(ev);
       };
-      const probe = picks.length > 1 && DOWN.has(AskAI.down_key(run));
       const fallback = k < picks.length - 1;
       const named = Pick.named(run, config.OFFER.catalog);
       const used = ask.used === undefined ? undefined : (tokens: number, at?: number) => ask.used?.(tokens, named, at);
-      return AskAI.start({ ...ask, ...run, handoff, taken, probe, fallback, limits, fresh: ask.fresh && !acted, used }, hear);
+      return AskAI.start({ ...ask, ...run, handoff, taken, fallback, limits, fresh: ask.fresh && !acted, used }, hear);
     };
     let call = go();
     const run = async (): Promise<End> => {
@@ -238,12 +215,8 @@ export namespace AskAI {
         const failed = !end.ok && end.stop !== "fail" && end.stop !== "lost" && !halt.signal.aborted;
         const off = failed && end.off === true;
         const unset = failed && end.stop === undefined;
-        const up = !halt.signal.aborted && (end.ok || end.stop === "fail" || (end.stop === "down" && !off));
         const cap = off ? end.cap ?? null : null;
         const reset = failed && end.limits !== undefined ? { until: end.until, why: end.why, limits: end.limits } : undefined;
-        if (picks.length > 1 && (off || up)) {
-          AskAI.down(picks[k], off ? { why: end.text, cap, reset } : null);
-        }
         whys[k] = failed ? end.text : null;
         acted ||= end.acted === true;
         if (cap !== null) {
@@ -263,7 +236,7 @@ export namespace AskAI {
           const by = held?.pick ?? left;
           const why = by.vendor + ":" + Pick.named(by, config.OFFER.catalog).model + ": " + (held !== undefined ? "usage limit" : end.why ?? end.text);
           on({ $: "Again", again: { why, until: Date.now() + ms, limit: held !== undefined } });
-          await AskAI.nap_till_woken(ask, picks, held?.vendor ?? null, ms, halt.signal);
+          await AskAI.nap_till_woken(ask, picks, held !== undefined, ms, halt.signal);
           const now = ask.repick === undefined || halt.signal.aborted ? picks : AskAI.falls(ask.repick());
           if (!AskAI.same(now, picks)) {
             picks = now;
@@ -283,7 +256,7 @@ export namespace AskAI {
         if (wait) {
           held = undefined;
         }
-        k = skip(next ? k + 1 : 0);
+        k = next ? k + 1 : 0;
         limits = wait && was !== undefined && picks[k] === was.pick ? was.limits : 0;
         call = go();
         end = await call.done;
@@ -352,11 +325,11 @@ export namespace AskAI {
     return a.map(Pick.label).join() === b.map(Pick.label).join();
   }
 
-  export async function nap_till_woken(ask: { repick?: () => Pick }, picks: Pick[], vendor: Vendor | null, ms: number, stopped: AbortSignal): Promise<void> {
+  export async function nap_till_woken(ask: { repick?: () => Pick }, picks: Pick[], limit: boolean, ms: number, stopped: AbortSignal): Promise<void> {
     const repicked = AskAI.repicked(ask, picks);
     try {
       const woken = AbortSignal.any([stopped, repicked.signal]);
-      await (vendor === null ? Machine.nap(ms, woken) : Limit.wait(vendor, ms, woken));
+      await (limit ? Limit.wait(ms, woken) : Machine.nap(ms, woken));
     } finally {
       repicked.done();
     }
@@ -386,31 +359,6 @@ export namespace AskAI {
 
   export function end(text: string): End {
     return { ok: false, text };
-  }
-
-  export function up(picks: Pick[], k: number): number {
-    while (k < picks.length - 1 && (DOWN.get(AskAI.down_key(picks[k]))?.until ?? 0) > Date.now()) {
-      k += 1;
-    }
-    return k;
-  }
-
-  // a limit's reset ends its cool-down early, so a call woken at it asks
-  // that model again
-  export function down(run: Pick, off: Down | null): void {
-    const key = AskAI.down_key(run);
-    if ((off !== null) !== DOWN.has(key)) {
-      console.error(Pick.label(Pick.named(run, config.OFFER.catalog)) + (off !== null ? ": failed; calls go on with their fallbacks" : ": answers again"));
-    }
-    if (off !== null) {
-      DOWN.set(key, { ...off, until: Math.min(Date.now() + COOL, off.reset?.until ?? Infinity) });
-    } else {
-      DOWN.delete(key);
-    }
-  }
-
-  export function down_key(run: Pick): string {
-    return run.vendor + ":" + run.model;
   }
 
   export function prefix_keys(ask: Ask): string[] {

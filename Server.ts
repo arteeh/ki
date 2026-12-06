@@ -367,6 +367,9 @@ namespace Chat {
     const text = (await Chat.read(body, at, body.size - at)).toString("utf8");
     const pics = [...images, ...await Chat.pictured(chat, text, images)];
     const led = await Chat.led(chat, text, cmd);
+    if (!chat.main.busy) {
+      chat.limits = null;
+    }
     const why = await Run.take(chat.main, { kind: "user", text: led.text, images: pics, act: id, ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }) });
     return why === null ? {} : { error: why };
   }
@@ -808,7 +811,7 @@ namespace Chat {
     chat.resume = { wake, goal };
     chat.limits = { vendor, n };
     chat.main.limit = { until, known, vendor, why: Limit.reason(end.why) };
-    void Limit.wait(vendor, ms, wake.signal).then(() => Chat.go_on(chat, wake, goal));
+    void Limit.wait(ms, wake.signal).then(() => Chat.go_on(chat, wake, goal));
     Chat.change(chat);
     if (first) {
       Chat.ring(chat, limit_note(chat.main.limit, known ? "resumes" : "tries again"), true);
@@ -1878,6 +1881,7 @@ namespace Chat {
 
   export function interrupt(chat: Chat, why: string | null): void {
     const parked = Chat.unpark(chat);
+    chat.limits = null;
     if (chat.main.busy) {
       Run.stop(chat.main, why);
     } else if (parked) {
