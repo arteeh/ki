@@ -38,6 +38,9 @@ type Box = [number, number, number, number];
 export const WIN = process.platform === "win32";
 const SHELL = WIN ? Bun.which("pwsh") ?? "powershell.exe" : process.env.SHELL ?? "/bin/sh";
 const PWSH  = "$ProgressPreference = 'SilentlyContinue'; $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ";
+const SYSTEMD_ENV = ["INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "NOTIFY_SOCKET"];
+const SCOPE_ARGS  = ["systemd-run", "--user", "--scope", "--quiet", "-p", "Delegate=yes", "-p", "CollectMode=inactive-or-failed", "--"];
+let SCOPED: boolean | null = null;
 
 export const SCRATCH = (process.env.KI_DIR ?? "~/.ki").replace(/[\\/]+$/, "") + "/scratch";
 
@@ -450,6 +453,7 @@ export namespace Machine {
   // id; whatever still runs of them is this device's to stop again. One
   // device at a time takes them up
   export async function adopt(ns: string): Promise<void> {
+    Machine.scoped();
     RECORDS.dir = path.join(Machine.jobs_dir(), ns);
     fs.mkdirSync(RECORDS.dir, { recursive: true, mode: 0o700 });
     if (!await Machine.lock()) {
@@ -618,12 +622,35 @@ export namespace Machine {
     return proc.signalCode ? "killed by " + proc.signalCode : "exit " + String(proc.exitCode);
   }
 
+  export function shell_env(mark?: string): Record<string, string | undefined> {
+    const env: Record<string, string | undefined> = mark === undefined ? { ...process.env } : { ...process.env, KI_SHELL: mark };
+    if (process.platform === "linux") {
+      for (const k of SYSTEMD_ENV) {
+        delete env[k];
+      }
+    }
+    return env;
+  }
+
+  export function scoped(): boolean {
+    if (SCOPED !== null) {
+      return SCOPED;
+    }
+    if (process.platform !== "linux" || Bun.which("systemd-run") === null) {
+      return (SCOPED = false);
+    }
+    const res = Bun.spawnSync([...SCOPE_ARGS, "/bin/sh", "-c", ":"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: Machine.shell_env(), timeout: 5000 });
+    return (SCOPED = res.exitCode === 0);
+  }
+
   // mark: the shell's own, in its environment; on Unix it runs in WRAP, on
   // Windows its relay, ki itself (relay): each waits for the device's word
   // on its stdin, in its job object by then
   export function spawn_in_group_marked(cwd: string, cmd: string, mark: string, log: string, exit: string): Bun.Subprocess<"pipe", "ignore", "ignore"> {
-    const env = { ...process.env, KI_SHELL: mark };
-    return Bun.spawn(WIN ? command() : ["/bin/sh", "-c", WRAP, "ki", SHELL, cmd, log, exit], {
+    const env = Machine.shell_env(mark);
+    const sh = ["/bin/sh", "-c", WRAP, "ki", SHELL, cmd, log, exit];
+    const args = WIN ? command() : Machine.scoped() ? [...SCOPE_ARGS, ...sh] : sh;
+    return Bun.spawn(args, {
       cwd         : cwd,
       env         : WIN ? { ...env, KI_RELAY: JSON.stringify([cmd, log, exit, mark]) } : env,
       stdin       : "pipe",

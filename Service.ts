@@ -211,10 +211,10 @@ function linux_stop(part: Part): void {
     console.log("ki " + part + " isn't set up as a background service here: nothing to stop.");
     return;
   }
+  systemctl("stop", n);
   systemctl("disable", "--quiet", n);
   fs.rmSync(unit(part));
   systemctl("daemon-reload");
-  systemctl("stop", n);
   console.log("ki " + part + " stopped: its background service " + n + " is removed.");
 }
 
