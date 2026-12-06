@@ -70,7 +70,8 @@ async function update(): Promise<void> {
     fail("this ki runs from source (bun): update it with git.");
   }
   const name = WIN ? "install.ps1" : "install.sh";
-  const url = (Update.PRERELEASE ? await newest_base() : Update.BASE) + "/" + name;
+  const top = Update.PRERELEASE ? await newest() : null;
+  const url = (top === null ? Update.BASE : Update.release_base(top)) + "/" + name;
   console.error("ki: getting " + url + " and its signature");
   const [script, sig] = await Promise.all([get(url), get(url + ".sig")]).catch((err: unknown) => fail("could not download the installer (" + err_why(err) + "); nothing changed."));
   const why = Update.unsigned(script, Buffer.from(sig).toString(), name);
@@ -78,7 +79,7 @@ async function update(): Promise<void> {
     fail(url + " is not signed by ki's release key (" + why + "): it was not run, and nothing changed.");
   }
   const ver = Update.installs(Buffer.from(script).toString());
-  const no = ver === null ? "it names no version" : Update.refused(ver);
+  const no = ver === null ? "it names no version" : top !== null && ver !== top ? "it installs " + ver + ", not " + top : Update.refused(ver);
   if (no !== null) {
     fail(url + " was not run (" + no + "), and nothing changed.");
   }
@@ -105,11 +106,20 @@ async function update(): Promise<void> {
 }
 
 // a beta moves to the newest release, beta or not, never back (#253)
-async function newest_base(): Promise<string> {
-  console.error("ki: getting the list of releases, " + Update.LIST);
-  const list = await get(Update.LIST).then((got): unknown => JSON.parse(Buffer.from(got).toString())).catch((err: unknown) => fail("could not get the list of releases (" + err_why(err) + "); nothing changed."));
+async function newest(): Promise<string> {
+  const url = Update.LIST + Update.PAGE;
+  console.error("ki: getting the list of releases, " + url);
+  const list: unknown[] = [];
+  for (let page = 1; ; page++) {
+    const got = await get(url + "&page=" + page).then((got): unknown => JSON.parse(Buffer.from(got).toString())).catch((err: unknown) => fail("could not get the list of releases (" + err_why(err) + "); nothing changed."));
+    const some = Array.isArray(got) ? got as unknown[] : fail("the list of releases is no list; nothing changed.");
+    list.push(...some);
+    if (some.length < Update.PAGE) {
+      break;
+    }
+  }
   const top = Update.newest(list) ?? fail("the list of releases names none; nothing changed.");
-  const order = Update.compare(top, Update.VERSION) ?? 0;
+  const order = Update.compare(top, Update.VERSION) ?? fail("this ki's version, " + Update.VERSION + ", has no place among the releases; nothing changed.");
   if (order === 0) {
     console.error("ki: ki " + Update.VERSION + " is the newest release; nothing changed.");
     process.exit(0);
@@ -117,7 +127,7 @@ async function newest_base(): Promise<string> {
   if (order < 0) {
     fail("the newest release is " + top + " (" + Update.refused(top) + "); nothing changed.");
   }
-  return Update.release_base(top);
+  return top;
 }
 
 async function get(url: string): Promise<Uint8Array> {

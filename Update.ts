@@ -3,13 +3,14 @@ import KEY from "./release/ki.pub" with { type: "text" };
 
 export const VERSION = "53.beta1";
 
-const PRE = /\.beta[0-9]+$/;
+const PRE = /\.beta[1-9][0-9]*$/;
 export const PRERELEASE = PRE.test(VERSION);
 
 const RELEASES = "https://github.com/arteeh/ki/releases/";
 export const BASE = RELEASES + (PRERELEASE ? "download/" + VERSION : "latest/download");
-// the releases, newest first: the newest version is among the latest made
-export const LIST = "https://api.github.com/repos/arteeh/ki/releases?per_page=100";
+// the releases, a page of them: each page up to the last, which has fewer
+export const LIST = "https://api.github.com/repos/arteeh/ki/releases?per_page=";
+export const PAGE = 100;
 
 export function release_base(ver: string): string {
   return RELEASES + "download/" + ver;
@@ -48,9 +49,9 @@ function string(b: Uint8Array | string): Buffer {
 }
 
 // why `data` isn't the release file `file` signed by the release key
-// (`key`, an ssh-ed25519 line), or null if it is
-export function unsigned(data: Uint8Array, sig: string, file: string, key = KEY): string | null {
-  const [type, b64] = key.trim().split(/\s+/);
+// (an ssh-ed25519 line), or null if it is
+export function unsigned(data: Uint8Array, sig: string, file: string): string | null {
+  const [type, b64] = KEY.trim().split(/\s+/);
   const pub = Buffer.from(b64 ?? "", "base64");
   let raw: Uint8Array[];
   try {
