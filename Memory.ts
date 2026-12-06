@@ -1701,13 +1701,12 @@ export namespace Memory {
     return Array.from({ length: mem.leaves.length.toString(2).length }, (_, l) => l);
   }
 
-  export function meta(mem: Memory): { count: number; has: string[]; parts: [number, number][]; view: { h: string; t: string }[] } {
+  export function meta(mem: Memory): { count: number; has: string[]; parts: [number, number][] } {
     const count = mem.leaves.length;
     const index = Memory.pread(Memory.fd(mem, mem.dir + "/tree.index"), 0, 2 * count * SLOT);
     const built = (at: number) => at + SLOT <= index.length && index.readUInt32LE(at + 8) !== 0;
     const has = Memory.levels(mem).map((l) => Array.from({ length: Math.floor(count / 2 ** l) }, (_, i) => (built(Memory.slot(l, i) * SLOT) ? 1 : 0)).join(""));
-    const view = mem.view.parts.map((part) => Memory.card(mem, part.l, part.i) ?? { h: "LVL" + part.l + " #" + part.i, t: Prompts.prompt("not-summarized") });
-    return { count, has, parts: mem.view.parts.map((part) => [part.l, part.i]), view };
+    return { count, has, parts: mem.view.parts.map((part) => [part.l, part.i]) };
   }
 
   // a node of the tree, or (l -1) a leaf's source, as the tree page shows it

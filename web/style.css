@@ -55,7 +55,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { color-scheme: light dark; -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; overflow-anchor: none; overflow-x: clip; -webkit-tap-highlight-color: transparent; }
-:is(button, header, #list, #pick, .choices, .chip, .mate, .tab) { -webkit-user-select: none; user-select: none; }
+:is(button, header, #list, #pick, .choices, .chip, .mate) { -webkit-user-select: none; user-select: none; }
 [data-go] { -webkit-touch-callout: none; }
 body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; overflow-x: clip; background: var(--paper); color: var(--ink); font: 16px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
 /* the screen's height above the keyboard, whose height over the chat
@@ -71,7 +71,7 @@ textarea { text-wrap: wrap; }
 /* a hover's background fades in and out (#208): a touch's press, keyboard
    focus and reduced motion change it at once */
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  :where(button, header a, .chip, .mate, .msg.tool.line > summary, .msg a.file, [popover] > a, #tree .tab) { transition: background-color .12s; }
+  :where(button, header a, .chip, .mate, .msg.tool.line > summary, .msg a.file, [popover] > a) { transition: background-color .12s; }
   :focus-visible { transition: none; }
 }
 
@@ -210,9 +210,10 @@ body.subpage header > .title { display: block; }
 .msg.tool.line:not(.mem) > .full p { white-space: pre-wrap; }
 .msg.tool.line:not(.mem) > .full p + p { margin-top: .85em; }
 .msg.tool.line > .full > .call { padding-bottom: 6px; border-bottom: 1px solid var(--hair); margin-bottom: 6px; }
-/* a memory fold (#209) holds rows: opened, its summary and its halves (#231) */
+/* a memory fold (#209) holds rows: opened, its metadata, summary and children (#231, #262) */
 .msg.tool.line.mem > .full { display: flex; flex-direction: column; gap: 10px; }
 .msg.tool.line.mem > .full > * { margin: 0; }
+.msg.tool.line.mem > .full > .meta { font: 500 12px/1.35 var(--sans); color: var(--mid); margin-bottom: -4px; }
 .msg.tool.line[open] .msg.tool.line[open] { outline: var(--outline); outline-offset: -1px; }
 .pill { flex: none; min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; background: var(--ink); color: var(--paper); font: 600 12px/22px var(--sans); text-align: center; }
 /* two panes, after the GNOME HIG (#199): a sidebar of the chats, each pane
@@ -458,8 +459,8 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 /* a touch browser zooms the page into a field whose font is under 16px */
 @media (hover: none) { input, select { font-size: 16px; } }
 @media (pointer: coarse) {
-  :where(header :is(button, a), #pick > button, #tree .tab) { position: relative; }
-  :is(header :is(button, a), #pick > button, #tree .tab, .mine, .down, .copy)::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+  :where(header :is(button, a), #pick > button) { position: relative; }
+  :is(header :is(button, a), #pick > button, .mine, .down, .copy)::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
   .chip { height: 44px; }
   [popover] > button { min-height: 44px; }
   [popover] > a { padding: 11px 4px; }
@@ -655,14 +656,13 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 body.tree { height: 100dvh; } html:has(> body.tree) { overscroll-behavior-y: contain; }
 #tree { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #tree .top { display: flex; align-items: center; gap: 6px; padding: 22px 20px 0; }
-#tree .top small { flex: 1; min-width: 0; margin-left: 10px; font: 12px/1.35 var(--sans); color: var(--mid); } #tree .top small b { font-weight: 600; letter-spacing: .06em; font-size: 11px; padding-left: 5px; box-shadow: inset 3px 0 var(--mid); }
-#tree .top :is(button, .tab) { height: 32px; min-width: 36px; padding: 0 12px; border-radius: 8px; background: var(--block); font-size: 13.5px; font-weight: 500; } @media (hover: hover) { #tree .top :is(button, .tab):hover { background: var(--hover); } } @media (hover: none) { #tree .top :is(button, .tab):active { background: var(--hover); } } #tree .top button:disabled { opacity: .4; cursor: default; }
-#tree .tab { display: grid; place-items: center; text-decoration: none; } #tree .tab.here { background: var(--ink); color: var(--paper); } @media (hover: hover) { #tree .tab.here:hover { background: var(--ink); color: var(--paper); } } @media (hover: none) { #tree .tab.here:active { background: var(--ink); color: var(--paper); } }
-#tree .top [hidden] { display: none; } #tree .note { position: absolute; left: 0; right: 0; padding: 0 14px; font: 12.5px/1.45 var(--sans); color: var(--mid); }
-#tree section { --pad: 20px; display: none; flex: 1; overflow: auto; padding: 0 var(--pad) var(--pad); outline: none; font: 15px/1.55 var(--serif); text-wrap: pretty; } #tree section.on { display: block; }
+#tree .top small { flex: 1; min-width: 0; font: 12px/1.35 var(--sans); color: var(--mid); } #tree .top small b { font-weight: 600; letter-spacing: .06em; font-size: 11px; padding-left: 5px; box-shadow: inset 3px 0 var(--mid); }
+#tree .top button { height: 32px; min-width: 36px; padding: 0 12px; border-radius: 8px; background: var(--block); font-size: 13.5px; font-weight: 500; } @media (hover: hover) { #tree .top button:hover { background: var(--hover); } } @media (hover: none) { #tree .top button:active { background: var(--hover); } } #tree .top button:disabled { opacity: .4; cursor: default; }
+#tree .note { position: absolute; left: 0; right: 0; padding: 0 14px; font: 12.5px/1.45 var(--sans); color: var(--mid); }
+#tree section { --pad: 20px; flex: 1; overflow: auto; padding: 0 var(--pad) var(--pad); outline: none; font: 15px/1.55 var(--serif); text-wrap: pretty; }
 #tree h4 { margin: .8em 0 .2em; font: 600 11.5px/1.5 var(--sans); color: var(--mid); } #tree pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 @property --w { syntax: "<length>"; inherits: true; initial-value: 0px; }
-#tree .bracket { --g: 30px; --w: min(22em, 65vw); padding-bottom: 0; overflow: auto hidden; container-type: inline-size; scroll-snap-type: x mandatory; scroll-padding: 0 var(--pad); } #tree .bracket.on { display: grid; grid-template: auto minmax(0, 1fr) / max-content; }
+#tree .bracket { --g: 30px; --w: min(22em, 65vw); display: grid; grid-template: auto minmax(0, 1fr) / max-content; padding-bottom: 0; overflow: auto hidden; container-type: inline-size; scroll-snap-type: x mandatory; scroll-padding: 0 var(--pad); }
 #tree :is(.heads, .cols) { display: flex; gap: var(--g); width: max-content; } #tree .cols { overflow: hidden auto; outline: none; padding: 0 var(--pad); margin: 0 calc(0px - var(--pad)); }
 #tree :is(.cols, .rail) { grid-area: 2 / 1; } #tree .rail { display: none; } @media (hover: hover) { #tree .cols { scrollbar-width: none; } #tree .rail { display: block; justify-self: end; position: sticky; right: calc(0px - var(--pad)); z-index: 2; min-width: 12px; margin-right: calc(0px - var(--pad)); overflow: hidden scroll; } #tree .rail div { width: 1px; } }
 #tree .heads::after { content: ""; flex: none; width: calc(100cqw - var(--w) - var(--g)); }
@@ -683,7 +683,7 @@ body.tree { height: 100dvh; } html:has(> body.tree) { overscroll-behavior-y: con
 #tree .s.one pre { -webkit-mask-image: linear-gradient(#000 calc(100% - 2.4em), transparent 90%); mask-image: linear-gradient(#000 calc(100% - 2.4em), transparent 90%); }
 #tree .bracket.drag { scroll-snap-type: none; user-select: none; cursor: grabbing; }
 @media (prefers-reduced-motion: reduce) { #tree .s.ease { transition: none; } }
-@media (width < 640px) { #tree section { --pad: 14px; } #tree .top { padding: 16px 14px 0; } #tree .top .tab { height: 30px; padding: 0 10px; font-size: 13px; } }
+@media (width < 640px) { #tree section { --pad: 14px; } #tree .top { padding: 16px 14px 0; } }
 body.account header :is(.who, .brain, .timers, .imping) { display: none !important; }
 ::view-transition-group(root) { animation-duration: 150ms; animation-timing-function: ease-out; }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 150ms; animation-timing-function: ease-out; }

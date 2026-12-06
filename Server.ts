@@ -2127,14 +2127,19 @@ namespace Chat {
         }
         return {};
       }
-      // what an opened fold holds: its halves
+      // what an opened fold holds: its two halves as folds, or (LVL0) its messages
       case "zoom": {
         const ref = text_of(msg.ref);
         const part = Memory.part_of_ref(chat.mem, ref);
-        if (part === null || part.l === 0) {
+        if (part === null) {
           throw new Error("No fold " + ref + ".");
         }
-        const parts = Memory.halves(part).flatMap((half) => Chat.web_part(chat.mem, half));
+        const parts: Part[] = part.l > 0
+          ? Memory.halves(part).flatMap((half): Part[] => {
+              const [a, b] = Memory.part_pages(chat.mem, half);
+              return b > a ? [[a, b - a, Memory.ref(half)]] : [];
+            })
+          : Chat.web_part(chat.mem, part);
         Chat.teach(chat, sock, parts);
         Chat.send(sock, { $: "zoom", ref, parts });
         return {};
@@ -2396,15 +2401,17 @@ namespace Chat {
     const key = ([id, n, ref]: Part) => (ref === undefined ? id + "+" + n : "leaves " + ref);
     for (const [id, n, ref] of parts.filter((part) => !sock.data.seen.has(key(part)))) {
       sock.data.seen.add(key([id, n, ref]));
-      const [a, b] = n === 1 ? Memory.pages_of(chat.mem, id) : [0, 0];
-      if (n === 1 && !sock.data.seen.has("whole " + a)) {
-        sock.data.seen.add("whole " + a);
-        starts.push(a);
-        const pages = Array.from({ length: b - a }, (_, k) => Memory.at(chat.mem, a + k));
-        const m = pages[0];
-        const said = Memory.shown_of({ text: pages.map((p) => p.text).join(""), result: m.result, lead: Memory.lead_of(pages), cmds: m.cmds });
-        const images = pages.flatMap((p) => p.images ?? []);
-        Chat.send(sock, { $: "know", whole: { [a]: { kind: m.kind, ...said, date: m.date, images, of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}) } } });
+      if (ref === undefined && n === 1) {
+        const [a, b] = Memory.pages_of(chat.mem, id);
+        if (!sock.data.seen.has("whole " + a)) {
+          sock.data.seen.add("whole " + a);
+          starts.push(a);
+          const pages = Array.from({ length: b - a }, (_, k) => Memory.at(chat.mem, a + k));
+          const m = pages[0];
+          const said = Memory.shown_of({ text: pages.map((p) => p.text).join(""), result: m.result, lead: Memory.lead_of(pages), cmds: m.cmds });
+          const images = pages.flatMap((p) => p.images ?? []);
+          Chat.send(sock, { $: "know", whole: { [a]: { kind: m.kind, ...said, date: m.date, images, of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}) } } });
+        }
       }
       // a fold's summary, or a team copy's line under its page
       const team = ref === undefined && Memory.message(chat.mem, id)?.kind === "team" ? { l: 0, i: Memory.leaf_of(chat.mem, id) } : null;
@@ -2435,7 +2442,9 @@ namespace Chat {
   export function know(chat: Chat, sock: To, part: { l: number; i: number }, key = Memory.ref(part)): void {
     const text = Memory.node(chat.mem, part);
     if (text !== null) {
-      Chat.send(sock, { $: "know", nodes: { [key]: { text } } });
+      const [x, y] = Memory.span_pages(chat.mem, part);
+      const when = Memory.when(Memory.at(chat.mem, x).date, x === y ? undefined : Memory.at(chat.mem, y).date, true);
+      Chat.send(sock, { $: "know", nodes: { [key]: { text, when } } });
     }
   }
 

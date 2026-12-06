@@ -171,16 +171,17 @@ export function row_html(row: View.Row): string {
 function row_make(row: View.Row): string {
   switch (row.$) {
     case "Sum": {
-      // a fold is a tool call's line and opens as one (#209, #231): its
-      // whole summary, then its halves; one message's line (a team copy)
-      // opens nothing
-      if (row.n === 1) {
+      // a fold is a tool call's line and opens as one (#209, #231, #262): its
+      // metadata, whole summary, then its children; a legacy team copy opens
+      // nothing
+      if (row.level === null) {
         return `<div class="block one" data-a="${row.id}"><div>${esc(row.text)}</div></div>`;
       }
       const act = act_html({ $: row.rows === null ? "Open" : "Shut", ref: row.ref });
-      const head = `<summary${act}><span class="ic" aria-hidden="true">🧠</span><b title="${row.msgs} messages">${row.msgs}x</b><span class="arg">${esc(row.text)}</span></summary>`;
+      const head = `<summary${act}><span class="ic" aria-hidden="true">🧠</span><b>LVL${row.level}</b><span class="arg">${esc(row.text)}</span></summary>`;
+      const meta = row.meta === "" ? "" : `<p class="meta">${esc(row.meta)}</p>`;
       const rows = (row.rows ?? []).map(row_html).join("");
-      return `<details class="msg tool line mem"${row.rows === null ? "" : " open"} data-a="${row.id}">${head}<div class="full"><p class="call">${esc(row.full)}</p>${rows}</div></details>`;
+      return `<details class="msg tool line mem"${row.rows === null ? "" : " open"} data-a="${row.id}">${head}<div class="full">${meta}<p class="call">${esc(row.full)}</p>${rows}</div></details>`;
     }
     case "Msg": {
       const at = row.id === null ? "" : ` data-a="${row.id}"`;

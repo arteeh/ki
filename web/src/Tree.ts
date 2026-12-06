@@ -1,6 +1,6 @@
 import { must } from "./Dom.ts";
 
-type Meta = { count: number; has: string[]; parts: [number, number][]; view: Got[] };
+type Meta = { count: number; has: string[]; parts: [number, number][] };
 
 type Got = { h: string; t: string };
 
@@ -20,87 +20,69 @@ type Old = { plan: Plan; at: Map<string, number[]> };
 // a point of a card: its key, how far into it, where in the messages
 type Mid = { key: string; d: number; m: number };
 
-type Which = "TREE" | "VIEW";
-
 const S = {
   agent : "",
-  want  : null as Which | null,
+  shown : false,
   asked : 0,
-  run   : null as { show: (which: Which) => void; stop: () => void } | null,
+  run   : null as { show: () => void; stop: () => void } | null,
 };
 
-export function tree_show(which: Which, agent: string): void {
+export function tree_show(agent: string): void {
   if (agent !== S.agent) {
     tree_hide();
   }
   S.agent = agent;
-  const was = S.want;
-  S.want = which;
-  tabs(which);
+  const was = S.shown;
+  S.shown = true;
+  $(".legend").textContent = "";
   if (S.run !== null) {
-    S.run.show(which);
-    focus(which);
+    S.run.show();
+    focus();
     return;
   }
-  if (was !== null) {
+  if (was) {
     return;
   }
   const me = ++S.asked;
   fetch("/api/tree?agent=" + encodeURIComponent(S.agent)).then((r) => (r.ok ? (r.json() as Promise<Meta>) : Promise.reject(new Error("HTTP " + r.status)))).then((meta) => {
-    if (me === S.asked && S.want !== null) {
+    if (me === S.asked && S.shown) {
       S.run = start(meta);
-      S.run.show(S.want);
-      focus(S.want);
+      S.run.show();
+      focus();
     }
   }, () => {
-    if (me === S.asked && S.want !== null) {
-      S.want = null;
+    if (me === S.asked && S.shown) {
+      S.shown = false;
       $(".legend").textContent = "Could not read the memory. Try again in a moment.";
     }
   });
 }
 
 export function tree_hide(): void {
-  if (S.want === null) {
+  if (!S.shown) {
     return;
   }
-  S.want = null;
+  S.shown = false;
   S.asked++;
   S.run?.stop();
   S.run = null;
-  $(".view").replaceChildren();
   $(".bracket").replaceChildren();
-  $(".view").classList.remove("on");
-  $(".bracket").classList.remove("on", "drag");
+  $(".bracket").classList.remove("drag");
 }
 
 function $(sel: string): HTMLElement {
   return document.querySelector("#tree " + sel) as HTMLElement;
 }
 
-// (both have tabindex -1: Firefox focuses no other)
-function focus(which: Which): void {
-  $(which === "TREE" ? ".cols" : ".view").focus({ preventScroll: true });
+// (tabindex -1: Firefox focuses no other)
+function focus(): void {
+  $(".cols").focus({ preventScroll: true });
 }
 
-function tabs(which: Which): void {
-  $(".prev").hidden = $(".next").hidden = which !== "TREE";
-  $(".legend").textContent = "";
-  document.querySelectorAll<HTMLElement>("#tree .tab").forEach((a) => a.classList.toggle("here", a.dataset.tab === which));
-  $(".view").classList.toggle("on", which === "VIEW");
-  $(".bracket").classList.toggle("on", which === "TREE");
-}
-
-function start(meta: Meta): { show: (which: Which) => void; stop: () => void } {
+function start(meta: Meta): { show: () => void; stop: () => void } {
 const ac = new AbortController(), signal = ac.signal;
 const N = meta.count, B = meta.has, V = meta.parts;
 const tree = $(".bracket"), back = $(".prev") as HTMLButtonElement, next = $(".next") as HTMLButtonElement;
-$(".view").replaceChildren(...meta.view.flatMap(({ h, t }) => {
-  const [a, b] = [document.createElement("h4"), document.createElement("pre")];
-  a.textContent = h;
-  b.textContent = t;
-  return [a, b];
-}));
 // the columns scroll up and down in a pane of their own, inside the
 // tree's sideways scroll: in one scroller that did both and snapped
 // sideways, Chrome on Android often ended a swipe up or down let go
@@ -126,7 +108,6 @@ pane.append(...names.map(() => {
   return col;
 }));
 tree.replaceChildren(head, pane, rail);
-let which: Which = "TREE";
 const heads = [...head.children] as HTMLElement[], cols = [...pane.children] as HTMLElement[], em = parseFloat(getComputedStyle(tree).fontSize), G = .75 * em, Y = .2 * em, HC = 9 * em;
 const HL = 1.5 * 11.5, HM = .7 * 11.5, PB = .7 * em, calm = matchMedia("(prefers-reduced-motion: reduce)");
 tree.style.setProperty("--card", HC + "px");
@@ -470,8 +451,7 @@ pane.addEventListener("scroll", () => {
 rail.addEventListener("scroll", () => follow(rail, pane), { signal });
 plan = layout(L);
 const show = () => {
-  which === "TREE" || shut(true);
-  if (which === "TREE" && tree.clientWidth > 0) {
+  if (tree.clientWidth > 0) {
     // as wide a column, as much text cut? (a phone's bar coming and
     // going changes the height only)
     if (cols[0].offsetWidth !== width) {
@@ -593,16 +573,8 @@ tree.addEventListener("keydown", (e) => {
 }, { signal });
 addEventListener("click", (e: MouseEvent) => tree.contains(e.target as Node) || shut(), { signal });
 addEventListener("keydown", (e: KeyboardEvent) => e.key === "Escape" && big && (big.focus({ preventScroll: true }), shut()), { signal });
-let viewed = false;
 return {
-  show: (w: Which) => {
-    if (w === "VIEW" && !viewed) {
-      viewed = true;
-      $(".view").scrollTop = 0;
-    }
-    which = w;
-    show();
-  },
+  show,
   stop: () => ((moving = 0), clearTimeout(wait), ac.abort()),
 };
 }

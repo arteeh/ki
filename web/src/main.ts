@@ -172,7 +172,7 @@ async function boot(): Promise<void> {
   });
   navigator.serviceWorker?.startMessages();
   notes_close();
-  const tree = location.pathname === TREE ? TREE + location.search + (tree_view() ? "#view" : "") : null;
+  const tree = location.pathname === TREE ? TREE + location.search : null;
   const own = AGENT.test(location.pathname) || SUB.test(location.pathname) || location.pathname === "/new" ? location.pathname : null;
   const state: unknown = history.state;
   const pic = get(state, "pic") != null;
@@ -384,10 +384,6 @@ function copies_drop(): void {
 const FORM = /^\/(new|a\/([a-z0-9]{1,16})\/edit)$/;
 
 const OLDER = "This page is older than the server: reload it.";
-
-function tree_view(): boolean {
-  return location.hash.toLowerCase() === "#view";
-}
 
 function solo(title: string, sub: string, more = ""): void {
   document.body.className = "solo";
@@ -1932,7 +1928,7 @@ function moved(levels: number, change: () => void): void {
   if (!WIDE.matches) {
     change();
     if (levels === 0) {
-      const pane = document.body.classList.contains("tree") ? $("#tree section.on") : $("main:not([hidden])");
+      const pane = $("main:not([hidden])");
       if (pane.getClientRects().length > 0) {
         SLIDING = [pane.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: "ease-out" })];
       }
@@ -2022,11 +2018,6 @@ function route(): void {
   document.body.classList.toggle("subpage", sub !== null);
   document.body.classList.toggle("wide", WIDE.matches);
   document.body.classList.toggle("list", list);
-  document.querySelectorAll<HTMLAnchorElement>("#tree .tab").forEach((a) => {
-    const to = TREE + "?a=" + v.agent + (a.dataset.tab === "VIEW" ? "#view" : "");
-    a.dataset.go = to;
-    a.href = to;
-  });
   $("#log").hidden = !chat;
   // leaving the chat puts a phone's keyboard down (#221)
   if (tapped() && was !== (chat ? shown_key() : null)) {
@@ -2095,7 +2086,7 @@ function route(): void {
     }
   }
   if (tree) {
-    Tree.tree_show(tree_view() ? "VIEW" : "TREE", v.agent);
+    Tree.tree_show(v.agent);
   } else {
     Tree.tree_hide();
   }

@@ -26,7 +26,7 @@ export type Pending = Queued & { images: string[]; act?: string; hop?: number; f
 
 type Of = { tool: string; apart: boolean };
 
-type Node = { text: string };
+type Node = { text: string; when?: string };
 
 // of: a tool call's id, while it waits for its result; at: the vendor's
 // output item it streams, by its id, done once that item ended (#205)
@@ -228,7 +228,7 @@ export type Act =
   | { $: "Goto"; name: string | null }
 
 export type Row =
-  | { $: "Sum"; id: number; n: number; ref: string; msgs: number; text: string; full: string; rows: Row[] | null }
+  | { $: "Sum"; id: number; ref: string; level: number | null; meta: string; text: string; full: string; rows: Row[] | null }
   | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmds?: string[] }
   | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase }
   | { $: "Cap"; text: string; think?: true; earlier?: true; wait?: true }
@@ -242,7 +242,7 @@ export type Choice = { text: string; to: string; move: Move; here: boolean; vend
 
 export const TURN = "the main turn";
 
-export const WIRE = 8;
+export const WIRE = 9;
 
 export const PING  = 10000;
 export const RETRY = 1000;
@@ -612,7 +612,7 @@ export function view_copy(v: View, from: number): Server[] {
   const nodes: Record<string, Node> = {};
   const whole: Record<string, Entry> = {};
   const before = parts.length === 0 ? undefined : parts[0][0] - 1;
-  for (const at of [...(before === undefined ? [] : [v.firsts.get(before) ?? before]), ...parts.flatMap(([id, n]) => (n === 1 ? [v.firsts.get(id) ?? id] : []))]) {
+  for (const at of [...(before === undefined ? [] : [v.firsts.get(before) ?? before]), ...parts.flatMap(([id, n, ref]) => (ref === undefined && n === 1 ? [v.firsts.get(id) ?? id] : []))]) {
     const entry = v.whole.get(at);
     if (entry !== undefined) {
       whole[at] = v.thinking === false ? unminded(entry) : entry;
@@ -1409,45 +1409,42 @@ export async function post(url: string, body: object, auth: Record<string, strin
   return { ...(rec(out) ? out : {}), ok: res?.ok === true, status: res?.status ?? 0 };
 }
 
-// one message is shown as itself, never as a fold of one (#120), a team
-// copy from before 41 as its line; two and more are a fold till opened,
-// which shows its summary and its two halves, as the server says they are
-// (kids, #252)
-// a message split in memory shows whole, once, at the first of its pages
-// shown whole (drawn: those shown so far); a fold counts messages (#151);
-// in an opened fold (inside) a message shows without its reasoning or the
-// app's notes (#231)
+// a part without a ref is a message shown whole (a team copy from before 41
+// as its line); one with a ref is a tree fold (LVL0+) till opened, showing
+// its metadata, summary and children (kids, #252, #262). A message split in
+// memory shows whole once, at its first page shown whole (drawn); inside an
+// opened fold (inside) reasoning and app notes stay omitted (#231)
 function part_rows(v: View, [id, n, ref]: Part, drawn: Set<number>, inside = false): Row[] {
-  const key   = ref ?? id + "+" + n;
-  const at    = n === 1 ? v.firsts.get(id) ?? id : id;
-  const entry = v.whole.get(at);
-  if (n === 1 && entry?.kind === "team") {
-    return sum_rows(id, 1, key, 1, v.nodes.get(key));
-  }
-  if (n === 1 && entry !== undefined) {
-    const shown = v.thinking !== false && !inside;
-    const after = shown ? (v.minds.get(id) ?? []).flatMap((x) => entry_rows(null, "mind", x)) : [];
-    if (drawn.has(at)) {
-      return after;
+  if (ref === undefined) {
+    const key = id + "+" + n;
+    const at = n === 1 ? v.firsts.get(id) ?? id : id;
+    const entry = v.whole.get(at);
+    if (n === 1 && entry?.kind === "team") {
+      return sum_rows(id, key, v.nodes.get(key), true);
     }
-    drawn.add(at);
-    const before = v.firsts.get(at - 1) ?? at - 1;
-    const rows = whole_rows(at, entry, v.whole.get(before));
-    return [...(inside ? [] : aside_rows(v, at)), ...(shown ? mind_rows(entry) : []), ...sent_rows(v.sent.includes(at), inside ? rows.filter((r) => r.$ !== "Msg" || r.kind !== "note") : rows), ...after];
+    if (n === 1 && entry !== undefined) {
+      const shown = v.thinking !== false && !inside;
+      const after = shown ? (v.minds.get(id) ?? []).flatMap((x) => entry_rows(null, "mind", x)) : [];
+      if (drawn.has(at)) {
+        return after;
+      }
+      drawn.add(at);
+      const before = v.firsts.get(at - 1) ?? at - 1;
+      const rows = whole_rows(at, entry, v.whole.get(before));
+      return [...(inside ? [] : aside_rows(v, at)), ...(shown ? mind_rows(entry) : []), ...sent_rows(v.sent.includes(at), inside ? rows.filter((r) => r.$ !== "Msg" || r.kind !== "note") : rows), ...after];
+    }
+    return sum_rows(id, key, v.nodes.get(key), true);
   }
-  const kids = v.kids.get(key);
-  const node = v.nodes.get(key) ?? { text: WAIT };
-  const msgs = n - [...v.firsts.keys()].filter((k) => k >= id && k < id + n).length + (drawn.has(v.firsts.get(id) ?? id) ? 0 : v.firsts.has(id) ? 1 : 0);
-  if (n === 1 || v.open.get(key) !== true) {
-    return msgs === 0 ? [] : sum_rows(id, n, key, msgs, v.nodes.get(key));
+  const kids = v.kids.get(ref);
+  const node = v.nodes.get(ref) ?? { text: WAIT };
+  if (v.open.get(ref) !== true) {
+    return sum_rows(id, ref, v.nodes.get(ref));
   }
   if (kids === undefined) {
-    return [{ $: "Sum", id, n, ref: key, msgs, text: Md.md_flat(node.text), full: node.text, rows: [] }];
+    return [sum_row(id, ref, node, [])];
   }
-  const had = drawn.size;
   const rows = kids.flatMap((kid) => part_rows(v, kid, drawn, true));
-  const held = drawn.size - had + folded(rows);
-  return held === 0 ? rows : [{ $: "Sum", id, n, ref: key, msgs: held, text: Md.md_flat(node.text), full: node.text, rows }];
+  return [sum_row(id, ref, node, rows)];
 }
 
 const ROWS  = new WeakMap<Entry | Node | string[], Row[]>();
@@ -1611,14 +1608,23 @@ function pair_rows(id: number | null, entry: Entry, echo: string): Row[] {
   return call.map((r) => (r.$ === "Msg" && r.call !== null ? { $: "Line", id, call: r.call, echo, rows: [r, ...out] } : r));
 }
 
-// the messages in the closed folds of rows
-function folded(rows: Row[]): number {
-  return rows.reduce((sum, row) => sum + (row.$ !== "Sum" ? 0 : row.rows === null ? row.msgs : folded(row.rows)), 0);
+function sum_info(ref: string, when?: string): { level: number; meta: string } {
+  const [a, span] = ref.split("+").map(Number);
+  const level = Math.round(Math.log2(span));
+  const b = a + span - 1;
+  const leaves = a === b ? "#" + a : "#" + a + "-" + b;
+  return { level, meta: when === undefined || when === "" ? leaves : leaves + " · " + when };
 }
 
-function sum_rows(id: number, n: number, ref: string, msgs: number, node: Node = { text: WAIT }): Row[] {
+function sum_row(id: number, ref: string, node: Node, rows: Row[] | null, one = false): Row {
+  const { level, meta } = one ? { level: null, meta: "" } : sum_info(ref, node.when);
+  return { $: "Sum", id, ref, level, meta, text: Md.md_flat(node.text), full: node.text, rows };
+}
+
+function sum_rows(id: number, ref: string, node: Node = { text: WAIT }, one = false): Row[] {
   const had = ROWS.get(node);
-  const rows = had?.[0]?.$ === "Sum" && had[0].msgs === msgs ? had : [{ $: "Sum" as const, id, n, ref, msgs, text: Md.md_flat(node.text), full: node.text, rows: null }];
+  const want = one ? null : sum_info(ref, node.when).level;
+  const rows = had?.[0]?.$ === "Sum" && had[0].id === id && had[0].ref === ref && had[0].level === want ? had : [sum_row(id, ref, node, null, one)];
   ROWS.set(node, rows);
   return rows;
 }
