@@ -18,6 +18,8 @@ const FILE  = Machine.home(process.env.KI_DIR ?? "~/.ki") + "/config.json";
 
 const LOOK = 2000;
 
+const FAST = 250;
+
 const BYE = 2000;
 
 const SENDABLE = FRAME - 1024;
@@ -63,6 +65,7 @@ export async function run(given: string | undefined): Promise<void> {
     const tick = setInterval(() => Date.now() - heard > PING && sock.close(), PING / 2);
     sock.onopen = () => {
       up = true;
+      next = FAST;
       Service.ready("device");
       outs.forEach((msg) => sock.send(JSON.stringify(msg)));
       told = "";

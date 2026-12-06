@@ -54,9 +54,10 @@ export type Subs = {
 // what the agents share: their notes on devices and MCP servers go to the
 // oldest active agent
 type Hub = {
-  note   : (text: string) => void;
-  change : () => void;
-  off    : () => string[];
+  note    : (text: string) => void;
+  change  : () => void;
+  devices : (names: string[]) => void;
+  off     : () => string[];
 };
 
 export type Tools = {
@@ -603,7 +604,8 @@ export namespace Tools {
   export function plug(tools: Tools): void {
     const prefix_owner = new Map<string, string>();
     const next: config.McpServer[] = [];
-    for (const [name, d] of Tools.opened(tools)) {
+    const opened = Tools.opened(tools);
+    for (const [name, d] of opened) {
       const prefix = config.config_mcp_prefix(name);
       const other = d.mcp.length === 0 ? undefined : prefix_owner.get(prefix);
       const clash = other === undefined ? "" : Tools.same_prefix_note(name, prefix, other);
@@ -625,6 +627,7 @@ export namespace Tools {
       }
     }
     Mcp.sync(tools.mcp, next);
+    tools.hub.devices(opened.map(([name]) => name));
     tools.hub.change();
   }
 

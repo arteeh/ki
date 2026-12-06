@@ -22,7 +22,7 @@ import { Settings } from "./Settings.ts";
 import { Team, type Agent } from "./Team.ts";
 import * as Prompts from "./Prompts.ts";
 import { install_cmd } from "./Update.ts";
-import { move_over } from "./Write.ts";
+import { move_over, write_whole } from "./Write.ts";
 import { LIMIT, Limit } from "./Limit.ts";
 import { Run, type Heard } from "./Run.ts";
 import * as Service from "./Service.ts";
@@ -113,6 +113,7 @@ type Turn = {
   talk_id     : number;
   talk_was_id : number;
   turn_talk   : number | null;
+  cut         : string[] | null;
 };
 
 type Chat = Parts & Doing & Turn;
@@ -123,6 +124,8 @@ const LOCK_BEAT  = 5000;
 const LOCK_DEAD  = 30000;
 const WIN        = process.platform === "win32";
 const PID        = config.DIR + "/server.pid";
+const DEVICES    = config.DIR + "/devices.json";
+const RECONNECT_WAIT = 5000;
 const SETTLE     = 200;
 // a subagent page's entries at a time; how long a stop waits for one to end
 const SHOWN      = 100;
@@ -250,7 +253,7 @@ function file_path(x: unknown): string {
 namespace Chat {
 
   // hello: the first agent of a new install, which says hello in its empty chat
-  export function open(id: string, tools: Tools, hello = false): Chat {
+  export function open(id: string, tools: Tools, hello = false, defer = false): Chat {
     const mem = Memory.load(AGENTS + "/" + id, () => ({ chat: id, system: Prompts.prompt("compact", { Name: Team.get(id)?.name ?? "" }), own: Prompts.prompt("compact-agent", { Name: Team.get(id)?.name ?? "" }), searches: 0, server: "" }), Owner.act_put);
     const cut = mem.work;
     const main = Run.make<Pending, Msg>(id, {
@@ -273,7 +276,7 @@ namespace Chat {
     const chat: Chat = {
       id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", check: null, asked: false,
       eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), gone: new Map(), leader: null,
-      talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null,
+      talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, cut: defer ? cut : null,
     };
     const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), subs: Chat.subs_of(chat) };
     tools.seats.set(id, seat);
@@ -296,11 +299,13 @@ namespace Chat {
     mem.made = (l, i) => Chat.made(chat, l, i);
     mem.wait.add(() => Chat.progress(chat));
     chat.batch = Chat.resumed(chat);
-    Chat.timed(chat);
     Memory.pump(mem);
     Chat.progress(chat);
-    Main.event("resuming the chat", () => Chat.resume(chat, cut));
-    Chat.change(chat);
+    if (!defer) {
+      Chat.timed(chat);
+      Main.event("resuming the chat", () => Chat.resume(chat, cut));
+      Chat.change(chat);
+    }
     return chat;
   }
 
@@ -348,6 +353,12 @@ namespace Chat {
   }
 
   export async function say_one(chat: Chat, id: string, sizes: number[], body: Body, cmd: string | null): Promise<Answer> {
+    if (Main.resuming !== null) {
+      await Main.resuming;
+      if (Main.chats.get(chat.id) !== chat) {
+        return { error: "No agent " + chat.id + "." };
+      }
+    }
     if (chat.main.queue.some((x) => x.q.act === id)) {
       return {};
     }
@@ -1512,6 +1523,12 @@ namespace Chat {
   // a device's job report, acked once it's queued, and taken once: a device
   // sends it again until acked
   export async function job_done(chat: Chat, id: string, agent: string, text: string): Promise<Answer> {
+    if (Main.resuming !== null) {
+      await Main.resuming;
+      if (Main.chats.get(chat.id) !== chat) {
+        return {};
+      }
+    }
     if (chat.main.queue.some((x) => x.q.act === id) || chat.mem.held.some((q) => q.act === id) || Owner.act_get(id) !== null) {
       return {};
     }
@@ -1803,6 +1820,17 @@ namespace Chat {
     return {};
   }
 
+  export function has_resume(chat: Chat, work: string[]): boolean {
+    if (work.some((w) => w !== TURN)) {
+      return true;
+    }
+    if (Chat.archived(chat)) {
+      return false;
+    }
+    const queued = chat.mem.queue.some((post) => post.act === undefined || Owner.act_get(post.act) === null);
+    return chat.mem.interrupted || work.includes(TURN) || queued || chat.mem.held.length > 0;
+  }
+
   // an archived agent's cut turn and inbox wait with what it holds, for
   // its restore
   export function resume(chat: Chat, work: string[]): void {
@@ -1967,10 +1995,12 @@ namespace Chat {
   }
 
   export function change(chat: Chat): void {
-    const work = Chat.running(chat);
-    if (String(work) !== String(chat.mem.work)) {
-      chat.mem.work = work;
-      Memory.save(chat.mem);
+    if (chat.cut === null) {
+      const work = Chat.running(chat);
+      if (String(work) !== String(chat.mem.work)) {
+        chat.mem.work = work;
+        Memory.save(chat.mem);
+      }
     }
     Chat.all(chat, Chat.state(chat));
     Main.team_soon();
@@ -2384,6 +2414,83 @@ namespace Main {
   export const socks = new Set<Sock>();
   export let tools: Tools;
   export let server: Bun.Server<Sock["data"]>;
+  export let resuming: Promise<void> | null = null;
+  let devices_expected: Set<string> | null = null;
+  let devices_wait: Promise<void> | null = null;
+  let devices_done = () => {};
+  let devices_timer: ReturnType<typeof setTimeout> | undefined;
+  let devices_saved = "";
+
+  export function load_devices(): Set<string> {
+    try {
+      const got: unknown = JSON.parse(fs.readFileSync(DEVICES, "utf8"));
+      return new Set(Array.isArray(got) ? got.filter((x): x is string => typeof x === "string" && x !== "") : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  export function save_devices(names = Tools.opened(Main.tools).map(([name]) => name)): void {
+    const json = JSON.stringify(names);
+    if (json === devices_saved) {
+      return;
+    }
+    devices_saved = json;
+    try {
+      write_whole(DEVICES, json);
+    } catch (err) {
+      devices_saved = "";
+      console.error("ki: open devices can't be saved: " + err_why(err));
+    }
+  }
+
+  export function devices_begin(expected: Set<string>): void {
+    if (expected.size === 0) {
+      return;
+    }
+    devices_expected = expected;
+    devices_wait = new Promise((ok) => (devices_done = ok));
+    devices_timer = setTimeout(() => Main.devices_finish(), RECONNECT_WAIT);
+    devices_timer.unref?.();
+  }
+
+  export function devices_finish(): void {
+    clearTimeout(devices_timer);
+    devices_timer = undefined;
+    if (devices_expected === null) {
+      return;
+    }
+    devices_expected = null;
+    devices_wait = null;
+    Main.save_devices();
+    const done = devices_done;
+    devices_done = () => {};
+    done();
+  }
+
+  export function devices_changed(names: string[]): void {
+    if (devices_expected !== null) {
+      const open = new Set(names);
+      if ([...devices_expected].every((d) => open.has(d))) {
+        Main.devices_finish();
+      }
+      return;
+    }
+    Main.save_devices(names);
+  }
+
+  export function resume_chats(): void {
+    for (const chat of [...Main.chats.values()]) {
+      const cut = chat.cut;
+      if (cut === null) {
+        continue;
+      }
+      chat.cut = null;
+      Chat.timed(chat);
+      Main.event("resuming the chat", () => Chat.resume(chat, cut));
+      Chat.change(chat);
+    }
+  }
 
   // where what has no agent of its own goes: the oldest active agent's chat
   export function first(): Chat {
@@ -2614,7 +2721,7 @@ namespace Main {
 
   export function shelve(chat: Chat, on: boolean): Answer {
     Team.archive(chat.id, on);
-    if (!on) {
+    if (!on && chat.cut === null) {
       Chat.resume_main(chat, chat.mem.held.splice(0));
       Chat.timed(chat);
     }
@@ -2960,16 +3067,19 @@ namespace Main {
     const hello = Team.open();
     Push.keys();
     Main.tools = Tools.serve({
-      note   : (text) => Chat.note(Main.first(), text),
-      change : () => Main.chats.forEach((chat) => Chat.change(chat)),
-      off    : () => config.MCP_OFF,
+      note    : (text) => Chat.note(Main.first(), text),
+      change  : () => Main.chats.forEach((chat) => Chat.change(chat)),
+      devices : (names) => Main.devices_changed(names),
+      off     : () => config.MCP_OFF,
     });
     Main.tools.owner = (who) => {
       const chat = [...Main.chats.values()].find((c) => c.subs.has(who) || Memory.agent(c.mem, who) !== null);
       return chat === undefined ? undefined : Main.tools.seats.get(chat.who);
     };
     Limit.answering(() => ({ queued: [...Main.chats.values()].some((c) => Run.waiting(c.main)), busy: [...Main.chats.values()].some((c) => c.main.busy) }));
-    Team.all().forEach((agent) => Chat.open(agent.id, Main.tools, agent.id === hello));
+    const expected = Main.load_devices();
+    Team.all().forEach((agent) => Chat.open(agent.id, Main.tools, agent.id === hello, true));
+    Main.devices_begin(expected);
     Chat.copies();
     Main.watch();
     setInterval(() => void Main.scratch_sweep(null), SCRATCH_SWEEP).unref();
@@ -3060,6 +3170,15 @@ namespace Main {
     });
     console.log("ki: serving on port " + port + " (127.0.0.1), data in " + config.DIR);
     Service.ready("serve");
+    const pending = [...Main.chats.values()].some((c) => Chat.has_resume(c, c.cut ?? []));
+    if (devices_wait === null || !pending) {
+      Main.resume_chats();
+    } else {
+      resuming = devices_wait.then(() => {
+        resuming = null;
+        Main.resume_chats();
+      });
+    }
     for (const note of [config.MCP_ENV_NOTE, config.MCP_FILE_STARTUP_NOTE]) {
       if (note !== null) {
         console.error("ki: " + note);
