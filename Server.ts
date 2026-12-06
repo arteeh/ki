@@ -704,9 +704,6 @@ namespace Chat {
     const halt = main.halt;
     const turn_talk = chat.turn_talk;
     chat.turn_talk = null;
-    if (end.served_speed !== undefined) {
-      Chat.all(chat, { $: "note", text: "ran at " + end.served_speed + " speed" });
-    }
     if (end.ok) {
       chat.limits = null;
     }

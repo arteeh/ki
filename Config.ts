@@ -16,6 +16,8 @@ export type From = "env" | "file" | "default";
 type Made = {
   offer     : Offer;
   zdr       : boolean;
+  voice     : string;
+  voice_zdr : boolean;
   pick      : Pick;
   compactor : Pick;
   context   : number;
@@ -43,16 +45,18 @@ export const FILE_PATH = DIR + "/config.json";
 
 // the data's layout, as release/upgrade.js writes it
 export const LAYOUT     = DIR + "/layout";
-export const LAYOUT_NOW = 52;
+export const LAYOUT_NOW = 53;
 
 // the fixed prompts' files, which the installer writes
 export const SHARE = process.platform === "win32" ? (process.env.LOCALAPPDATA ?? os.homedir() + "\\AppData\\Local") + "\\ki" : (process.env.XDG_DATA_HOME || os.homedir() + "/.local/share") + "/ki";
 export const KEYS_PATH = DIR + "/keys.json";
 
 export const SETTINGS: Setting[] = [
-  { key: "vendors",   def: "claude-api",                        server_only: false },
+  { key: "vendors",   def: "openrouter-api",                    server_only: false },
   { key: "models",    def: "",                                  server_only: false },
   { key: "zdr",       def: "on",                                server_only: false },
+  { key: "voice",     def: "openai/gpt-transcribe",             server_only: false },
+  { key: "voice_zdr", def: "off",                               server_only: false },
   { key: "pick",      def: "",                                  server_only: false },
   { key: "compactor", def: "",                                  server_only: false },
   { key: "compactor_context", def: "4",                         server_only: true },
@@ -65,18 +69,14 @@ const USABLE: Record<Vendor, string> = {
   "claude-sub"     : "signed in to Claude",
   "openai-sub"     : "signed in to ChatGPT",
   "google-sub"     : "signed in to Google",
-  "claude-api"     : "Anthropic key set",
-  "openai-api"     : "OpenAI key set",
   "openrouter-api" : "OpenRouter key set",
 };
 
-const NONE     = "Not signed in and no API key: sign in with `ki serve claude login` (or `ki serve chatgpt login`, `ki serve google login`) on the server, or set a key in Settings";
+const NONE     = "Not signed in and no API key: sign in with `ki serve claude login` (or `ki serve chatgpt login`, `ki serve google login`) on the server, or set an OpenRouter key in Settings";
 const NONE_WHY = "not signed in, no key";
 
 export const VARS: Record<string, string> = {
-  anthropic       : "ANTHROPIC_API_KEY",
-  openai          : "OPENAI_API_KEY",
-  openrouter      : "OPENROUTER_API_KEY",
+  openrouter : "OPENROUTER_API_KEY",
 };
 
 const FILE: Record<string, unknown> = config_file();
@@ -110,6 +110,8 @@ const MADE = config_start();
 export const OFFER: Offer = MADE.offer;
 
 export let   ZDR        = MADE.zdr;
+export let   VOICE      = MADE.voice;
+export let   VOICE_ZDR  = MADE.voice_zdr;
 export let   AFTER      = MADE.after;
 export let   HOPS       = MADE.hops;
 export let   THINKING   = MADE.thinking;
@@ -212,8 +214,8 @@ export function config_keep(vendors: string[]): void {
 }
 
 // the vendors that can be asked here, in the order a default takes
-// them: claude-sub signed in, openai-sub signed in, claude-api and
-// openai-api with a key. Claude Code keeps its sign-in in its config dir:
+// them: claude-sub signed in, openai-sub signed in, google-sub signed in,
+// openrouter-api with a key. Claude Code keeps its sign-in in its config dir:
 // .credentials.json, or (macOS, in the keychain) only its account in
 // .claude.json; Codex in its home's auth.json; Antigravity CLI where Ki
 // can't tell, so Ki marks it signed in as it last saw (Agy.signed)
@@ -234,7 +236,7 @@ export function config_usable(): Vendor[] {
   const claude = field(home + "/.credentials.json", "claudeAiOauth") != null || field(home + "/.claude.json", "oauthAccount") != null;
   const chatgpt = field(HARNESSES + "/codex/home/auth.json", "tokens") != null;
   const google = fs.existsSync(HARNESSES + "/agy/home/.ki-signed-in");
-  const has: Record<Vendor, boolean> = { "claude-sub": claude, "openai-sub": chatgpt, "google-sub": google, "claude-api": KEYS.anthropic !== "", "openai-api": KEYS.openai !== "", "openrouter-api": KEYS.openrouter !== "" };
+  const has: Record<Vendor, boolean> = { "claude-sub": claude, "openai-sub": chatgpt, "google-sub": google, "openrouter-api": KEYS.openrouter !== "" };
   return (Object.keys(USABLE) as Vendor[]).filter((v) => has[v]);
 }
 
@@ -343,6 +345,8 @@ export function config_make(file: Record<string, unknown>): Made {
   return {
     offer,
     zdr,
+    voice     : config_value(file, "voice").trim() || "openai/gpt-transcribe",
+    voice_zdr : config_value(file, "voice_zdr") === "on",
     pick      : config_run("pick", config_value(file, "pick"), offer),
     compactor : config_run("compactor", config_value(file, "compactor"), offer),
     context   : config_context(config_value(file, "compactor_context")),
@@ -551,6 +555,8 @@ export function config_reload(): void {
   OFFER.profiles = made.offer.profiles;
   OFFER.catalog = made.offer.catalog;
   ZDR = made.zdr;
+  VOICE = made.voice;
+  VOICE_ZDR = made.voice_zdr;
   PICK = made.pick;
   COMPACTOR = made.compactor;
   COMPACTOR_CONTEXT = made.context;
@@ -612,7 +618,7 @@ function config_lists_read(): Lists {
   try {
     got = JSON.parse(fs.readFileSync(LISTS_PATH, "utf8"));
   } catch {}
-  return rec(got) && rec(got.own) && Array.isArray(got.router) ? got as Lists : { own: {}, router: [] };
+  return rec(got) && rec(got.own) && Array.isArray(got.router) ? got as Lists : { own: {}, router: [], stt: [] };
 }
 
 function config_efforts_read(): Efforts {

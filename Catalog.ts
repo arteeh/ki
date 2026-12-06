@@ -3,7 +3,7 @@ import { Codex } from "./Codex.ts";
 import { Agy } from "./Agy.ts";
 import * as config from "./Config.ts";
 import { get, list, str } from "./Json.ts";
-import { COMPANY, Pick, type Company, type Listed, type Lists, type Pick as Picked } from "./Pick.ts";
+import { COMPANY, Pick, type Company, type Listed, type Lists, type Pick as Picked, type Stt } from "./Pick.ts";
 import type { Vendor } from "./AskAI.ts";
 import { write_whole } from "./Write.ts";
 
@@ -14,7 +14,6 @@ const AGAIN = 600e3;
 const WAIT = 20e3;
 
 const ROUTER = "https://openrouter.ai/api/v1";
-const ANTHROPIC = "https://api.anthropic.com/v1/models?limit=1000";
 
 // a vendor's default effort where its list names none: Anthropic's is high
 // (its effort docs), OpenAI's medium (its reasoning docs)
@@ -48,10 +47,10 @@ export namespace Catalog {
     let failed = false;
     const got = <T>(p: Promise<T>) => p.catch(() => ((failed = true), null));
     const router = await got(Catalog.router());
-    const routed: Lists = { own: was.own, router: router ?? was.router };
-    const [api, plan, codex, agy] = await Promise.all([got(Catalog.anthropic(routed)), got(Catalog.claude_code(routed)), got(Catalog.codex(routed)), got(Catalog.agy())]);
-    const own = { ...was.own, ...(api === null ? {} : { "claude-api": api }), ...(plan === null ? {} : { "claude-sub": plan }), ...(codex === null ? {} : { "openai-sub": codex }), ...(agy === null ? {} : { "google-sub": agy }) };
-    const now: Lists = { own, router: routed.router };
+    const routed: Lists = { own: was.own, router: router?.models ?? was.router, stt: router?.stt ?? was.stt };
+    const [plan, codex, agy] = await Promise.all([got(Catalog.claude_code(routed)), got(Catalog.codex(routed)), got(Catalog.agy())]);
+    const own = { ...was.own, ...(plan === null ? {} : { "claude-sub": plan }), ...(codex === null ? {} : { "openai-sub": codex }), ...(agy === null ? {} : { "google-sub": agy }) };
+    const now: Lists = { own, router: routed.router, stt: routed.stt };
     const gone = Catalog.gone(was, now);
     STATE.due = Date.now() + (failed ? AGAIN : HOUR);
     config.config_lists(now, gone);
@@ -77,12 +76,13 @@ export namespace Catalog {
     return res.json();
   }
 
-  // OpenRouter's public list: the models that take tools, no :free or
-  // :batch variants, with whether one has a Zero Data Retention endpoint
-  export async function router(): Promise<Listed[]> {
-    const [models, zdr] = await Promise.all([json(ROUTER + "/models"), json(ROUTER + "/endpoints/zdr")]);
+  // OpenRouter's public lists: chat models that take tools (no :free or
+  // :batch variants) and Speech-to-Text models, each tagged with whether
+  // it has a Zero Data Retention endpoint
+  export async function router(): Promise<{ models: Listed[]; stt: Stt[] }> {
+    const [models, zdr, audio] = await Promise.all([json(ROUTER + "/models"), json(ROUTER + "/endpoints/zdr"), json(ROUTER + "/audio/transcriptions/models")]);
     const kept = new Set(list(get(zdr, "data")).map((e) => str(get(e, "model_id")) ?? ""));
-    return list(get(models, "data")).flatMap((m): Listed[] => {
+    const chat = list(get(models, "data")).flatMap((m): Listed[] => {
       const id = str(get(m, "id")) ?? "";
       if (id === "" || /:(free|batch)$/.test(id) || !list(get(m, "supported_parameters")).includes("tools")) {
         return [];
@@ -92,22 +92,11 @@ export namespace Catalog {
       const effort = efforts.length === 0 ? "" : def !== undefined && efforts.includes(def) ? def : efforts[Math.floor(efforts.length / 2)];
       return [{ label: id, id, efforts, effort, input: Number(get(m, "context_length")) || 0, zdr: kept.has(id) }];
     });
-  }
-
-  // Anthropic's own, with an Anthropic key
-  export async function anthropic(lists: Lists): Promise<Listed[] | null> {
-    const key = config.KEYS.anthropic;
-    if (key === "") {
-      return null;
-    }
-    const out = await json(ANTHROPIC, { "x-api-key": key, "anthropic-version": "2023-06-01" });
-    return list(get(out, "data")).flatMap((m): Listed[] => {
+    const stt = list(get(audio, "data")).flatMap((m): Stt[] => {
       const id = str(get(m, "id")) ?? "";
-      const caps = get(get(m, "capabilities"), "effort");
-      const efforts = get(caps, "supported") === true ? Pick.levels(Object.keys(caps as object).filter((e) => get(get(caps, e), "supported") === true)) : [];
-      const label = Pick.claude_label(id);
-      return id === "" ? [] : [Catalog.meta("anthropic", { label, id, efforts, effort: "", input: Number(get(m, "max_input_tokens")) || 0 }, lists)];
+      return id === "" ? [] : [{ id, zdr: kept.has(id) }];
     });
+    return { models: chat, stt };
   }
 
   // Claude Code's, signed in to a Claude plan
@@ -123,8 +112,7 @@ export namespace Catalog {
         return [];
       }
       const label = Pick.claude_label(id.replace(/\[1m\]$/, ""));
-      const own = lists.own["claude-api"]?.find((x) => x.label === label);
-      return [Catalog.meta("anthropic", { label, id: id.replace(/\[1m\]$/, ""), efforts: Pick.levels(m.supportedEffortLevels ?? []), effort: "", input: own?.input ?? 0, fast: m.supportsFastMode === true }, lists)];
+      return [Catalog.meta("anthropic", { label, id: id.replace(/\[1m\]$/, ""), efforts: Pick.levels(m.supportedEffortLevels ?? []), effort: "", input: 0 }, lists)];
     });
   }
 

@@ -588,14 +588,13 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .set .opt:has(.switch:disabled) { cursor: default; }
 .set .from:empty { display: none; }
 .set > .label { margin: 0; font-weight: 500; }
-/* a company's block of models (#229): its routes, each with its sign-in
-   or key, then its list */
+/* a company's block of models (#229, #263): its vendor switch on the header,
+   then its sign-in or key, then its list */
 .blocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 20px; }
 .blocks > .set.block { border-top: 0; padding-top: 8px; }
 @media (width < 640px) { .blocks > .set.block + .set.block { border-top: 1px solid var(--hair); } }
-.set.block > .label { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--mid); }
-.set.block .route { margin-top: 6px; }
-.set.block .route > .from, .set.block .set .from { margin-top: 2px; }
+.set.block > .label { font-size: 13px; font-weight: 600; letter-spacing: .02em; color: var(--mid); }
+.set.block > .from, .set.block .set .from { margin-top: 2px; }
 .set.block .set { padding: 2px 0 0; border: 0; }
 .set.block .set.key label { display: none; }
 .set.block .set .field { margin-top: 2px; }

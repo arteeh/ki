@@ -15,7 +15,7 @@ import type { At } from "./View.ts";
 
 export type Kind = "user" | "work" | "mind" | "reply" | "tool" | "echo" | "note" | "team";
 
-export type Vendor = "claude-api" | "openai-api" | "openai-sub" | "claude-sub" | "google-sub" | "openrouter-api";
+export type Vendor = "claude-sub" | "openai-sub" | "google-sub" | "openrouter-api";
 
 export type Img = { type: string; data: string };
 
@@ -97,7 +97,6 @@ export type End = {
   ok     : boolean;
   text   : string;
   why?   : string;
-  served_speed?: string;
   stop?  : "fail" | "lost" | "down";
   off?   : boolean;
   acted? : boolean;
@@ -123,14 +122,10 @@ export const AGAIN = 60e3;
 // plan's limits last a week at most)
 const WEEK = 7 * 86400e3;
 
-// how long an API vendor keeps a cache entry unused, in ms, as single flight
-// counts it (the plans' harnesses cache on their own): claude-api's marks
-// are an hour's (Anthropic.ts HOUR), OpenAI's default is 30 minutes;
-// OpenRouter's an hour for Anthropic's models (OpenAI.ts router_body), for
-// the others as long as their providers keep one, five minutes at least
+// how long OpenRouter keeps a cache entry unused, in ms, as single flight
+// counts it (the plans' harnesses cache on their own): an hour for
+// Anthropic's models (OpenAI.ts body), five minutes at least for others
 const TTL: Partial<Record<Vendor, number>> = {
-  "claude-api"     : 3600e3,
-  "openai-api"     : 1800e3,
   "openrouter-api" : 300e3,
 };
 const ROUTED_HOUR = /^anthropic\//;
@@ -360,8 +355,7 @@ export namespace AskAI {
 
   export function prefix_keys(ask: Ask): string[] {
     const last = ask.blocks.slice(0, -1).findLastIndex((b) => b.mark);
-    // OpenAI caches per session (OpenAI.session)
-    const head = [ask.vendor, ask.model, ask.effort, ask.speed, OpenAI.system(ask), ask.searches > 0, ask.vendor === "openrouter-api" ? OpenAI.session(ask) : ask.vendor.startsWith("openai") ? OpenAI.sharer(ask) : null];
+    const head = [ask.vendor, ask.model, ask.effort, ask.speed, OpenAI.system(ask), ask.searches > 0, ask.vendor === "openrouter-api" ? OpenAI.session(ask) : null];
     let key = Bun.hash(JSON.stringify(head));
     return ask.blocks.slice(0, last + 1).map((b) => String((key = Bun.hash(b.text, key))));
   }

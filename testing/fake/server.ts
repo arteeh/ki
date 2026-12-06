@@ -24,7 +24,7 @@ type Used = { input: number; read: number; write: number };
 // tool call, its result the block after it; sources: the request asked for
 // the pages a search consulted; code: Codex's code mode's call of its exec
 // tool, its tool calls in JavaScript
-type Sent = { blocks: Array<{ text: string } | { id: string; name: string; json: string } | { think: string } | { search: Record<string, unknown> } | { server: { id: string; name: string; json: string } } | { result: object } | { code: { id: string; js: string } }>; stall: number; cut: boolean; pace: number; minds: boolean; sources: boolean };
+type Sent = { blocks: Array<{ text: string } | { id: string; name: string; json: string } | { think: string } | { search: Record<string, unknown> } | { code: { id: string; js: string } }>; stall: number; cut: boolean; pace: number; minds: boolean; sources: boolean };
 
 export const CONTROL = 9999;
 
@@ -162,7 +162,6 @@ function sse(events: Array<[string, object]>, stall: number, cut: boolean, heade
 function limits(vendor: Vendor): Record<string, string> {
   const hours = String(secs() + 3 * 3600);
   const days = String(secs() + 4 * 86400);
-  const minute = new Date(Date.now() + 60e3).toISOString().replace(/\.\d+Z$/, "Z");
   switch (vendor) {
     case "claude-sub":
       return {
@@ -171,17 +170,12 @@ function limits(vendor: Vendor): Record<string, string> {
         "anthropic-ratelimit-unified-7d-status": "allowed", "anthropic-ratelimit-unified-7d-reset": days, "anthropic-ratelimit-unified-7d-utilization": "0.31",
         "anthropic-ratelimit-unified-fallback-percentage": "0.5", "anthropic-ratelimit-unified-overage-status": "rejected", "anthropic-ratelimit-unified-overage-disabled-reason": "org_level_disabled",
       };
-    case "claude-api":
-      return Object.fromEntries(["requests", "tokens", "input-tokens", "output-tokens"].flatMap((k) => [
-        ["anthropic-ratelimit-" + k + "-limit", k === "requests" ? "4000" : "2000000"], ["anthropic-ratelimit-" + k + "-remaining", k === "requests" ? "3999" : "1990000"], ["anthropic-ratelimit-" + k + "-reset", minute],
-      ]));
-    case "openai-api":
-      return { "x-ratelimit-limit-requests": "10000", "x-ratelimit-remaining-requests": "9999", "x-ratelimit-reset-requests": "6ms", "x-ratelimit-limit-tokens": "30000000", "x-ratelimit-remaining-tokens": "29990000", "x-ratelimit-reset-tokens": "20ms" };
     case "openai-sub":
       return {
         "x-codex-primary-used-percent": "12", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-after-seconds": String(3 * 3600),
         "x-codex-secondary-used-percent": "31", "x-codex-secondary-window-minutes": "10080", "x-codex-secondary-reset-after-seconds": String(4 * 86400),
-      };    case "openrouter-api":
+      };
+    case "openrouter-api":
       return {};
   }
 }
@@ -206,14 +200,11 @@ function anthropic(vendor: Vendor, model: string, sent: Sent, used: Used): Respo
       events.push(["ping", { type: "ping" }]);
       chunks(b.text).forEach((text) => events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text } }]));
       out += tokens(b.text);
-    } else if ("id" in b || "server" in b) {
-      const use = "id" in b ? b : b.server;
-      events.push(["content_block_start", { type: "content_block_start", index, content_block: { type: "id" in b ? "tool_use" : "server_tool_use", id: use.id, name: use.name, input: {}, caller: { type: "direct" } } }]);
+    } else if ("id" in b) {
+      events.push(["content_block_start", { type: "content_block_start", index, content_block: { type: "tool_use", id: b.id, name: b.name, input: {}, caller: { type: "direct" } } }]);
       events.push(["ping", { type: "ping" }]);
-      (use.json.match(/.{1,12}/gs) ?? [""]).forEach((partial_json) => events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json } }]));
-      out += tokens(use.json);
-    } else if ("result" in b) {
-      events.push(["content_block_start", { type: "content_block_start", index, content_block: b.result }]);
+      (b.json.match(/.{1,12}/gs) ?? [""]).forEach((partial_json) => events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json } }]));
+      out += tokens(b.json);
     }
     events.push(["content_block_stop", { type: "content_block_stop", index }]);
     if (sent.pace > 0 && index < sent.blocks.length - 1) {
@@ -227,7 +218,7 @@ function anthropic(vendor: Vendor, model: string, sent: Sent, used: Used): Respo
 }
 
 function failure(vendor: Vendor, model: string, kind: Kind, reset: number): Response {
-  const c = CASES[kind][vendor === "openrouter-api" ? "openai-api" : vendor];
+  const c = CASES[kind][vendor];
   const at = { model, reset };
   const claude = vendor.startsWith("claude");
   const request = claude ? id("req_011C") : id("req_", 32, "0123456789abcdef");
@@ -348,23 +339,9 @@ function openai(vendor: Vendor, model: string, sent: Sent, used: Used): Response
   return sse(events, sent.stall, sent.cut, limits(vendor));
 }
 
-// Anthropic's web_fetch, as its docs show it: the call, then its result
-// whole; the input's "text" (the page, else a PDF's bytes) and "title"
-// are the fake's
-function fetched(input: unknown): Sent["blocks"] {
-  const { text, title = "", ...call } = rec(input) ? input : {};
-  const use = id("srvtoolu_01");
-  const source = typeof text === "string" ? { type: "text", media_type: "text/plain", data: text } : { type: "base64", media_type: "application/pdf", data: Buffer.from("%PDF-1.7").toString("base64") };
-  const content = { type: "web_fetch_result", url: call.url, content: { type: "document", source, title, citations: { enabled: true } }, retrieved_at: new Date().toISOString() };
-  return [{ server: { id: use, name: "web_fetch", json: JSON.stringify(call) } }, { result: { type: "web_fetch_tool_result", tool_use_id: use, content } }];
-}
-
-function vendor_of(req: Request, url: URL): Vendor | null {
+function vendor_of(url: URL): Vendor | null {
   if (url.hostname === "api.anthropic.com" && url.pathname === "/v1/messages") {
-    return req.headers.get("x-api-key") !== null ? "claude-api" : "claude-sub";
-  }
-  if (url.hostname === "api.openai.com" && url.pathname === "/v1/responses") {
-    return "openai-api";
+    return "claude-sub";
   }
   if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/responses") {
     return "openrouter-api";
@@ -372,11 +349,9 @@ function vendor_of(req: Request, url: URL): Vendor | null {
   return url.hostname === "chatgpt.com" && url.pathname === "/backend-api/codex/responses" ? "openai-sub" : null;
 }
 
-// the vendors' lists of models (#229), as their APIs give them: Anthropic's
-// (with an older Claude besides the current ones), OpenRouter's public one
-// (a model without tools, a :free variant, and models with and without a
-// Zero Data Retention endpoint among them) and its ZDR endpoints
-const CLAUDES = ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-1-20250805"];
+// OpenRouter's public lists (#229, #263): chat models (a model without tools,
+// a :free variant, and models with and without a Zero Data Retention endpoint
+// among them), Speech-to-Text models, and ZDR endpoints
 const ROUTED: Array<[string, number, string[], boolean]> = [
   ["anthropic/claude-fable-5.2", 1e6, ["low", "medium", "high", "xhigh", "max"], true],
   ["anthropic/claude-opus-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true],
@@ -393,20 +368,44 @@ const ROUTED: Array<[string, number, string[], boolean]> = [
   ["qwen/qwen4-coder:free", 262144, [], true],
 ];
 
+const STT: Array<[string, boolean]> = [
+  ["openai/gpt-transcribe", false],
+  ["openai/gpt-transcribe-mini", false],
+  ["google/gemini-3-flash-stt", true],
+  ["mistralai/voxtral-mini", true],
+];
+
 function lists(url: URL): Response | null {
-  if (url.hostname === "api.anthropic.com" && url.pathname === "/v1/models") {
-    const effort = { supported: true, low: { supported: true }, medium: { supported: true }, high: { supported: true }, xhigh: { supported: true }, max: { supported: true } };
-    const data = CLAUDES.map((id) => ({ type: "model", id, display_name: id, created_at: "2026-09-21T00:00:00Z", max_input_tokens: id.includes("4-1") ? 2e5 : 1e6, max_tokens: 128000, capabilities: { effort: id.includes("4-1") ? { ...effort, xhigh: { supported: false }, max: { supported: false } } : effort } }));
-    return json(200, { data, has_more: false, first_id: CLAUDES[0], last_id: CLAUDES.at(-1) });
-  }
   if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/models") {
     const data = [...ROUTED.map(([id, context_length, efforts]) => ({ id, name: id, context_length, supported_parameters: ["tools", "tool_choice", ...(efforts.length > 0 ? ["reasoning"] : [])], ...(efforts.length > 0 ? { reasoning: { supported_efforts: [...efforts].reverse(), default_effort: efforts.includes("medium") ? "medium" : efforts[0] } } : {}) })), { id: "mistralai/no-tools-7b", name: "no tools", context_length: 32768, supported_parameters: ["temperature"] }];
     return json(200, { data });
   }
+  if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/audio/transcriptions/models") {
+    return json(200, { data: STT.map(([id]) => ({ id, name: id })) });
+  }
   if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/endpoints/zdr") {
-    return json(200, { data: ROUTED.filter(([, , , zdr]) => zdr).map(([id]) => ({ model_id: id, provider_name: "Fake", name: "Fake | " + id })) });
+    const ids = [...ROUTED.filter(([, , , zdr]) => zdr).map(([id]) => id), ...STT.filter(([, zdr]) => zdr).map(([id]) => id)];
+    return json(200, { data: ids.map((id) => ({ model_id: id, provider_name: "Fake", name: "Fake | " + id })) });
   }
   return null;
+}
+
+async function transcribe(req: Request): Promise<Response> {
+  if (req.headers.get("authorization") === null) {
+    return json(401, { error: { message: "No auth credentials found" } });
+  }
+  const body: unknown = await req.json().catch(() => ({}));
+  const model = str(get(body, "model")) ?? "";
+  const format = str(get(get(body, "input_audio"), "format")) ?? "";
+  const k = QUEUE.findIndex((o) => o.match === "" || o.match === "transcribe");
+  const picked = k >= 0 ? QUEUE.splice(k, 1)[0] : null;
+  const text = picked?.what === "reply" ? picked.text : "transcribed " + model + " " + format;
+  LOG.push({ n: LOG.length + 1, at: new Date().toISOString(), vendor: "openrouter-api", path: "/api/v1/audio/transcriptions", model, answer: text, system: "", tools: [], said: [], latest: "transcribe " + model + " " + format, headers: Object.fromEntries(req.headers), body });
+  LOG.splice(0, LOG.length - 200);
+  if (picked?.what === "error") {
+    return json(400, { error: { message: "fake transcription error: " + picked.kind } });
+  }
+  return json(200, { text });
 }
 
 function jwt(claims: object): string {
@@ -500,9 +499,9 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
   const code = list(get(body, "input")).some((i) => get(i, "type") === "additional_tools" && JSON.stringify(i).includes('"name":"exec"'));
   const coded = order.what === "tool" && code ? order.calls.filter(([n]) => n !== "web_search") : [];
   const js = coded.map(([n, input]) => "text(JSON.stringify(await tools[" + JSON.stringify(n) + "](" + JSON.stringify(input) + ")));").join("\n");
-  const calls: Sent["blocks"] = order.what === "tool" ? [...(js === "" ? [] : [{ code: { id: id("call_"), js } }]), ...order.calls.filter((c) => !coded.includes(c)).flatMap(([n, input]) => (hosted(n) ? [{ search: rec(input) ? input : {} }] : claude && n === "web_fetch" && tools.includes("web_fetch") ? fetched(input) : [{ id: claude ? id("toolu_01") : id("call_"), name: named(n), json: JSON.stringify(input) }]))] : [];
+  const calls: Sent["blocks"] = order.what === "tool" ? [...(js === "" ? [] : [{ code: { id: id("call_"), js } }]), ...order.calls.filter((c) => !coded.includes(c)).flatMap(([n, input]): Sent["blocks"] => (hosted(n) ? [{ search: rec(input) ? input : {} }] : [{ id: claude ? id("toolu_01") : id("call_"), name: named(n), json: JSON.stringify(input) }]))] : [];
   // a response of hosted calls only goes on to its answer, as the vendors' do
-  const answer = calls.length > 0 && calls.every((b) => "search" in b || "server" in b || "result" in b) ? [{ text: "ok" }] : [];
+  const answer = calls.length > 0 && calls.every((b) => "search" in b) ? [{ text: "ok" }] : [];
   const blocks: Sent["blocks"] = order.what === "tool" ? [...calls, ...answer] : [...think, { text: order.what === "reply" ? order.text : "ok" }];
   const minds = claude ? get(get(body, "thinking"), "display") === "summarized" : get(get(body, "reasoning"), "summary") !== undefined;
   const sources = list(get(body, "include")).includes("web_search_call.action.sources");
@@ -559,7 +558,10 @@ if (import.meta.main) {
     port: 443, idleTimeout: 0, tls: { cert: Bun.file(dir + "/server.pem"), key: Bun.file(dir + "/server.key") },
     async fetch(req) {
       const url = new URL(req.url);
-      const vendor = vendor_of(req, url);
+      if (req.method === "POST" && url.hostname === "openrouter.ai" && url.pathname === "/api/v1/audio/transcriptions") {
+        return transcribe(req);
+      }
+      const vendor = vendor_of(url);
       // Codex asks for a WebSocket first; 426 sends it to HTTPS for the session
       if (vendor !== null && req.headers.get("upgrade") === "websocket") {
         return new Response(null, { status: 426 });

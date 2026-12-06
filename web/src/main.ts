@@ -2615,6 +2615,13 @@ function settings_draw(page: Page): void {
   const box = form.querySelector<HTMLElement>(".profiles .field");
   const names = () => profs.map((p) => p.name.trim()).filter((name) => name !== "");
   const zdr = () => form.querySelector<HTMLInputElement>(`input[name="zdr"]`)?.checked ?? row("zdr")?.value !== "off";
+  const voice_zdr = () => form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`)?.checked ?? row("voice_zdr")?.value === "on";
+  const voice_draw = () => {
+    const sel = form.querySelector<HTMLSelectElement>(`select[name="voice"]`);
+    if (sel !== null) {
+      sel.innerHTML = Html.voice_options_html(page.lists.stt ?? [], sel.value, voice_zdr());
+    }
+  };
   const listed = (key: string) => {
     if (key === "models") {
       return Html.COMPANIES.flatMap((c) => blocks.get(c.company) ?? []);
@@ -2793,6 +2800,10 @@ function settings_draw(page: Page): void {
     if (input instanceof HTMLSelectElement) {
       const area = must(input.closest<HTMLElement>(".set"), "setting");
       const key = area.dataset.key ?? "";
+      if (key === "voice") {
+        save(key, input.value, area);
+        return;
+      }
       const value = must(field(key), "pick");
       value.value = Html.pick_mend(["vendor","model","effort","speed"].map(part => area.querySelector<HTMLSelectElement>(`[name="${key}.${part}"]`)?.value ?? ""), catalog(), listed("models"), names());
       save(key, value.value);
@@ -2803,6 +2814,7 @@ function settings_draw(page: Page): void {
     if (!key || (key.startsWith("key.") && !input.value.trim())) return;
     save(key, key === "vendors" ? listed(key).join(",") : input.type === "checkbox" ? input.checked ? "on" : "off" : input.value.trim(), input.closest<HTMLElement>(".set") ?? undefined);
     if (key === "zdr") blocks_draw();
+    if (key === "voice_zdr") voice_draw();
     if (key === "vendors" || key === "zdr") picks();
     warning();
   };
@@ -2848,10 +2860,24 @@ function settings_draw(page: Page): void {
       const el = must(b.closest<HTMLElement>(".set"), "the reset's setting");
       for (const k of (el.dataset.key ?? "").split(" ")) {
         el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(`:is(input:not([type=checkbox]), textarea)[name="${k}"]`).forEach((f) => (f.value = row(k)?.def ?? ""));
+        const sel = el.querySelector<HTMLSelectElement>(`select[name="${k}"]`);
+        if (sel !== null) {
+          const def = row(k)?.def ?? "";
+          if (k === "voice") {
+            sel.innerHTML = Html.voice_options_html(page.lists.stt ?? [], def, voice_zdr());
+          } else {
+            sel.value = def;
+          }
+        }
         save(k, null, el);
       }
       const check = el.querySelector<HTMLInputElement>("input[type=checkbox]");
-      if (check) check.checked = row(check.name)?.def === "on";
+      if (check) {
+        check.checked = row(check.name)?.def === "on";
+        if (check.name === "voice_zdr") {
+          voice_draw();
+        }
+      }
       picks();
     }
   };

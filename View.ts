@@ -971,10 +971,9 @@ export function view_pick(v: View): Knob[] {
 function view_knobs(v: View, pick: Pick, menus: boolean): Knob[] {
   const { model, effort, speed, profile } = pick;
   const ranks = (v.profiles?.[profile ?? ""] ?? []).map((f) => f.model.label).join(", ");
-  const whose = Pick.twin(v.catalog, pick.vendor, model, v.vendors) ? ", " + pick.vendor : "";
   const choices = (move: Move) => (menus ? view_choices(pick, move, v) : []);
   return [
-    { text: profile ?? model, move: "model", hint: profile === undefined ? model + whose : profile + ": " + ranks, choices: choices("model") },
+    { text: profile ?? model, move: "model", hint: profile === undefined ? model : profile + ": " + ranks, choices: choices("model") },
     ...(effort === "" ? [] : [{ text: effort, move: "effort" as const, hint: effort + " effort", choices: choices("effort") }]),
     { text: speed, move: "speed", hint: speed, choices: choices("speed") },
   ];

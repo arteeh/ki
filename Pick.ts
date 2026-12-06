@@ -30,22 +30,21 @@ export type Offer = { vendors: Vendor[]; models: string[]; profiles?: Record<str
 export type Fall = { vendor: Vendor; model: Model; effort?: string; speed?: string };
 
 // a model as a vendor's list has it (Catalog.ts): label: Ki's name for it;
-// fast: Claude Code offers fast mode on it; zdr: whether an OpenRouter
-// model has a Zero Data Retention endpoint
-export type Listed = { label: string; id: string; efforts: string[]; effort: string; input: number; fast?: boolean; zdr?: boolean };
+// zdr: whether an OpenRouter model has a Zero Data Retention endpoint
+export type Listed = { label: string; id: string; efforts: string[]; effort: string; input: number; zdr?: boolean };
+
+export type Stt = { id: string; zdr?: boolean };
 
 // the lists as last read: each route's own, where it has one, and
-// OpenRouter's public one (every model it routes, by OpenRouter's ids)
-export type Lists = { own: Partial<Record<Vendor, Listed[]>>; router: Listed[] };
+// OpenRouter's public ones (chat models and STT models)
+export type Lists = { own: Partial<Record<Vendor, Listed[]>>; router: Listed[]; stt?: Stt[] };
 
 export type Company = "anthropic" | "openai" | "google" | "openrouter";
 
-export const VENDORS: Vendor[] = ["claude-api", "openai-api", "openai-sub", "claude-sub", "google-sub", "openrouter-api"];
+export const VENDORS: Vendor[] = ["claude-sub", "openai-sub", "google-sub", "openrouter-api"];
 
 export const COMPANY: Record<Vendor, Company> = {
-  "claude-api"     : "anthropic",
   "claude-sub"     : "anthropic",
-  "openai-api"     : "openai",
   "openai-sub"     : "openai",
   "google-sub"     : "google",
   "openrouter-api" : "openrouter",
@@ -62,7 +61,7 @@ const ROUTED: Partial<Record<Company, string>> = { anthropic: "anthropic/claude-
 // what a model nobody's list has yet is taken to offer, till one loads
 const UNKNOWN = { efforts: ["low", "medium", "high", "xhigh", "max"], effort: "medium", input: 272e3 };
 
-const SPEEDS = ["slow", "fast", "ultrafast"];
+const SPEEDS = ["slow", "fast"];
 
 // every model's efforts, from least to most thought: a profile's fallback
 // without the picked one goes on at its closest (#219)
@@ -132,15 +131,13 @@ export namespace Pick {
       if (PLANS.includes(v) && own !== undefined && mine === undefined) {
         return [];
       }
-      const twin = VENDORS.filter((w) => COMPANY[w] === COMPANY[v]).map((w) => lists.own[w]?.find((m) => m.label === label)).find((m) => m !== undefined);
-      const listed = mine ?? (v === "openrouter-api" ? lists.router.find((m) => m.label === label) : Pick.routed(COMPANY[v], label, lists)) ?? twin;
+      const listed = mine ?? (v === "openrouter-api" ? lists.router.find((m) => m.label === label) : Pick.routed(COMPANY[v], label, lists));
       const meta = listed ?? { label, id: label, ...UNKNOWN };
       // (a model not known to have a Zero Data Retention endpoint has none)
       if (v === "openrouter-api" && zdr && meta.zdr !== true) {
         return [];
       }
-      const fast = v === "claude-api" && lists.own["claude-sub"]?.find((m) => m.label === label)?.fast === true;
-      const speeds = v === "openai-api" ? SPEEDS : v === "openai-sub" || fast ? ["slow", "fast"] : ["slow"];
+      const speeds = v === "openai-sub" ? SPEEDS : ["slow"];
       const id = mine?.id ?? (COMPANY[v] === "anthropic" ? "claude-" + label.replace(/\./g, "-") : label);
       return [{ label, id, speeds, efforts: meta.efforts, effort: meta.effort, input: meta.input || UNKNOWN.input, known: listed !== undefined }];
     })]));
@@ -271,10 +268,6 @@ export namespace Pick {
     const all = Pick.models(offer.catalog, offer.vendors, offer.models).filter(([, m]) => m.label === label);
     const hit = all.find(([v]) => v === pick.vendor) ?? all[0];
     return hit === undefined ? null : Pick.on(pick, hit[0], hit[1], offer.efforts, offer.catalog);
-  }
-
-  export function twin(catalog: Catalog, vendor: Vendor, label: string, vendors: Vendor[]): boolean {
-    return vendors.some((v) => v !== vendor && Pick.model(catalog, v, label) !== undefined);
   }
 
   export function label(pick: Pick): string {

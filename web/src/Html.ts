@@ -1,7 +1,7 @@
 import type { Vendor } from "../../AskAI.ts";
 import * as Call from "../../Call.ts";
 import * as Md from "../../Md.ts";
-import { Pick, VENDORS, type Catalog, type Company } from "../../Pick.ts";
+import { Pick, VENDORS, type Catalog, type Company, type Stt } from "../../Pick.ts";
 import type { Key, Page, Row } from "../../Settings.ts";
 import * as Theme from "../../Theme.ts";
 import * as Timer from "../../Timer.ts";
@@ -387,24 +387,26 @@ const SETTING: Record<string, [string, string]> = {
   thinking  : ["Show thinking", ""],
 };
 
-// Models: a block per company (#229), its routes each on or off with its
+// Models: a block per company (#229, #263), its vendor on or off with its
 // sign-in or key, its models in the order the chat picker shows them
-export const COMPANIES: Array<{ company: Company; title: string; routes: Array<[Vendor, string]> }> = [
-  { company: "anthropic", title: "Anthropic", routes: [["claude-sub", "Claude plan"], ["claude-api", "API"]] },
-  { company: "openai", title: "OpenAI", routes: [["openai-sub", "ChatGPT plan"], ["openai-api", "API"]] },
-  { company: "google", title: "Google", routes: [["google-sub", "Google AI plan"]] },
-  { company: "openrouter", title: "OpenRouter", routes: [["openrouter-api", "API"]] },
+export const COMPANIES: Array<{ company: Company; title: string; vendor: Vendor }> = [
+  { company: "anthropic", title: "Anthropic", vendor: "claude-sub" },
+  { company: "openai", title: "OpenAI", vendor: "openai-sub" },
+  { company: "google", title: "Google", vendor: "google-sub" },
+  { company: "openrouter", title: "OpenRouter", vendor: "openrouter-api" },
 ];
 
-const SIGN_IN: Partial<Record<Vendor, string>> = { "claude-sub": "ki serve claude login", "openai-sub": "ki serve chatgpt login", "google-sub": "ki serve google login" };
-
-const KEY: Record<string, [string, string]> = {
-  anthropic  : ["Anthropic key", "For claude-api."],
-  openai     : ["OpenAI key", "For openai-api and dictation."],
-  openrouter : ["OpenRouter key", "For openrouter-api."],
+const SIGN_IN: Partial<Record<Vendor, [string, string]>> = {
+  "claude-sub" : ["Claude", "ki serve claude login"],
+  "openai-sub" : ["ChatGPT", "ki serve chatgpt login"],
+  "google-sub" : ["Google", "ki serve google login"],
 };
 
-export const VENDOR_KEY: Record<string, string> = { "claude-api": "anthropic", "openai-api": "openai", "openrouter-api": "openrouter" };
+const KEY: Record<string, [string, string]> = {
+  openrouter : ["OpenRouter key", "For openrouter-api and dictation."],
+};
+
+export const VENDOR_KEY: Record<string, string> = { "openrouter-api": "openrouter" };
 
 export const PICKS = ["pick", "compactor"];
 
@@ -416,7 +418,7 @@ const GROUPS: Array<[string, string[]]> = [
 // the server's settings, each saved as it's changed (#125)
 export function settings_html(page: Page): string {
   const rows = new Map(page.settings.filter((r) => r.web && r.from !== "env").map((r) => [r.key, r]));
-  // the blocks show what the server's environment sets too, unchangeable
+  // the blocks and dictation show what the server's environment sets too, unchangeable
   const all = new Map(page.settings.filter((r) => r.web).map((r) => [r.key, r]));
   const group = ([title, keys]: [string, string[]]) => {
     const shown = keys.flatMap((k) => rows.get(k) ?? []);
@@ -429,10 +431,32 @@ export function settings_html(page: Page): string {
   const error = page.error === null ? "" : `<p class="why bad">${esc(page.error)}</p>`;
   const none = page.none === null ? "" : `<p class="why bad">${esc(page.none).replace(/`([^`]+)`/g, "<code>$1</code>")}.</p>`;
   const profiles = page.profiles === null ? "" : section_html("Profiles", `<p class="sub">Falls back to the next model when one is out.</p><div class="set profiles" data-key="profiles"><div class="field"></div><p class="err"></p></div>`);
-  return error + none + `<form class="settings" autocomplete="off">` + GROUPS.map(group).join("") + profiles + keys + `</form><p class="sub">Ki version ${esc(page.ki)}</p>`;
+  return error + none + `<form class="settings" autocomplete="off">` + GROUPS.map(group).join("") + dictation_html(page, all) + profiles + keys + `</form><p class="sub">Ki version ${esc(page.ki)}</p>`;
 }
 
-// a company's block: each route's box, a plan's sign-in, an API's key;
+export function voice_options_html(stt: Stt[], value: string, zdr: boolean): string {
+  const offered = stt.filter((m) => !zdr || m.zdr === true).map((m) => m.id);
+  const listed = stt.find((m) => m.id === value);
+  const note = offered.includes(value) ? null : listed !== undefined && zdr ? value + " (no ZDR)" : value + " (not listed)";
+  const opts: Array<[string, string]> = [...(note === null ? [] : [[value, note] as [string, string]]), ...offered.map((id): [string, string] => [id, id])];
+  return opts.map(([v, text]) => `<option value="${esc(v)}"${v === value ? " selected" : ""}>${esc(text)}</option>`).join("");
+}
+
+function dictation_html(page: Page, all: Map<string, Row>): string {
+  const voice = all.get("voice");
+  const zdr = all.get("voice_zdr");
+  if (voice === undefined && zdr === undefined) {
+    return "";
+  }
+  const locked = (r: Row | undefined) => (r?.from === "env" ? " disabled" : "");
+  const env_from = (r: Row) => (r.from === "env" ? `<p class="from">Set by ${esc(r.env)} on the server</p>` : from_html(r));
+  const on = zdr?.value === "on";
+  const model = voice === undefined ? "" : `<div class="set" data-key="voice"><label for="set-voice">Model</label><div class="field"><select id="set-voice" name="voice"${locked(voice)}>${voice_options_html(page.lists.stt ?? [], voice.value, on)}</select></div>${env_from(voice)}<p class="err"></p></div>`;
+  const toggle = zdr === undefined ? "" : `<div class="set" data-key="voice_zdr"><div class="row"><label for="set-voice_zdr">Zero Data Retention</label><input id="set-voice_zdr" class="switch" type="checkbox" role="switch" name="voice_zdr" value="on"${on ? " checked" : ""}${locked(zdr)}></div>${env_from(zdr)}<p class="err"></p></div>`;
+  return section_html("Dictation", model + toggle + `<p class="sub">Uses your OpenRouter key.</p>`);
+}
+
+// a company's block: its vendor switch on the header, its sign-in or key;
 // OpenRouter's Zero Data Retention; its list of models (main.ts fills it).
 // What the server's environment sets shows, and can't be changed here
 function company_html(b: (typeof COMPANIES)[number], page: Page, all: Map<string, Row>): string {
@@ -440,16 +464,16 @@ function company_html(b: (typeof COMPANIES)[number], page: Page, all: Map<string
   const zdr = all.get("zdr") ?? null;
   const on = list(vendors?.value ?? "");
   const locked = (r: Row | null | undefined) => (r?.from === "env" ? " disabled" : "");
-  const route = ([v, name]: [Vendor, string]) => {
-    const box = `<label class="opt" title="${v}"><span>${esc(name)}</span><input type="checkbox" role="switch" class="switch" name="vendors" value="${v}"${on.includes(v) ? " checked" : ""}${locked(vendors)}></label>`;
-    const key = page.keys.find((k) => k.name === VENDOR_KEY[v]);
-    const login = SIGN_IN[v];
-    const how = key !== undefined ? (key.from === "env" ? `<p class="from">Set by ${esc(key.env)} on the server</p>` : key_html(key)) : login === undefined ? "" : `<p class="from">${page.usable.includes(v) ? "Signed in" : "Sign in: <code>" + esc(login) + "</code> on the server"}</p>`;
-    return `<div class="route">${box}${how}</div>`;
-  };
+  const v = b.vendor;
+  const head = `<label class="label opt" title="${v}"><span>${esc(b.title)}</span><input type="checkbox" role="switch" class="switch" name="vendors" value="${v}"${on.includes(v) ? " checked" : ""}${locked(vendors)}></label>`;
+  const key = page.keys.find((k) => k.name === VENDOR_KEY[v]);
+  const login = SIGN_IN[v];
+  const how = key !== undefined
+    ? (key.from === "env" ? `<p class="from">Set by ${esc(key.env)} on the server</p>` : key_html(key))
+    : login === undefined ? "" : `<p class="from">${page.usable.includes(v) ? "Signed in to " + esc(login[0]) : "Sign in: <code>" + esc(login[1]) + "</code> on the server"}</p>`;
   const zdr_box = b.company !== "openrouter" || zdr === null ? "" : `<div class="set zdr" data-key="zdr"><label class="opt"><span>Zero Data Retention</span><input type="checkbox" role="switch" class="switch" name="zdr" value="on"${zdr.value === "off" ? "" : " checked"}${locked(zdr)}></label><p class="from">${zdr.from === "env" ? "Set by " + esc(zdr.env) + " on the server. " : ""}Only providers that keep nothing of a request; models with none are greyed out.</p><p class="err"></p></div>`;
   const set_by = (r: Row | undefined) => (r?.from === "env" ? `<p class="from">${esc(r.key === "vendors" ? "Routes" : "Models")} set by ${esc(r.env)} on the server</p>` : "");
-  return `<div class="set block" data-key="vendors models" data-company="${b.company}"><p class="label">${esc(b.title)}</p>${set_by(vendors)}${b.routes.map(route).join("")}${zdr_box}<div class="mwrap" data-l="m:${b.company}"></div>${set_by(all.get("models"))}<p class="err"></p></div>`;
+  return `<div class="set block" data-key="vendors models" data-company="${b.company}">${head}${set_by(vendors)}${how}${zdr_box}<div class="mwrap" data-l="m:${b.company}"></div>${set_by(all.get("models"))}<p class="err"></p></div>`;
 }
 
 export function mlist_html(key: string, items: Array<{ value: string; text: string; small?: string; off?: boolean }>, locked = false): string {

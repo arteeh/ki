@@ -9,7 +9,7 @@
 
 ## How to test
 
-The test rig is a container with Ki on your checkout, a device named `box`, and fake models of every vendor (claude-api, claude-sub, openai-api, openai-sub, google-sub, openrouter-api) with fake sign-ins: no accounts, no network, no paid calls. From the repository's folder (Podman or Docker):
+The test rig is a container with Ki on your checkout, a device named `box`, and fake models of every vendor (claude-sub, openai-sub, google-sub, openrouter-api) with fake sign-ins: no accounts, no network, no paid calls. From the repository's folder (Podman or Docker):
 
 ```sh
 podman build -t ki-test -f testing/Containerfile .   # again when bun.lock or harnesses.json changes

@@ -1,5 +1,4 @@
 import { AskAI, type Ask, type Block, type Flight, type Try, type End, type Event, type Img, type Kind } from "./AskAI.ts";
-import { Anthropic } from "./Anthropic.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Limit } from "./Limit.ts";
 import { live_push, type At, type Live } from "./View.ts";
@@ -28,33 +27,23 @@ type Seat = { model: string; room: string; yields: boolean; held: boolean };
 
 export type Item =
   | { $: "User"; parts: Block[] }
-  | { $: "Turn"; out: unknown[]; open?: boolean; container?: string }
+  | { $: "Turn"; out: unknown[] }
   | { $: "Back"; backs: Back[] };
 
 export type Use = { id: string; name: string; input: unknown };
 
-// full: the result as the model read it, where the chat shows less (a
-// fetched page's text)
 export type Entry = { kind: Kind; text: string; of?: string; full?: string };
 
-// open: a server tool call it made runs only with the next request (a client
-// call beside it came first), so only tool results may follow it; container:
-// where its code ran, for the next request of the turn to run on
 export type Step = {
-  out        : unknown[];
-  uses       : Use[];
-  entries    : Entry[];
-  stop       : "done" | "tools" | "again" | "busy" | "limit" | "down" | "lost" | "fail";
-  why        : string;
-  off?       : boolean;
-  refusal?   : Refusal;
-  until?     : number;
-  limits?    : number;
-  usage?     : boolean;
-  quota?     : boolean;
-  open?      : boolean;
-  container? : string;
-  served_speed?: string;
+  out      : unknown[];
+  uses     : Use[];
+  entries  : Entry[];
+  stop     : "done" | "tools" | "busy" | "limit" | "down" | "lost" | "fail";
+  why      : string;
+  off?     : boolean;
+  refusal? : Refusal;
+  limits?  : number;
+  quota?   : boolean;
 };
 
 type Refusal = { why: string; say: string; until?: number };
@@ -71,26 +60,22 @@ type Rpc = { "tools/list": Listed; "tools/call": Called };
 
 export type Wire<S, E> = {
   key     : string;
-  reset?  : (res: Response, body: string) => number | null;
   idle    : number;
   url     : string;
   headers : (key: string, ask: Ask) => Record<string, string>;
-  body    : (ask: Ask, items: Item[], tools: Tool[], max: number) => unknown;
+  body    : (ask: Ask, items: Item[], tools: Tool[]) => unknown;
   start   : (ask: Ask, items: Item[]) => S;
   read    : (st: S, ev: E, on: Emit) => boolean;
   begun   : (ev: E) => boolean;
   step    : (st: S, ask: Ask) => Step;
 };
 
-const MAX   = 128000;
 export const TRIES = 8;
 
 // a request refused for the vendor account, not for what it asks: by its
 // status (a bad key, billing, no access, no such model) or its error
-// (the credit or quota gone, Anthropic's a 400, OpenAI's a 429)
 const OFF   = [401, 402, 403, 404];
 const SPENT = /insufficient_quota|billing_hard_limit_reached|credit balance is too low/i;
-const CAPPED = /reached your specified API usage limits/;
 
 export const BUSY  = "the AI service is busy or unavailable right now";
 
@@ -120,13 +105,7 @@ export namespace Agent {
     };
     const done = (async () => {
       try {
-        if (ask.vendor === "claude-api") {
-          await Agent.loop(Anthropic.wire, run);
-        } else if (ask.vendor === "openrouter-api") {
-          await Agent.loop(OpenAI.router, run);
-        } else {
-          await Agent.loop(OpenAI.wire, run);
-        }
+        await Agent.loop(OpenAI.router, run);
       } catch (err) {
         end.text ||= err_why(err);
       }
@@ -147,7 +126,7 @@ export namespace Agent {
     const parts = [...ask.blocks, ...(ask.handoff ?? [])].filter((b) => b.text !== "");
     const items: Item[] = [{ $: "User", parts }];
     while (!signal.aborted) {
-      const step = await Agent.step(wire, run, key, (max) => wire.body(ask, items, tools, max), items);
+      const step = await Agent.step(wire, run, key, () => wire.body(ask, items, tools), items);
       Agent.entries_queued_till_started(step).forEach(on);
       if (step.stop === "down" || step.stop === "lost" || step.stop === "fail") {
         end.text ||= step.refusal?.say ?? Agent.said(step.why);
@@ -155,16 +134,12 @@ export namespace Agent {
         end.long = step.stop !== "lost" && TOO_LONG.test(step.why);
         end.stop = step.stop;
         end.off = step.off;
-        end.cap = step.quota === true ? "credit" : step.limits === undefined ? undefined : step.usage === true ? "usage" : "rate";
+        end.cap = step.quota === true ? "credit" : step.limits === undefined ? undefined : "rate";
         end.until = step.refusal?.until;
         end.limits = step.limits;
         return;
       }
-      items.push({ $: "Turn", out: step.out, open: step.open, container: step.container });
-      end.served_speed = step.served_speed ?? end.served_speed;
-      if (step.stop === "again") {
-        continue;
-      }
+      items.push({ $: "Turn", out: step.out });
       const backs: Back[] = [];
       for (const use of step.uses) {
         if (signal.aborted) {
@@ -188,7 +163,7 @@ export namespace Agent {
     }
   }
 
-  export async function step<S, E>(wire: Wire<S, E>, run: Doing, key: string, make: (max: number) => unknown, items: Item[]): Promise<Step> {
+  export async function step<S, E>(wire: Wire<S, E>, run: Doing, key: string, make: () => unknown, items: Item[]): Promise<Step> {
     const signal = run.abort.signal;
     const model = run.ask.model;
     const seat = Agent.seat(run.ask);
@@ -198,7 +173,7 @@ export namespace Agent {
         await Agent.give_way(seat, signal);
         const seen: Live[] = [];
         await Agent.steered(run.ask, items);
-        const got = await Agent.unless_stopped(Agent.request(wire, run, key, make(MAX), items, seen), signal);
+        const got = await Agent.unless_stopped(Agent.request(wire, run, key, make(), items, seen), signal);
         if (got === null) {
           return Agent.fail("stopped", seen);
         }
@@ -217,7 +192,7 @@ export namespace Agent {
         }
         Agent.take_seat(seat, step.why);
         if (limit) {
-          const off = await Limit.hit(run.limit, step.until ?? Agent.reset(res, Date.now()), run.end.acted === true, step.why, step.usage);
+          const off = await Limit.hit(run.limit, Agent.reset(res, Date.now()), run.end.acted === true, step.why, false);
           if (off !== null) {
             return { ...step, stop: "down", off: true, refusal: { why: off.why, say: off.say, until: off.until }, limits: off.limits };
           }
@@ -235,13 +210,8 @@ export namespace Agent {
   }
 
   // messages that came in go in before each request: the first, one after
-  // tool results, one asked again after a wait; not while a server tool call
-  // is open
+  // tool results, one asked again after a wait
   export async function steered(ask: Ask, items: Item[]): Promise<void> {
-    const turn = items.findLast((item) => item.$ === "Turn");
-    if (turn?.$ === "Turn" && turn.open === true) {
-      return;
-    }
     const say = await AskAI.steered(ask);
     if (say !== null) {
       items.push({ $: "User", parts: [{ text: say.text, mark: false, imgs: say.imgs }] });
@@ -250,29 +220,7 @@ export namespace Agent {
 
   export function entries_queued_till_started(step: Step): Event[] {
     const ours = new Set(step.uses.map((use) => use.id));
-    return Agent.paired(step.entries).map((entry) => ({ $: "Entry", ...entry, ...(entry.kind === "tool" && entry.of !== undefined && ours.has(entry.of) ? { queued: true } : {}) }));
-  }
-
-  // a step's result of no call, the sources its answer cites, goes in the
-  // step's last web result before it (Anthropic's, #188)
-  export function paired(entries: Entry[]): Entry[] {
-    const out = entries.map((e) => ({ ...e }));
-    const web = (r: Entry) => out.some((c) => c.kind === "tool" && c.of === r.of && /^web_(search|fetch) /.test(c.text));
-    const gone = new Set<Entry>();
-    out.forEach((e, k) => {
-      if (e.kind !== "echo" || e.of !== undefined) {
-        return;
-      }
-      const last = out.slice(0, k).findLast((r) => r.kind === "echo" && r.of !== undefined && web(r));
-      if (last !== undefined) {
-        last.text += "\n" + e.text;
-        if (last.full !== undefined) {
-          last.full += "\n" + e.text;
-        }
-        gone.add(e);
-      }
-    });
-    return out.filter((e) => !gone.has(e));
+    return step.entries.map((entry) => ({ $: "Entry", ...entry, ...(entry.kind === "tool" && entry.of !== undefined && ours.has(entry.of) ? { queued: true } : {}) }));
   }
 
   export function unless_stopped<T>(go: Promise<T>, signal: AbortSignal): Promise<T | null> {
@@ -286,11 +234,9 @@ export namespace Agent {
     return Promise.race([go, stopped]).finally(drop);
   }
 
-  // when a usage limit resets, as the vendor tells it (ms since the epoch;
+  // when a rate limit resets, as the vendor tells it (ms since the epoch;
   // null: not told, past, or too far for a timer): its retry-after
-  // (seconds or a date), else the latest of its ratelimit headers' resets
-  // (Anthropic's anthropic-ratelimit-*-reset, a date or epoch seconds;
-  // OpenAI's x-ratelimit-reset-*, a span like "6m0s")
+  // (seconds or a date), else the latest of its x-ratelimit-reset-* headers
   export function reset(res: Response | null, now: number): number | null {
     const UNIT: Record<string, number> = { h: 3600e3, m: 60e3, s: 1e3, ms: 1 };
     const at = (name: string, v: string): number =>
@@ -298,7 +244,7 @@ export namespace Agent {
       : /^\d+(\.\d+)?$/.test(v.trim()) ? (name === "retry-after" ? now : 0) + Number(v) * 1e3
       : Date.parse(v);
     const ok = (t: number) => t > now && t - now < 2 ** 31;
-    const told = [...(res?.headers ?? [])].filter(([name]) => /^(retry-after|anthropic-ratelimit-.+-reset|x-ratelimit-reset-.+)$/.test(name)).map(([name, v]) => [name, at(name, v)] as const).filter(([, t]) => ok(t));
+    const told = [...(res?.headers ?? [])].filter(([name]) => /^(retry-after|x-ratelimit-reset-.+)$/.test(name)).map(([name, v]) => [name, at(name, v)] as const).filter(([, t]) => ok(t));
     const after = told.find(([name]) => name === "retry-after");
     return after?.[1] ?? (told.length > 0 ? Math.max(...told.map(([, t]) => t)) : null);
   }
@@ -389,9 +335,7 @@ export namespace Agent {
       const why = "HTTP " + res.status + ": " + Agent.reason(text ?? "");
       const off = spent || OFF.includes(res.status);
       const stop = text !== null && Agent.limited(res, text) && !spent ? "limit" : text !== null && Agent.passing(res) && !spent ? "busy" : "down";
-      const until = text !== null && stop === "limit" ? wire.reset?.(res, text) ?? undefined : undefined;
-      const usage = stop === "limit" && res.status === 400;
-      step = text !== null || res.body === null ? { ...Agent.fail(why, [], stop), off, until, usage, quota: spent } : await Agent.stream(wire, run, res.body, timer, seen, st, flight.begun);
+      step = text !== null || res.body === null ? { ...Agent.fail(why, [], stop), off, quota: spent } : await Agent.stream(wire, run, res.body, timer, seen, st, flight.begun);
     } catch (err) {
       step = Agent.fail(err_why(err), [], "busy");
     }
@@ -412,11 +356,9 @@ export namespace Agent {
     }
   }
 
-  // a refusal a usage limit's reset ends: a 429, but OpenAI's
-  // insufficient_quota (credit gone); Anthropic's 400 for the usage limit
-  // an API key's owner set (#201)
+  // a refusal a rate limit's reset ends: a 429, except insufficient_quota
   export function limited(res: Response, body: string): boolean {
-    return (res.status === 429 && !body.includes("insufficient_quota")) || (res.status === 400 && CAPPED.test(body));
+    return res.status === 429 && !body.includes("insufficient_quota");
   }
 
   export function passing(res: Response): boolean {

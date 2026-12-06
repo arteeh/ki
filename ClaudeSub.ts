@@ -3,8 +3,7 @@ import * as path from "node:path";
 import type { ModelInfo, Options, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage, SpawnOptions, SyncHookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import * as Prompts from "./Prompts.ts";
 import { AskAI, type Ask, type Cap, type End, type Event, type Img, type Try } from "./AskAI.ts";
-import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
-import { Anthropic } from "./Anthropic.ts";
+import { Agent, BUSY, TOO_LONG, type Emit, type Entry } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import { Limit, type Off } from "./Limit.ts";
 import { live_push, type Live } from "./View.ts";
@@ -440,8 +439,8 @@ export namespace ClaudeSub {
       }
       const msg = r.value;
       if (msg.type === "stream_event" && msg.parent_tool_use_id === null) {
-        Anthropic.live(msg.event, emit);
-        const used = msg.event.type === "message_start" ? Anthropic.used(msg.event.message.usage ?? {}) : null;
+        ClaudeSub.live(msg.event, emit);
+        const used = msg.event.type === "message_start" ? ClaudeSub.used(msg.event.message.usage ?? {}) : null;
         if (used !== null) {
           Agent.cached(ask, used.read, used.write, used.input);
         }
@@ -450,7 +449,7 @@ export namespace ClaudeSub {
         info = msg.rate_limit_info;
       }
       if (msg.type === "assistant" && msg.error === undefined) {
-        Anthropic.entries(msg.message.content).forEach((e) => log({ $: "Entry", ...e }));
+        ClaudeSub.entries(msg.message.content).forEach((e) => log({ $: "Entry", ...e }));
         acted.v ||= msg.message.content.some((b) => b.type === "tool_use" && !WEB.includes(b.name));
         fresh();
       }
@@ -522,7 +521,7 @@ export namespace ClaudeSub {
       queue.push({ type: "user", message: { role: "user", content: content as Exclude<SDKUserMessage["message"]["content"], string> }, parent_tool_use_id: null });
       wake();
     };
-    const put = (parts: Array<{ text: string; imgs?: Img[] }>, mark = -1) => push(parts.flatMap((p, k) => [{ type: "text", text: p.text, ...(k === mark ? { cache_control: HOUR } : {}) }, ...(p.imgs ?? []).map(Anthropic.image)]));
+    const put = (parts: Array<{ text: string; imgs?: Img[] }>, mark = -1) => push(parts.flatMap((p, k) => [{ type: "text", text: p.text, ...(k === mark ? { cache_control: HOUR } : {}) }, ...(p.imgs ?? []).map(ClaudeSub.image)]));
     const close = () => {
       shut = true;
       wake();
@@ -539,6 +538,94 @@ export namespace ClaudeSub {
       }
     }
     return { put, close, read };
+  }
+
+  export function image(img: Img): object {
+    return { type: "image", source: { type: "base64", media_type: img.type, data: img.data } };
+  }
+
+  export function used(u: { input_tokens?: unknown; cache_read_input_tokens?: unknown; cache_creation_input_tokens?: unknown }): { read: number; write: number; input: number } | null {
+    const n = (x: unknown) => (typeof x === "number" ? x : 0);
+    return typeof u.input_tokens === "number" ? { read: n(u.cache_read_input_tokens), write: n(u.cache_creation_input_tokens), input: u.input_tokens } : null;
+  }
+
+  export function live(ev: { type: string; content_block?: { type: string; name?: string }; delta?: { type?: string; text?: string; thinking?: string; partial_json?: string; stop_reason?: unknown } }, on: Emit): void {
+    const block = ev.content_block;
+    const delta = ev.delta;
+    if (ev.type === "content_block_start" && block?.type.endsWith("tool_use") === true) {
+      on("tool", (block.name ?? "") + " ", true);
+    }
+    if (ev.type === "content_block_start" && block?.type.endsWith("thinking") === true) {
+      on("mind", "", true);
+    }
+    if (delta?.type === "thinking_delta") {
+      on("mind", delta.thinking ?? "");
+    }
+    if (delta?.type === "text_delta") {
+      on("reply", delta.text ?? "");
+    }
+    if (delta?.type === "input_json_delta") {
+      on("tool", delta.partial_json ?? "");
+    }
+  }
+
+  export function entries(out: Array<{ type: string; text?: string; thinking?: string; id?: string; name?: string; input?: unknown; tool_use_id?: string; content?: unknown; citations?: unknown }>): Entry[] {
+    const entries: Entry[] = [];
+    for (const b of out) {
+      const entry = ClaudeSub.entry(b);
+      const top = entries[entries.length - 1];
+      if (entry?.kind === "reply" && top?.kind === "reply") {
+        top.text += entry.text;
+      } else if (entry !== null) {
+        entries.push(entry);
+      }
+    }
+    const cited = out.flatMap((b) => (b.type === "text" && Array.isArray(b.citations) ? (b.citations as unknown[]) : [])).map((c) => {
+      const url = get(c, "url");
+      return typeof url === "string" ? [text_of(get(c, "title")), url].filter(Boolean).join(" ") : text_of(get(c, "document_title"));
+    });
+    const lines = [...new Set(cited)].filter(Boolean);
+    const sources: Entry[] = lines.length > 0 ? [{ kind: "echo", text: "sources:\n" + lines.join("\n") }] : [];
+    return [...entries, ...sources].map((e) => ({ ...e, text: e.text.trim() })).filter((e) => e.text);
+  }
+
+  export function entry(b: { type: string; text?: string; thinking?: string; id?: string; name?: string; input?: unknown; tool_use_id?: string; content?: unknown }): Entry | null {
+    switch (b.type) {
+      case "text": {
+        return { kind: "reply", text: b.text ?? "" };
+      }
+      case "thinking": {
+        return { kind: "mind", text: b.thinking ?? "" };
+      }
+      case "tool_use":
+      case "server_tool_use": {
+        return { kind: "tool", text: (b.name ?? "") + " " + JSON.stringify(b.input), of: b.id };
+      }
+    }
+    if (!b.type.endsWith("_tool_result")) {
+      return null;
+    }
+    return { kind: "echo", text: ClaudeSub.result_text(b.content) || "(no output)", of: b.tool_use_id };
+  }
+
+  export function result_text(c: unknown): string {
+    if (Array.isArray(c)) {
+      return c.map((r: unknown) => String(get(r, "title")) + " " + String(get(r, "url"))).join("\n");
+    }
+    const code = get(c, "error_code");
+    if (typeof code === "string") {
+      return "error: " + code;
+    }
+    const stderr = get(c, "stderr");
+    const err = typeof stderr === "string" ? stderr : "";
+    if (String(get(c, "type")).startsWith("encrypted")) {
+      return ("(output encrypted by the API)\n" + err).trim();
+    }
+    const stdout = get(c, "stdout");
+    if (typeof stdout === "string") {
+      return (stdout + err).trim();
+    }
+    return JSON.stringify(c);
   }
 
 }

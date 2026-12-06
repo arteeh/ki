@@ -46,7 +46,7 @@ import { Database } from "bun:sqlite";
 const args = process.argv.slice(2);
 const checking = args[0] === "check";
 const dir = checking ? args[1] : args[0];
-const LAYOUT = 52;
+const LAYOUT = 53;
 const OLD_ABOUT = "Executive assistant: automatically keeps track of the whole team.";
 const NEW_ABOUT = "The user's assistant and first point of contact.";
 const say = (s) => console.log("  " + s);
@@ -56,13 +56,15 @@ const layout = Number((read(path.join(dir, "layout")) ?? "0").trim()) || 0;
 const agents = path.join(dir, "agents");
 const db_file = path.join(dir, "ki.db");
 const due = layout < LAYOUT && there(agents) && there(db_file);
-const older = layout < 52 && (due || ["layout", "claude-sub", "chatgpt.json"].some((f) => there(path.join(dir, f))));
+const older52 = layout < 52 && (due || ["layout", "claude-sub", "chatgpt.json"].some((f) => there(path.join(dir, f))));
+const older53 = layout < 53 && (due || ["layout", "config.json", "keys.json", "models.json"].some((f) => there(path.join(dir, f))));
 // (the Claude plan's sign-in moves with no server running on it)
-if (checking) process.exit(older || due ? 3 : 0);
-if (older && !due) own52();
+if (checking) process.exit(older52 || older53 || due ? 3 : 0);
+if (older52 && !due) own52();
+if (older53 && !due) own53();
 if (!due) {
   if (!there(path.join(dir, "layout")) && there(agents) && !there(db_file)) say(dir + " has agents but no ki.db: left as it is.");
-  if (older && !there(agents)) {
+  if ((older52 || older53) && !there(agents)) {
     fs.writeFileSync(path.join(dir, "layout.new"), LAYOUT + "\n");
     fs.renameSync(path.join(dir, "layout.new"), path.join(dir, "layout"));
   }
@@ -248,7 +250,8 @@ if (layout < 47) {
   if (changed.length > 0) say("gpt-6-astra and gpt-6.1-sol are gpt-6.2-astra and gpt-6.2-sol now, in " + changed.join(", ") + ".");
 }
 
-if (older) own52();
+if (older52) own52();
+if (older53) own53();
 
 fs.writeFileSync(path.join(dir, "layout.new"), LAYOUT + "\n");
 fs.renameSync(path.join(dir, "layout.new"), path.join(dir, "layout"));
@@ -339,5 +342,103 @@ function own52() {
     const unpacked = /^claude-agent-sdk(-\d+)?$/.test(d) || (/^claude-\d+$/.test(d) && (() => { try { return fs.readdirSync(kept).some((f) => f.startsWith("claude-agent-sdk-")); } catch { return false; } })());
     if (unpacked) fs.rmSync(kept, { recursive: true, force: true });
   }
+  said.forEach(say);
+}
+
+// 53: claude-api and openai-api are gone (use OpenRouter or plan sign-ins)
+function own53() {
+  const GONE = ["claude-api", "openai-api"];
+  const GONE_KEYS = ["anthropic", "openai"];
+  const object = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+  const save = (p, text, mode) => {
+    fs.writeFileSync(p + ".new", text, { mode });
+    fs.renameSync(p + ".new", p);
+  };
+  const said = [];
+
+  const conf_file = path.join(dir, "config.json");
+  const conf_text = read(conf_file);
+  let conf = null;
+  try { conf = conf_text === null ? null : JSON.parse(conf_text); } catch {}
+  if (object(conf)) {
+    const was = JSON.stringify(conf);
+    if (typeof conf.vendors === "string") {
+      const kept = conf.vendors.split(",").map((v) => v.trim()).filter((v) => v !== "" && !GONE.includes(v));
+      if (kept.length === 0) {
+        delete conf.vendors;
+      } else {
+        conf.vendors = kept.join(",");
+      }
+    }
+    if (object(conf.profiles)) {
+      const kept = {};
+      for (const [name, list] of Object.entries(conf.profiles)) {
+        if (!Array.isArray(list)) {
+          continue;
+        }
+        const next = list.filter((entry) => !GONE.includes(String(entry).split(":")[0].trim()));
+        if (next.length > 0) {
+          kept[name] = next;
+        }
+      }
+      if (Object.keys(kept).length === 0) {
+        delete conf.profiles;
+      } else {
+        conf.profiles = kept;
+      }
+    }
+    const profiles = object(conf.profiles) ? conf.profiles : {};
+    for (const key of ["pick", "compactor"]) {
+      if (typeof conf[key] !== "string") {
+        continue;
+      }
+      const val = conf[key].trim();
+      if (val === "") {
+        continue;
+      }
+      if (val.includes(":")) {
+        if (GONE.includes(val.split(":")[0].trim())) {
+          delete conf[key];
+        }
+      } else if (!Object.hasOwn(profiles, val)) {
+        delete conf[key];
+      }
+    }
+    if (JSON.stringify(conf) !== was) {
+      save(conf_file, JSON.stringify(conf, null, 2) + "\n", fs.statSync(conf_file).mode & 0o777);
+      said.push("Removed claude-api and openai-api from config.json.");
+    }
+  }
+
+  const keys_file = path.join(dir, "keys.json");
+  const keys_text = read(keys_file);
+  let keys = null;
+  try { keys = keys_text === null ? null : JSON.parse(keys_text); } catch {}
+  if (object(keys)) {
+    const was = JSON.stringify(keys);
+    GONE_KEYS.forEach((k) => delete keys[k]);
+    if (JSON.stringify(keys) !== was) {
+      if (Object.keys(keys).length === 0) {
+        fs.rmSync(keys_file, { force: true });
+      } else {
+        save(keys_file, JSON.stringify(keys, null, 2) + "\n", fs.statSync(keys_file).mode & 0o777);
+      }
+      said.push("Removed Anthropic and OpenAI API keys from keys.json.");
+    }
+  }
+
+  const models_file = path.join(dir, "models.json");
+  const models_text = read(models_file);
+  let models = null;
+  try { models = models_text === null ? null : JSON.parse(models_text); } catch {}
+  if (object(models) && object(models.own)) {
+    const was = JSON.stringify(models);
+    GONE.forEach((v) => delete models.own[v]);
+    if (JSON.stringify(models) !== was) {
+      save(models_file, JSON.stringify(models) + "\n", fs.statSync(models_file).mode & 0o777);
+      said.push("Removed claude-api and openai-api from models.json.");
+    }
+  }
+
   said.forEach(say);
 }
