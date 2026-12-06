@@ -46,8 +46,9 @@ export namespace Catalog {
     const was = config.LISTS;
     let failed = false;
     const got = <T>(p: Promise<T>) => p.catch(() => ((failed = true), null));
-    const router = await got(Catalog.router());
-    const routed: Lists = { own: was.own, router: router?.models ?? was.router, stt: router?.stt ?? was.stt };
+    const router = await Catalog.router();
+    failed ||= router.failed;
+    const routed: Lists = { own: was.own, router: router.models ?? was.router, stt: router.stt ?? was.stt };
     const [plan, codex, agy] = await Promise.all([got(Catalog.claude_code(routed)), got(Catalog.codex(routed)), got(Catalog.agy())]);
     const own = { ...was.own, ...(plan === null ? {} : { "claude-sub": plan }), ...(codex === null ? {} : { "openai-sub": codex }), ...(agy === null ? {} : { "google-sub": agy }) };
     const now: Lists = { own, router: routed.router, stt: routed.stt };
@@ -79,10 +80,13 @@ export namespace Catalog {
   // OpenRouter's public lists: chat models that take tools (no :free or
   // :batch variants) and Speech-to-Text models, each tagged with whether
   // it has a Zero Data Retention endpoint
-  export async function router(): Promise<{ models: Listed[]; stt: Stt[] }> {
-    const [models, zdr, audio] = await Promise.all([json(ROUTER + "/models"), json(ROUTER + "/endpoints/zdr"), json(ROUTER + "/audio/transcriptions/models")]);
-    const kept = new Set(list(get(zdr, "data")).map((e) => str(get(e, "model_id")) ?? ""));
-    const chat = list(get(models, "data")).flatMap((m): Listed[] => {
+  export async function router(): Promise<{ models: Listed[] | null; stt: Stt[] | null; failed: boolean }> {
+    const [models, zdr, audio] = await Promise.allSettled([json(ROUTER + "/models"), json(ROUTER + "/endpoints/zdr"), json(ROUTER + "/audio/transcriptions/models")]);
+    if (zdr.status === "rejected") {
+      return { models: null, stt: null, failed: true };
+    }
+    const kept = new Set(list(get(zdr.value, "data")).map((e) => str(get(e, "model_id")) ?? ""));
+    const chat = models.status === "rejected" ? null : list(get(models.value, "data")).flatMap((m): Listed[] => {
       const id = str(get(m, "id")) ?? "";
       if (id === "" || /:(free|batch)$/.test(id) || !list(get(m, "supported_parameters")).includes("tools")) {
         return [];
@@ -92,11 +96,11 @@ export namespace Catalog {
       const effort = efforts.length === 0 ? "" : def !== undefined && efforts.includes(def) ? def : efforts[Math.floor(efforts.length / 2)];
       return [{ label: id, id, efforts, effort, input: Number(get(m, "context_length")) || 0, zdr: kept.has(id) }];
     });
-    const stt = list(get(audio, "data")).flatMap((m): Stt[] => {
+    const stt = audio.status === "rejected" ? null : list(get(audio.value, "data")).flatMap((m): Stt[] => {
       const id = str(get(m, "id")) ?? "";
       return id === "" ? [] : [{ id, zdr: kept.has(id) }];
     });
-    return { models: chat, stt };
+    return { models: chat, stt, failed: chat === null || stt === null };
   }
 
   // Claude Code's, signed in to a Claude plan

@@ -27,7 +27,7 @@ const MODELS: Array<[string, string, string[]]> = [
 const LEVEL: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" };
 const ROOM = 1048576;
 
-type Live = { id: number; steers: string[]; cancel: () => void };
+type Live = { id: number; steers: unknown[]; cancel: () => void };
 
 const sessions = new Map<string, { cwd: string; mcp: string; model: string; level: string; live: Live | null }>();
 
@@ -68,7 +68,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
     // end_turn and hands the rest of the turn to the latest prompt id
     send({ id: s.live.id, result: { stopReason: "end_turn" } });
     s.live.id = id;
-    s.live.steers.push(...texts);
+    s.live.steers.push(...parts);
     return;
   }
   const stop = new AbortController();
@@ -79,47 +79,63 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
   // (its own tools, as the agent file names them: search_web, or none)
   const own = /^tools:((?:\n {2}- .*)*)/m.exec(agent)?.[1].split("\n  - ").slice(1) ?? [];
   const tools = s.mcp === "" ? [] : list(get(await mcp(s.mcp, "tools/list", {}), "tools")).map((t) => str(get(t, "name")) ?? "");
-  const history: string[] = [...texts];
+  const history: string[] = parts.map((p) => str(get(p, "text")) ?? JSON.stringify(p));
+  let step_parts = parts;
   let latest = (texts.at(-1)?.replace(/<chat>[\s\S]*<\/chat>/, "").split(/^A new message from [^:\n]+:$/m).pop() ?? "").trim();
   const usage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 0 };
-  let after_reply = false;
   const take_steers = () => {
     const got = live.steers.splice(0);
-    history.push(...got);
-    return got;
+    history.push(...got.map((p) => str(get(p, "text")) ?? JSON.stringify(p)));
+    return { parts: got, texts: got.map((p) => str(get(p, "text")) ?? "").filter((t) => t !== "") };
   };
   try {
-  for (;;) {
-    const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, latest, first: texts[0] ?? "", parts, segs: [system, tools.join(), ...history] }) });
-    const { order, used } = (await res.json()) as { order: Order; used: { input: number; read: number; write: number } };
-    if (order.what === "error") {
-      if (order.kind === "usage-limit") {
-        // real agy 1.5.21 sends the quota warning as normal text chunks and
-        // ends with end_turn (no JSON-RPC error), keeping prior step usage if any
-        const warning = order.text ?? agy_quota_warning(order.reset);
-        const prefix = order.prefix ?? "";
-        if (order.meta === "result") {
-          if (prefix !== "") {
-            for (const text of chunks(prefix)) {
-              update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-              await Bun.sleep(15);
+    for (;;) {
+      const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, latest, first: texts[0] ?? "", parts: step_parts, segs: [system, tools.join(), ...history] }) });
+      const { order, used } = (await res.json()) as { order: Order; used: { input: number; read: number; write: number } };
+      if (order.what === "error") {
+        if (order.kind === "usage-limit") {
+          // real agy 1.5.21 sends the quota warning as normal text chunks and
+          // ends with end_turn (no JSON-RPC error), keeping prior step usage if any
+          const warning = order.text ?? agy_quota_warning(order.reset);
+          const prefix = order.prefix ?? "";
+          if (order.meta === "result") {
+            if (prefix !== "") {
+              for (const text of chunks(prefix)) {
+                update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+                await Bun.sleep(15);
+              }
             }
-          }
-          const had = usage.inputTokens + usage.cachedReadTokens > 0;
-          if (had) {
-            usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
-          }
-          send({ id: live.id, result: { stopReason: "end_turn", ...(had ? { usage } : {}), _meta: { code: 429, message: warning.trim() } } });
-          return;
-        }
-        if (order.meta === "update") {
-          if (prefix !== "") {
-            for (const text of chunks(prefix)) {
-              update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-              await Bun.sleep(15);
+            const had = usage.inputTokens + usage.cachedReadTokens > 0;
+            if (had) {
+              usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
             }
+            send({ id: live.id, result: { stopReason: "end_turn", ...(had ? { usage } : {}), _meta: { code: 429, message: warning.trim() } } });
+            return;
           }
-          update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: warning }, _meta: { code: 429, message: warning.trim() } });
+          if (order.meta === "update") {
+            if (prefix !== "") {
+              for (const text of chunks(prefix)) {
+                update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+                await Bun.sleep(15);
+              }
+            }
+            update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: warning }, _meta: { code: 429, message: warning.trim() } });
+            const had = usage.inputTokens + usage.cachedReadTokens > 0;
+            if (had) {
+              usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
+            }
+            send({ id: live.id, result: { stopReason: "end_turn", ...(had ? { usage } : {}) } });
+            return;
+          }
+          const parts_out = order.split
+            ? [...(prefix === "" ? [] : [prefix]), ...warning.match(/[\r\n]|⚠|[\uFE0E\uFE0F]|[^\r\n⚠\uFE0E\uFE0F]{1,8}/g) ?? [warning]]
+            : prefix !== ""
+              ? [prefix + warning]
+              : chunks(warning);
+          for (const text of parts_out) {
+            update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+            await Bun.sleep(15);
+          }
           const had = usage.inputTokens + usage.cachedReadTokens > 0;
           if (had) {
             usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
@@ -127,123 +143,107 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           send({ id: live.id, result: { stopReason: "end_turn", ...(had ? { usage } : {}) } });
           return;
         }
-        const parts_out = order.split
-          ? [...(prefix === "" ? [] : [prefix]), ...warning.match(/[\r\n]|⚠|[\uFE0E\uFE0F]|[^\r\n⚠\uFE0E\uFE0F]{1,8}/g) ?? [warning]]
-          : prefix !== ""
-            ? [prefix + warning]
-            : chunks(warning);
-        for (const text of parts_out) {
-          update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-          await Bun.sleep(15);
-        }
-        const had = usage.inputTokens + usage.cachedReadTokens > 0;
-        if (had) {
-          usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
-        }
-        send({ id: live.id, result: { stopReason: "end_turn", ...(had ? { usage } : {}) } });
+        const words: Record<string, string> = {
+          "rate-limit"      : "Resource exhausted: too many requests, please retry later.",
+          "prompt-too-long" : "The request has too many input tokens for this model.",
+          overloaded        : "The model is overloaded. Please try again later.",
+          "auth-expired"    : "Authentication required",
+        };
+        send({ id: live.id, error: { code: -32000, message: words[order.kind] } });
         return;
       }
-      const words: Record<string, string> = {
-        "rate-limit"      : "Resource exhausted: too many requests, please retry later.",
-        "prompt-too-long" : "The request has too many input tokens for this model.",
-        overloaded        : "The model is overloaded. Please try again later.",
-        "auth-expired"    : "Authentication required",
-      };
-      send({ id: live.id, error: { code: -32000, message: words[order.kind] } });
-      return;
-    }
-    usage.inputTokens += used.input;
-    usage.cachedReadTokens += used.read;
-    usage.cachedWriteTokens += used.write;
-    const step_used = used.input + used.read + used.write;
-    const mode = order.what === "reply" || order.what === "tool" ? order.usage : undefined;
-    if (mode === undefined || mode === "dup") {
-      update(sessionId, { sessionUpdate: "usage_update", used: step_used, size: ROOM });
-    } else if (mode === "zero") {
-      update(sessionId, { sessionUpdate: "usage_update", used: 0, size: ROOM });
-    }
-    if (order.what === "stall") {
-      await new Promise((ok) => {
-        setTimeout(ok, order.ms);
-        stop.signal.addEventListener("abort", ok);
-      });
-    }
-    if (stop.signal.aborted) {
-      send({ id: live.id, result: { stopReason: "cancelled", usage } });
-      return;
-    }
-    const think = order.what === "reply" ? order.think : undefined;
-    if (think !== undefined) {
-      await Bun.sleep(3000);
-      chunks(think || "Thinking it over.").forEach((text) => update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }));
-    }
-    if (order.what !== "tool") {
-      const reply_text = (after_reply ? "\n\n" : "") + (order.what === "reply" ? order.text : "ok");
-      const pace = order.what === "reply" ? order.pace ?? 15 : 15;
-      for (const text of chunks(reply_text)) {
-        if (stop.signal.aborted) {
-          send({ id: live.id, result: { stopReason: "cancelled", usage } });
-          return;
-        }
-        update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-        await Bun.sleep(pace);
+      usage.inputTokens += used.input;
+      usage.cachedReadTokens += used.read;
+      usage.cachedWriteTokens += used.write;
+      const step_used = used.input + used.read + used.write;
+      const mode = order.what === "reply" || order.what === "tool" ? order.usage : undefined;
+      if (mode === undefined || mode === "dup") {
+        update(sessionId, { sessionUpdate: "usage_update", used: step_used, size: ROOM });
+      } else if (mode === "zero") {
+        update(sessionId, { sessionUpdate: "usage_update", used: 0, size: ROOM });
       }
-      if (mode === "after") {
-        update(sessionId, { sessionUpdate: "usage_update", used: step_used + Math.ceil(reply_text.length / 4), size: ROOM });
+      if (order.what === "stall") {
+        await new Promise((ok) => {
+          setTimeout(ok, order.ms);
+          stop.signal.addEventListener("abort", ok);
+        });
       }
-      const steered = take_steers();
-      if (steered.length > 0 && !stop.signal.aborted) {
-        after_reply = true;
-        latest = steered.join("\n\n");
-        continue;
-      }
-      usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
-      send({ id: live.id, result: { stopReason: stop.signal.aborted ? "cancelled" : "end_turn", usage } });
-      return;
-    }
-    after_reply = false;
-    const results: string[] = [];
-    for (const [name, input] of order.calls) {
       if (stop.signal.aborted) {
         send({ id: live.id, result: { stopReason: "cancelled", usage } });
         return;
       }
-      const callId = "call_" + String(Math.floor(Math.random() * 1e18));
-      const args = rec(input) ? input : {};
-      if (name === "web_search" && !own.includes("search_web")) {
-        results.push("search_web: no such tool");
-        continue;
+      const think = order.what === "reply" ? order.think : undefined;
+      if (think !== undefined) {
+        await Bun.sleep(3000);
+        chunks(think || "Thinking it over.").forEach((text) => update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }));
       }
-      if (name === "web_search") {
-        const query = str(args.query) ?? "";
-        const call = { toolCallId: callId, name: "search_web", args: { query }, kind: "search", title: JSON.stringify(query) + " on Web", rawInput: { query } };
+      if (order.what !== "tool") {
+        const reply_text = order.what === "reply" ? order.text : "ok";
+        const pace = order.what === "reply" ? order.pace ?? 15 : 15;
+        for (const text of chunks(reply_text)) {
+          if (stop.signal.aborted) {
+            send({ id: live.id, result: { stopReason: "cancelled", usage } });
+            return;
+          }
+          update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+          await Bun.sleep(pace);
+        }
+        if (mode === "after") {
+          update(sessionId, { sessionUpdate: "usage_update", used: step_used + Math.ceil(reply_text.length / 4), size: ROOM });
+        }
+        const steered = take_steers();
+        if (steered.parts.length > 0 && !stop.signal.aborted) {
+          step_parts = steered.parts;
+          latest = steered.texts.join("\n\n");
+          continue;
+        }
+        usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
+        send({ id: live.id, result: { stopReason: stop.signal.aborted ? "cancelled" : "end_turn", usage } });
+        return;
+      }
+      const results: string[] = [];
+      for (const [name, input] of order.calls) {
+        if (stop.signal.aborted) {
+          send({ id: live.id, result: { stopReason: "cancelled", usage } });
+          return;
+        }
+        const callId = "call_" + String(Math.floor(Math.random() * 1e18));
+        const args = rec(input) ? input : {};
+        if (name === "web_search" && !own.includes("search_web")) {
+          results.push("search_web: no such tool");
+          continue;
+        }
+        if (name === "web_search") {
+          const query = str(args.query) ?? "";
+          const call = { toolCallId: callId, name: "search_web", args: { query }, kind: "search", title: JSON.stringify(query) + " on Web", rawInput: { query } };
+          update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
+          await Bun.sleep(1000);
+          update(sessionId, { sessionUpdate: "tool_call_update", status: "completed", ...call });
+          history.push("search_web " + JSON.stringify({ query }), "searched " + query);
+          results.push("searched " + query);
+          continue;
+        }
+        const raw = { ...args, toolSummary: "Calling " + name };
+        const call = { toolCallId: callId, name: "mcp_ki_" + name, args: raw, kind: "other", title: "Run mcp_ki_" + name, rawInput: raw };
         update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
-        await Bun.sleep(1000);
-        update(sessionId, { sessionUpdate: "tool_call_update", status: "completed", ...call });
-        history.push("search_web " + JSON.stringify({ query }), "searched " + query);
-        results.push("searched " + query);
-        continue;
+        const out = await mcp(s.mcp, "tools/call", { name, arguments: raw });
+        const text = list(get(out, "content")).map((c) => str(get(c, "text")) ?? "").join("\n");
+        update(sessionId, { sessionUpdate: "tool_call_update", status: get(out, "isError") === true ? "failed" : "completed", ...call, content: [{ type: "content", content: { type: "text", text } }] });
+        history.push(name + " " + JSON.stringify(args), text);
+        results.push(text);
+        await Bun.sleep(order.pace ?? 0);
       }
-      const raw = { ...args, toolSummary: "Calling " + name };
-      const call = { toolCallId: callId, name: "mcp_ki_" + name, args: raw, kind: "other", title: "Run mcp_ki_" + name, rawInput: raw };
-      update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
-      const out = await mcp(s.mcp, "tools/call", { name, arguments: raw });
-      const text = list(get(out, "content")).map((c) => str(get(c, "text")) ?? "").join("\n");
-      update(sessionId, { sessionUpdate: "tool_call_update", status: get(out, "isError") === true ? "failed" : "completed", ...call, content: [{ type: "content", content: { type: "text", text } }] });
-      history.push(name + " " + JSON.stringify(args), text);
-      results.push(text);
-      await Bun.sleep(order.pace ?? 0);
+      if (mode === "late" || mode === "dup") {
+        update(sessionId, { sessionUpdate: "usage_update", used: step_used, size: ROOM });
+      }
+      if (stop.signal.aborted) {
+        send({ id: live.id, result: { stopReason: "cancelled", usage } });
+        return;
+      }
+      const steered = take_steers();
+      step_parts = steered.parts;
+      latest = [...results, ...steered.texts].join("\n");
     }
-    if (mode === "late" || mode === "dup") {
-      update(sessionId, { sessionUpdate: "usage_update", used: step_used, size: ROOM });
-    }
-    if (stop.signal.aborted) {
-      send({ id: live.id, result: { stopReason: "cancelled", usage } });
-      return;
-    }
-    const steered = take_steers();
-    latest = [...results, ...steered].join("\n");
-  }
   } finally {
     if (s.live === live) {
       s.live = null;

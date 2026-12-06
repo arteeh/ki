@@ -5,6 +5,7 @@ import { CONTROL, type Order, type UsageMode } from "./server.ts";
 const USE = `fake reply "text"              the next call streams this text
 fake reply --think "t" "text"  the same after 5 s of thinking, then its text "t" ("" for none; none
                                when the request asks for no reasoning text)
+fake reply --pace 50ms "text"  on google-sub, pauses that long between streamed chunks
 fake tool NAME 'JSON' [...]    the next call asks for these tools; --pace 2s: each after the one before
                                by that long, as Claude Code passes each on once it is written;
                                on openai-sub, web_search 'ACTION' is OpenAI's own search
@@ -16,7 +17,7 @@ fake error KIND [--reset 5m]   the next call fails: prompt-too-long, overloaded,
 fake stall 60s | fake cut      the next stream hangs that long, or drops halfway
 fake log | fake last [--json]  what the app sent: every call, or the last one (--json: its headers and body)
 fake clear                     forget what's queued, limits and refused sign-ins
---match TEXT                   only for the call whose latest message contains TEXT (the newest part of a turn's message, or a tool's result)`;
+--match TEXT                   only for the call whose latest message contains TEXT (the newest part of a turn's message, a tool's result, or "transcribe <model> <format>" for dictation)`;
 
 const KINDS: Kind[] = ["prompt-too-long", "overloaded", "rate-limit", "usage-limit", "auth-expired"];
 

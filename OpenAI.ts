@@ -5,7 +5,7 @@ import { get, str, text_of } from "./Json.ts";
 
 type Content = { type: string; text?: string; refusal?: string };
 
-type Output = { type: string; id?: string; status?: string; call_id?: string; name?: string; arguments?: string; summary?: { text: string }[]; content?: Content[] };
+type Output = { type: string; call_id?: string; name?: string; arguments?: string; summary?: { text: string }[]; content?: Content[] };
 
 type Fail = { code?: string; message?: string } | null;
 
@@ -33,16 +33,18 @@ export namespace OpenAI {
     const defs: object[] = tools.map((t) => ({ type: "function", name: t.name, description: t.info, parameters: t.schema, ...(LOOSE.includes(t.name) ? { strict: false } : {}) }));
     const system = { role: "developer", content: [{ type: "input_text", text: OpenAI.system(ask) }] };
     const reasoning = ask.effort === "" && ask.minds !== true ? undefined : { effort: ask.effort === "" ? undefined : ask.effort, summary: ask.minds === true ? "auto" : undefined };
+    const sid = OpenAI.session(ask);
     return {
-      model         : ask.model,
-      stream        : true,
-      store         : false,
-      tools         : defs,
+      model            : ask.model,
+      stream           : true,
+      store            : false,
+      tools            : defs,
       reasoning,
-      session_id    : OpenAI.session(ask),
-      cache_control : { type: "ephemeral", ttl: "1h" },
-      provider      : config.ZDR ? { zdr: true } : undefined,
-      input         : [system, ...items.flatMap(OpenAI.input)],
+      session_id       : sid,
+      prompt_cache_key : sid,
+      cache_control    : { type: "ephemeral", ttl: "1h" },
+      provider         : config.ZDR ? { zdr: true } : undefined,
+      input            : [system, ...items.flatMap(OpenAI.input)],
     };
   }
 
@@ -172,7 +174,8 @@ export namespace OpenAI {
     if (!config.KEYS.openrouter) {
       throw new Error("Voice needs an OpenRouter key");
     }
-    const format = (audio.type.split(/[/;]/)[1] ?? "webm").replace(/^x-/, "").toLowerCase();
+    const raw = (audio.type.split(/[/;]/)[1] ?? "webm").replace(/^x-/, "").toLowerCase();
+    const format = raw === "mp4" ? "m4a" : raw === "mpeg" ? "mp3" : raw;
     const data = Buffer.from(await audio.arrayBuffer()).toString("base64");
     const body = {
       model       : config.VOICE,

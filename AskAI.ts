@@ -24,7 +24,7 @@ export type Say = { text: string; imgs: Img[] };
 // a message with who sent it, as the prompts name them (prompts/prompt.md)
 export type Said = Say & { from: string };
 
-export type Block = { text: string; mark: boolean; back?: boolean; imgs?: Img[] };
+export type Block = { text: string; mark: boolean; imgs?: Img[] };
 
 type Context = {
   at    : () => number;
@@ -43,7 +43,7 @@ export type Ask = Pick & {
   searches  : number;
   server    : string;
   patient?  : boolean;
-  yields?   : string;
+  yields?   : boolean;
   agent?    : boolean;
   fallback? : boolean;
   no_wait?  : boolean;
@@ -85,7 +85,7 @@ export type Cap = "usage" | "credit" | "rate";
 
 export type Event =
   | { $: "Delta"; kind: Kind; text: string; fresh?: boolean; at?: At }
-  | { $: "Entry"; kind: Kind; text: string; of?: string; queued?: boolean; imgs?: Img[]; full?: string }
+  | { $: "Entry"; kind: Kind; text: string; of?: string; queued?: boolean; imgs?: Img[] }
   | { $: "Start"; of: string }
   | { $: "Limit"; limit: Parked | null }
   | { $: "Again"; again: Again | null }
@@ -272,7 +272,7 @@ export namespace AskAI {
       }
       const kind = event.kind === "tool" ? "tool call" : event.kind === "echo" ? "tool result" : "assistant reply";
       const no_result = event.kind === "tool" && event.of !== undefined && !results.has(event.of);
-      return [{ text: JSON.stringify({ kind, id: event.of, text: event.full ?? event.text, ...(no_result ? { status: "no recorded result; may have run" } : {}), ...images }), imgs }];
+      return [{ text: JSON.stringify({ kind, id: event.of, text: event.text, ...(no_result ? { status: "no recorded result; may have run" } : {}), ...images }), imgs }];
     });
     if (lines.length === 0) {
       return [];

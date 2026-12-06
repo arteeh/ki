@@ -219,7 +219,7 @@ export namespace ClaudeSub {
         SLOTS.waits = SLOTS.waits.filter((w) => w !== wait);
         ok(false);
       };
-      const wait: Wait = { imp: ask.yields !== undefined, n: SLOTS.n++, go: () => (signal.removeEventListener("abort", off), ok(true)) };
+      const wait: Wait = { imp: ask.yields === true, n: SLOTS.n++, go: () => (signal.removeEventListener("abort", off), ok(true)) };
       signal.addEventListener("abort", off, { once: true });
       SLOTS.waits.push(wait);
       ClaudeSub.grant();
@@ -615,6 +615,9 @@ export namespace ClaudeSub {
     const code = get(c, "error_code");
     if (typeof code === "string") {
       return "error: " + code;
+    }
+    if (get(c, "type") === "web_fetch_result") {
+      return text_of(get(get(c, "content"), "title")) + " " + text_of(get(c, "url"));
     }
     const stderr = get(c, "stderr");
     const err = typeof stderr === "string" ? stderr : "";

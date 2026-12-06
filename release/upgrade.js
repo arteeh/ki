@@ -39,6 +39,12 @@
 // (chatgpt.json) goes, with the chatgpt, chatgpt_issuer and chatgpt_url
 // keys: it signs in through Codex itself now (#197), so once more with ki
 // serve chatgpt login.
+//
+// 53, whether or not any chat was had: claude-api and openai-api are gone
+// (#263; use OpenRouter or plan sign-ins). Any claude-api or openai-api
+// entries are stripped from config.json (vendors, profiles, pick, compactor)
+// and models.json (own), and Anthropic and OpenAI API keys are removed from
+// keys.json (voice dictation now uses an OpenRouter key).
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -362,14 +368,16 @@ function own53() {
   try { conf = conf_text === null ? null : JSON.parse(conf_text); } catch {}
   if (object(conf)) {
     const was = JSON.stringify(conf);
-    if (typeof conf.vendors === "string") {
-      const kept = conf.vendors.split(",").map((v) => v.trim()).filter((v) => v !== "" && !GONE.includes(v));
+    if (typeof conf.vendors === "string" || Array.isArray(conf.vendors)) {
+      const list = Array.isArray(conf.vendors) ? conf.vendors.map((v) => String(v).trim()) : conf.vendors.split(",").map((v) => v.trim());
+      const kept = list.filter((v) => v !== "" && !GONE.includes(v));
       if (kept.length === 0) {
         delete conf.vendors;
       } else {
-        conf.vendors = kept.join(",");
+        conf.vendors = Array.isArray(conf.vendors) ? kept : kept.join(",");
       }
     }
+    const dropped = new Set();
     if (object(conf.profiles)) {
       const kept = {};
       for (const [name, list] of Object.entries(conf.profiles)) {
@@ -379,6 +387,8 @@ function own53() {
         const next = list.filter((entry) => !GONE.includes(String(entry).split(":")[0].trim()));
         if (next.length > 0) {
           kept[name] = next;
+        } else {
+          dropped.add(name);
         }
       }
       if (Object.keys(kept).length === 0) {
@@ -387,7 +397,6 @@ function own53() {
         conf.profiles = kept;
       }
     }
-    const profiles = object(conf.profiles) ? conf.profiles : {};
     for (const key of ["pick", "compactor"]) {
       if (typeof conf[key] !== "string") {
         continue;
@@ -400,7 +409,7 @@ function own53() {
         if (GONE.includes(val.split(":")[0].trim())) {
           delete conf[key];
         }
-      } else if (!Object.hasOwn(profiles, val)) {
+      } else if (dropped.has(val)) {
         delete conf[key];
       }
     }
@@ -416,6 +425,7 @@ function own53() {
   try { keys = keys_text === null ? null : JSON.parse(keys_text); } catch {}
   if (object(keys)) {
     const was = JSON.stringify(keys);
+    const had_openai = Object.hasOwn(keys, "openai");
     GONE_KEYS.forEach((k) => delete keys[k]);
     if (JSON.stringify(keys) !== was) {
       if (Object.keys(keys).length === 0) {
@@ -423,7 +433,7 @@ function own53() {
       } else {
         save(keys_file, JSON.stringify(keys, null, 2) + "\n", fs.statSync(keys_file).mode & 0o777);
       }
-      said.push("Removed Anthropic and OpenAI API keys from keys.json.");
+      said.push("Removed Anthropic and OpenAI API keys from keys.json." + (had_openai ? " Voice dictation now uses an OpenRouter key." : ""));
     }
   }
 

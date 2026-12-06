@@ -79,6 +79,11 @@ export const VARS: Record<string, string> = {
   openrouter : "OPENROUTER_API_KEY",
 };
 
+// stripped from process.env so Codex and agy never inherit them
+for (const name of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) {
+  delete process.env[name];
+}
+
 const FILE: Record<string, unknown> = config_file();
 
 // the plan vendors' programs and their sign-ins (Harness.ts); claude: a

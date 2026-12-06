@@ -123,6 +123,7 @@ type Turn = {
   last_used     : number | null;
   last_at       : number;
   missed_step   : boolean;
+  steered_at    : number | null;
 };
 
 function fence_open(line: string): Fence | null {
@@ -315,13 +316,16 @@ export namespace Agy {
     };
     const acted = { v: false };
     const say = await AskAI.steered(ask);
-    const blocks = [...ask.blocks, ...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs }])].filter((b) => b.text !== "");
+    const keep = (b: Block) => b.text !== "" || (b.imgs?.length ?? 0) > 0;
+    const base = ask.blocks.filter(keep);
+    const extra_init = [...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs }])].filter(keep);
     try {
       for (;;) {
         if (signal.aborted) {
           return {};
         }
-        const got = await Agy.call(ask, [...blocks, ...AskAI.handoff(done, started)], emit, log, signal, acted, () => (seen = []), steer, steered);
+        const extra = [...extra_init, ...AskAI.handoff(done, started).filter(keep)];
+        const got = await Agy.call(ask, base, extra, emit, log, signal, acted, () => (seen = []), steer, steered);
         if (got.limit === undefined) {
           return { ...got, acted: acted.v };
         }
@@ -341,11 +345,13 @@ export namespace Agy {
   // one session: Ki's view as its prompt, at the model and thinking level
   // picked; quiet too long (Ki's tools running aside) or stopped, at any
   // step from agy's start on, it ends
-  export async function call(ask: Ask, blocks: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steer: { wake: () => void }, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
+  export async function call(ask: Ask, blocks: Block[], extra: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steer: { wake: () => void }, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
     const start_at = ask.context?.at() ?? 0;
-    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false };
+    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, steered_at: null };
     let timer: Timer | undefined;
     let why: "quiet" | "stop" | null = null;
+    let closed = false;
+    const draining_job: { p: Promise<void> | null } = { p: null };
     let halt = (_: "quiet" | "stop") => {};
     const halted = new Promise<never>((_, fail) => (halt = (w) => {
       why ??= w;
@@ -368,7 +374,7 @@ export namespace Agy {
     const img = blocks.findIndex((b) => (b.imgs?.length ?? 0) > 0);
     const split = img < 0 ? max : Math.min(img, max);
     const prefix = blocks.slice(0, split).map((b) => b.text).join("");
-    const tail = blocks.slice(split);
+    const tail = [...blocks.slice(split), ...extra];
     const system = prefix === "" ? OpenAI.system(ask) : OpenAI.system(ask) + "\n\n" + prefix;
     let s: Session | null = null;
     try {
@@ -387,7 +393,6 @@ export namespace Agy {
       let seq = 0;
       let draining = false;
       let again = false;
-      let closed = false;
       let latest_got: { seq: number; got: unknown } | null = null;
       const active = new Set<Promise<unknown>>();
       let resolve_turn = (_: unknown) => {};
@@ -472,6 +477,7 @@ export namespace Agy {
             if (closed || why !== null) {
               break;
             }
+            t.steered_at = ask.context?.at() ?? t.step_at;
             send([{ text: say.text, mark: false, imgs: say.imgs }]);
             arm(IDLE);
           }
@@ -485,10 +491,18 @@ export namespace Agy {
               latest_got = null;
               done_with(got);
             } else if (again || steer_in.pending()) {
-              void drain();
+              run_drain();
             }
           }
         }
+      };
+      const run_drain = () => {
+        const p = drain().finally(() => {
+          if (draining_job.p === p) {
+            draining_job.p = null;
+          }
+        });
+        draining_job.p = p;
       };
       const kick = () => {
         if (closed || why !== null) {
@@ -497,7 +511,7 @@ export namespace Agy {
         if (draining) {
           again = true;
         } else {
-          void drain();
+          run_drain();
         }
       };
       send(tail);
@@ -558,8 +572,12 @@ export namespace Agy {
       }
       return Agy.failed(ask, err);
     } finally {
+      closed = true;
       t.prompting = false;
       steer.wake = () => {};
+      if (draining_job.p !== null) {
+        await draining_job.p;
+      }
       if (t.held !== "" && t.quota === null && Agy.quota_warning(t.held) === null) {
         const held = t.held;
         t.held = "";
@@ -699,7 +717,10 @@ export namespace Agy {
   }
 
   export function prompt(blocks: Block[]): unknown[] {
-    return blocks.flatMap((b) => [{ type: "text", text: b.text }, ...(b.imgs ?? []).map((img) => ({ type: "image", mimeType: img.type, data: img.data }))]);
+    return blocks.flatMap((b) => [
+      ...(b.text === "" ? [] : [{ type: "text", text: b.text }]),
+      ...(b.imgs ?? []).map((img) => ({ type: "image", mimeType: img.type, data: img.data })),
+    ]);
   }
 
   // prompt-result usage aggregates across the turn's tool loop, not live
@@ -747,6 +768,9 @@ export namespace Agy {
   }
 
   export function emit_text(t: Turn, s: string): void {
+    if (t.words === "") {
+      s = s.replace(/^[\r\n]+/, "");
+    }
     if (s === "") {
       return;
     }
@@ -826,6 +850,25 @@ export namespace Agy {
     }
   }
 
+  export function release_held(t: Turn): void {
+    if (t.held !== "" && Agy.quota_warning(t.held) === null) {
+      const held = t.held;
+      t.held = "";
+      Agy.emit_text(t, held);
+    }
+  }
+
+  export function reset_step(t: Turn, missed: boolean): void {
+    if (missed && t.step_updates === 0) {
+      t.missed_step = true;
+    }
+    t.step_at = t.ask.context?.at() ?? t.step_at;
+    t.step_updates = 0;
+    t.step_streamed = false;
+    t.pending_used = null;
+    t.steered_at = null;
+  }
+
   // what a session update shows: replies and thoughts as they stream (the
   // thoughts' text only with Show thinking on: agy sends them all the same,
   // its only sign that it thinks, #206), searches and Ki's tool calls
@@ -840,7 +883,21 @@ export namespace Agy {
         }
         const used = get(u, "used");
         if (typeof used === "number" && Number.isFinite(used) && used > 0) {
-          if (t.step_streamed) {
+          if (t.step_streamed && t.steered_at !== null) {
+            if (t.step_updates === 0) {
+              Agy.record_used(t, used, t.step_at);
+              Agy.release_held(t);
+              t.pending_used = null;
+              Agy.flush(t);
+              Agy.reset_step(t, false);
+            } else {
+              Agy.release_held(t);
+              t.pending_used = null;
+              Agy.flush(t);
+              Agy.reset_step(t, false);
+              Agy.record_used(t, used, t.step_at);
+            }
+          } else if (t.step_streamed) {
             t.pending_used = { used, len: t.words.length + t.held.length };
           } else {
             Agy.record_used(t, used, t.step_at);
@@ -860,6 +917,18 @@ export namespace Agy {
         return;
       }
       case "agent_thought_chunk": {
+        if (t.words !== "" || t.held !== "") {
+          Agy.release_held(t);
+          if (t.steered_at !== null) {
+            const pending = t.pending_used;
+            t.pending_used = null;
+            if (pending !== null && t.step_updates === 0) {
+              Agy.record_used(t, pending.used, t.step_at);
+            }
+          }
+          Agy.flush(t);
+          Agy.reset_step(t, true);
+        }
         if (!t.thought) {
           t.thought = true;
           t.emit("mind", "", true);
@@ -879,10 +948,13 @@ export namespace Agy {
         const input: Record<string, unknown> = rec(raw) ? { ...raw } : {};
         delete input[SUMMARY];
         const shown = search ? "web_search" : name.replace(new RegExp("^mcp_" + MCP + "_"), "");
-        if (t.held !== "") {
-          const held = t.held;
-          t.held = "";
-          Agy.emit_text(t, held);
+        Agy.release_held(t);
+        if (t.steered_at !== null) {
+          const pending = t.pending_used;
+          t.pending_used = null;
+          if (pending !== null && t.step_updates === 0) {
+            Agy.record_used(t, pending.used, t.step_at);
+          }
         }
         Agy.flush(t);
         Agy.flush_mind(t);
@@ -906,13 +978,7 @@ export namespace Agy {
         t.on({ $: "Entry", kind: "echo", text: (status === "failed" ? "error: " : "") + text, of: id });
         t.fresh();
         if (t.tools.size === 0) {
-          if (t.step_updates === 0) {
-            t.missed_step = true;
-          }
-          t.step_at = t.ask.context?.at() ?? t.step_at;
-          t.step_updates = 0;
-          t.step_streamed = false;
-          t.pending_used = null;
+          Agy.reset_step(t, true);
         }
         return;
       }

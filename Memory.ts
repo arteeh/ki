@@ -64,7 +64,7 @@ type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; go
 // agent, delivered on its restore
 type Queues = { main: Pending[]; held: Pending[]; interrupted?: boolean };
 
-type Rec = { i?: number; l?: number; act?: string; ans?: object };
+type Rec = { i?: number; l?: number; act?: string; ans?: object; text?: string; size?: number };
 
 type Recs = { main: Root; tree: { text: string } };
 
@@ -389,6 +389,50 @@ export namespace Memory {
       return units[r] === 0 ? ends[r] : Math.min(ends[r], from + Math.max(0, Math.ceil((w - (sums[r - 1] ?? 0)) / units[r] - 1e-9)));
     };
     const total = weight(text.length);
+    const pref = [...at.map(weight), total];
+    const fits_whole = pref.slice(1).every((w, k) => w - pref[k] <= LEAF + 1e-9);
+    const pack = (): number[] => {
+      let n = 1;
+      let cur = 0;
+      for (let k = 0; k < srcs.length; k++) {
+        const w = pref[k + 1] - pref[k];
+        if (cur > 0 && cur + w > LEAF + 1e-9) {
+          n += 1;
+          cur = w;
+        } else {
+          cur += w;
+        }
+      }
+      const m = srcs.length;
+      const target = total / n;
+      const cost: number[][] = Array.from({ length: n + 1 }, () => Array<number>(m + 1).fill(Infinity));
+      const prev: number[][] = Array.from({ length: n + 1 }, () => Array<number>(m + 1).fill(-1));
+      cost[0][0] = 0;
+      for (let k = 1; k <= n; k++) {
+        for (let i = k; i <= m; i++) {
+          for (let j = i - 1; j >= k - 1; j--) {
+            const w = pref[i] - pref[j];
+            if (w > LEAF + 1e-9) {
+              break;
+            }
+            if (w <= 0 || cost[k - 1][j] === Infinity) {
+              continue;
+            }
+            const c = cost[k - 1][j] + (w - target) ** 2;
+            if (c < cost[k][i]) {
+              cost[k][i] = c;
+              prev[k][i] = j;
+            }
+          }
+        }
+      }
+      const out: number[] = [];
+      for (let k = n, i = m; k > 1; k--) {
+        i = prev[k][i];
+        out.push(at[i]);
+      }
+      return out.reverse();
+    };
     const edges = at.slice(1);
     const cuts = (n: number): number[] | null => {
       const out: number[] = [];
@@ -416,7 +460,7 @@ export namespace Memory {
       }
       return total - weight(from) <= LEAF + 1e-9 ? out : null;
     };
-    let found: number[] | null = total <= LEAF ? [] : null;
+    let found: number[] | null = total <= LEAF ? [] : fits_whole ? pack() : null;
     for (let n = Math.ceil(total / LEAF); found === null && n <= Math.ceil(total) + 1; n++) {
       found = cuts(n);
     }
@@ -1093,15 +1137,22 @@ export namespace Memory {
   }
 
   export function pump(mem: Memory): void {
+    let stored = false;
     while (!mem.done && !mem.busy) {
       const one = Memory.next(mem);
       if (one === null) {
+        if (stored) {
+          Memory.fit(mem);
+        }
         return;
       }
       if (Memory.bytes(one.text) <= NODE) {
-        Memory.store(mem, [one]);
-        Memory.fit(mem);
+        Memory.store(mem, one);
+        stored = true;
       } else {
+        if (stored) {
+          Memory.fit(mem, false, Math.min(Memory.ctx(one.l, one.i), Memory.first(mem, Memory.side(mem, one.l, one.i))));
+        }
         Memory.job(mem, one.l, one.i, one.text);
         return;
       }
@@ -1161,7 +1212,7 @@ export namespace Memory {
     if (mem.done || Memory.built(mem, 0, i) || Memory.leaf_root(mem, i) === null) {
       return;
     }
-    Memory.store(mem, [{ l: 0, i, text }]);
+    Memory.store(mem, { l: 0, i, text });
     Memory.fit(mem);
     Memory.pump(mem);
   }
@@ -1185,7 +1236,7 @@ export namespace Memory {
       console.error("compactor: node " + l + "/" + i + ": " + (end.ok ? "an empty line" : end.text) + "; clipped");
     }
     const line = Memory.cut(lines.length === 0 ? Memory.flat(text) : Memory.shortest(lines));
-    Memory.store(mem, [{ l, i, text: line }]);
+    Memory.store(mem, { l, i, text: line });
   }
 
   export async function ask_till_fits(mem: Memory, l: number, i: number, blocks: Block[]): Promise<{ lines: string[]; end: Answered }> {
@@ -1215,28 +1266,25 @@ export namespace Memory {
     return Memory.side(mem, l, i) === 1 ? "import" : "compactor";
   }
 
-  export function store(mem: Memory, parts: Array<Part & { text: string }>): void {
-    Memory.log(mem, "tree", parts.map(({ l, i, text }) => ({ l, i, text, size: Memory.bytes(text) })));
-    for (const { l, i, text } of parts) {
-      Memory.ready(mem, { l, i }, false);
-      mem.nodes.set(Memory.slot(l, i), text);
-      mem.sides.delete((i + 1) * 2 ** l - 1);
-      [mem.view, mem.seen].forEach((view) => (view.size += l === 0 && i < Memory.end(view) ? Memory.bytes(text) : 0));
+  export function store(mem: Memory, { l, i, text }: Part & { text: string }): void {
+    const size = Memory.bytes(text);
+    Memory.log(mem, "tree", [{ l, i, text, size }]);
+    Memory.ready(mem, { l, i }, false);
+    mem.nodes.set(Memory.slot(l, i), text);
+    mem.sides.delete((i + 1) * 2 ** l - 1);
+    [mem.view, mem.seen].forEach((view) => (view.size += l === 0 && i < Memory.end(view) ? size : 0));
+    const up = { l: l + 1, i: i >> 1 };
+    if (Memory.built(mem, l, i ^ 1) && !Memory.built(mem, up.l, up.i)) {
+      Memory.ready(mem, up, true);
     }
-    for (const { l, i } of parts) {
-      const up = { l: l + 1, i: i >> 1 };
-      if (Memory.built(mem, l, i ^ 1) && !Memory.built(mem, up.l, up.i)) {
-        Memory.ready(mem, up, true);
-      }
-    }
-    parts.forEach(({ l, i }) => mem.made?.(l, i));
+    mem.made?.(l, i);
   }
 
   export function ask(mem: Memory, l: number, i: number, blocks: Block[]): Call {
     const own = Memory.served(mem, l, i) === "compactor";
     const repick = () => Pick.ask(config.COMPACTOR, config.OFFER.catalog);
     const told: { again: Again | null } = { again: null };
-    return AskAI.ask({ ...mem.share(), ...repick(), blocks, patient: true, repick, yields: own ? undefined : mem.dir, who: own ? "compactor" : "import" }, (ev) => Memory.heard(mem, own, ev, told));
+    return AskAI.ask({ ...mem.share(), ...repick(), blocks, patient: true, repick, yields: !own, who: own ? "compactor" : "import" }, (ev) => Memory.heard(mem, own, ev, told));
   }
 
   export function heard(mem: Memory, own: boolean, ev: Event, told: { again: Again | null }): void {
@@ -1294,11 +1342,13 @@ export namespace Memory {
     return Memory.built(mem, part.l, part.i) ? Memory.bytes(Memory.text(mem, part)) : 0;
   }
 
-  export function fit(mem: Memory, next = false): void {
+  export function fit(mem: Memory, next = false, upto?: number): void {
     const gone: Part[] = [];
     let changed = false;
-    const active = mem.hold[0] === null && mem.ready[0].some((q) => q.length > 0) ? 0 : mem.hold[1] === null ? 1 : -1;
-    const seen_to = active < 0 ? mem.leaves.length : Memory.first(mem, active);
+    const seen_to = upto ?? (() => {
+      const upcoming = Memory.next(mem);
+      return upcoming === null ? mem.leaves.length : Math.min(Memory.ctx(upcoming.l, upcoming.i), Memory.first(mem, Memory.side(mem, upcoming.l, upcoming.i)));
+    })();
     mem.seen.high = config.COMPACTOR_CONTEXT;
     Memory.reach(mem, mem.view, mem.leaves.length);
     Memory.reach(mem, mem.seen, Math.min(mem.leaves.length, seen_to));
@@ -1568,7 +1618,7 @@ export namespace Memory {
       at = to;
     }
     const last = texts.length - 1;
-    const blocks: Block[] = texts.map((text, k) => ({ text, mark: k === last, ...(k === last - 1 ? { back: true } : {}) }));
+    const blocks: Block[] = texts.map((text, k) => ({ text, mark: k === last }));
     blocks.push({ text: "</chat>\n", mark: false });
     return blocks;
   }

@@ -23,7 +23,7 @@ type Back = { id: string; out: Out };
 
 type Room = { holders: number; retrying: number; wait: Array<() => void> };
 
-type Seat = { model: string; room: string; yields: boolean; held: boolean };
+type Seat = { model: string; yields: boolean; held: boolean };
 
 export type Item =
   | { $: "User"; parts: Block[] }
@@ -32,7 +32,7 @@ export type Item =
 
 export type Use = { id: string; name: string; input: unknown };
 
-export type Entry = { kind: Kind; text: string; of?: string; full?: string };
+export type Entry = { kind: Kind; text: string; of?: string };
 
 export type Step = {
   out      : unknown[];
@@ -187,9 +187,6 @@ export namespace Agent {
         if (!limit && (step.stop !== "busy" || k >= TRIES)) {
           return step.stop === "busy" ? { ...step, stop: "down", off: true, refusal: { why: step.why, say: BUSY } } : step;
         }
-        if (Agent.import_seated_elsewhere(seat)) {
-          continue;
-        }
         Agent.take_seat(seat, step.why);
         if (limit) {
           const off = await Limit.hit(run.limit, Agent.reset(res, Date.now()), run.end.acted === true, step.why, false);
@@ -256,12 +253,7 @@ export namespace Agent {
   }
 
   export function seat(ask: Ask): Seat {
-    const yields = ask.yields !== undefined;
-    return { model: ask.model, room: yields ? ask.model + " " + ask.yields : ask.model, yields, held: false };
-  }
-
-  export function import_seated_elsewhere(seat: Seat): boolean {
-    return seat.yields && !seat.held && (ROOMS.get(seat.room)?.holders ?? 0) > 0;
+    return { model: ask.model, yields: ask.yields === true, held: false };
   }
 
   export function take_seat(seat: Seat, why: string): void {
@@ -269,10 +261,13 @@ export namespace Agent {
       return;
     }
     seat.held = true;
-    if (Agent.room(seat.model).retrying++ === 0) {
+    const room = Agent.room(seat.model);
+    if (room.retrying++ === 0) {
       console.error(seat.model + ": " + why.slice(0, 300) + ": its requests ask again");
     }
-    Agent.room(seat.room).holders += 1;
+    if (!seat.yields) {
+      room.holders += 1;
+    }
   }
 
   export function leave_seat(seat: Seat): void {
@@ -280,26 +275,25 @@ export namespace Agent {
       return;
     }
     seat.held = false;
-    const room = Agent.room(seat.room);
-    room.holders -= 1;
-    if (room.holders === 0) {
+    const room = Agent.room(seat.model);
+    if (!seat.yields && --room.holders === 0) {
       room.wait.splice(0).forEach((ok) => ok());
     }
-    if (--Agent.room(seat.model).retrying === 0) {
+    if (--room.retrying === 0) {
       console.error(seat.model + ": none asks again");
     }
-    for (const key of [seat.room, seat.model]) {
-      if (ROOMS.get(key)?.holders === 0 && ROOMS.get(key)?.retrying === 0) {
-        ROOMS.delete(key);
-      }
+    if (room.holders === 0 && room.retrying === 0) {
+      ROOMS.delete(seat.model);
     }
   }
 
   export async function give_way(seat: Seat, signal: AbortSignal): Promise<void> {
-    const before = !seat.yields ? [] : seat.held ? [seat.model] : [seat.model, seat.room];
+    if (!seat.yields) {
+      return;
+    }
     for (;;) {
-      const room = before.map((key) => ROOMS.get(key)).find((room) => (room?.holders ?? 0) > 0);
-      if (room === undefined || signal.aborted) {
+      const room = ROOMS.get(seat.model);
+      if (room === undefined || room.holders === 0 || signal.aborted) {
         return;
       }
       await Agent.unless_stopped(new Promise<void>((ok) => room.wait.push(ok)), signal);

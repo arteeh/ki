@@ -60,7 +60,7 @@ function said(vendor: Vendor, body: unknown): { system: string; said: Said[]; se
   const segs: string[] = [];
   const marks: number[] = [];
   const add = (x: unknown, marked: boolean) => {
-    segs.push(JSON.stringify(x, (k, v: unknown) => (k === "cache_control" || k === "prompt_cache_breakpoint" ? undefined : v)));
+    segs.push(JSON.stringify(x, (k, v: unknown) => (k === "cache_control" ? undefined : v)));
     if (marked) {
       marks.push(segs.length - 1);
     }
@@ -83,10 +83,8 @@ function said(vendor: Vendor, body: unknown): { system: string; said: Said[]; se
   }
   const items = list(get(body, "input"));
   // OpenRouter's one mark, at the top, caches all of it
-  const explicit = get(body, "cache_control") === undefined && items.some((i) => list(get(i, "content")).some((p) => get(p, "prompt_cache_breakpoint") !== undefined));
-  add([get(body, "instructions") ?? "", get(body, "tools") ?? []], !explicit);
+  add([get(body, "instructions") ?? "", get(body, "tools") ?? []], true);
   for (const i of items) {
-    const marked = list(get(i, "content")).some((p) => get(p, "prompt_cache_breakpoint") !== undefined);
     if (vendor === "openai-sub") {
       // Codex gives each request's items fresh ids and times: a request reads
       // from the cache what of the one before it repeats, part by part
@@ -94,10 +92,10 @@ function said(vendor: Vendor, body: unknown): { system: string; said: Said[]; se
       add(rest, true);
       list(content).forEach((part) => add(part, true));
     } else {
-      add(i, explicit ? marked : true);
+      add(i, true);
     }
     const role = str(get(i, "role")) ?? str(get(i, "type")) ?? "item";
-    out.push({ role, text: text_of(get(i, "content")) || str(get(i, "arguments")) || text_of(get(i, "output")), marked });
+    out.push({ role, text: text_of(get(i, "content")) || str(get(i, "arguments")) || text_of(get(i, "output")), marked: false });
   }
   const system = str(get(body, "instructions")) ?? (out[0]?.role === "developer" ? out.shift()?.text ?? "" : "");
   return { system, said: out, segs, marks };
@@ -397,10 +395,11 @@ async function transcribe(req: Request): Promise<Response> {
   const body: unknown = await req.json().catch(() => ({}));
   const model = str(get(body, "model")) ?? "";
   const format = str(get(get(body, "input_audio"), "format")) ?? "";
-  const k = QUEUE.findIndex((o) => o.match === "" || o.match === "transcribe");
+  const latest = "transcribe " + model + " " + format;
+  const k = QUEUE.findIndex((o) => o.match === "" || latest.includes(o.match));
   const picked = k >= 0 ? QUEUE.splice(k, 1)[0] : null;
   const text = picked?.what === "reply" ? picked.text : "transcribed " + model + " " + format;
-  LOG.push({ n: LOG.length + 1, at: new Date().toISOString(), vendor: "openrouter-api", path: "/api/v1/audio/transcriptions", model, answer: text, system: "", tools: [], said: [], latest: "transcribe " + model + " " + format, headers: Object.fromEntries(req.headers), body });
+  LOG.push({ n: LOG.length + 1, at: new Date().toISOString(), vendor: "openrouter-api", path: "/api/v1/audio/transcriptions", model, answer: text, system: "", tools: [], said: [], latest, headers: Object.fromEntries(req.headers), body });
   LOG.splice(0, LOG.length - 200);
   if (picked?.what === "error") {
     return json(400, { error: { message: "fake transcription error: " + picked.kind } });

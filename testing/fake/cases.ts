@@ -33,6 +33,16 @@ export function agy_quota_warning(reset: number, now = Date.now()): string {
   return "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in " + span + ".\n";
 }
 
+// agy 1.5.21, 2026-12-06 (53.beta3, #260, gemini-4-hydrogen Low/Medium): a
+// concurrent session/prompt sent mid-stream resolves the superseded prompt
+// immediately (~5 ms) with stopReason "end_turn" (no usage) while step 1's
+// remaining agent_message_chunk updates still stream to completion, followed
+// by step 1's end-of-step usage_update, then step 2's optional
+// agent_thought_chunk and agent_message_chunk (prefixed with "\n\n"), then
+// step 2's end-of-step usage_update and final end_turn with usage.
+
+// OpenRouter's failures aren't seen live yet: the fake answers them with
+// OpenAI-compatible shapes.
 export const CASES: Record<Kind, Record<Vendor, Case>> = {
   "prompt-too-long": {
     "claude-sub": { status: 400, body: () => anthropic("invalid_request_error", "prompt is too long: 1048123 tokens > 1000000 maximum"), source: "Claude Code turns it into \"invalid_request: Prompt is too long\", seen 13 times in " + LOG + ", 2026-10-31" },

@@ -425,13 +425,10 @@ export function settings_html(page: Page): string {
     const blocks = title === "Models" && all.has("vendors") && all.has("models") ? `<div class="blocks">${COMPANIES.map((b) => company_html(b, page, all)).join("")}</div><p class="warn" role="status"></p>` : "";
     return shown.length === 0 && blocks === "" ? "" : section_html(title, blocks + shown.map(setting_html).join(""));
   };
-  const placed = Object.values(VENDOR_KEY);
-  const shown = page.keys.filter((k) => k.from !== "env" && !placed.includes(k.name));
-  const keys = shown.length === 0 ? "" : section_html("Keys", shown.map(key_html).join(""));
   const error = page.error === null ? "" : `<p class="why bad">${esc(page.error)}</p>`;
   const none = page.none === null ? "" : `<p class="why bad">${esc(page.none).replace(/`([^`]+)`/g, "<code>$1</code>")}.</p>`;
   const profiles = page.profiles === null ? "" : section_html("Profiles", `<p class="sub">Falls back to the next model when one is out.</p><div class="set profiles" data-key="profiles"><div class="field"></div><p class="err"></p></div>`);
-  return error + none + `<form class="settings" autocomplete="off">` + GROUPS.map(group).join("") + dictation_html(page, all) + profiles + keys + `</form><p class="sub">Ki version ${esc(page.ki)}</p>`;
+  return error + none + `<form class="settings" autocomplete="off">` + GROUPS.map(group).join("") + dictation_html(page, all) + profiles + `</form><p class="sub">Ki version ${esc(page.ki)}</p>`;
 }
 
 export function voice_options_html(stt: Stt[], value: string, zdr: boolean): string {
@@ -472,7 +469,7 @@ function company_html(b: (typeof COMPANIES)[number], page: Page, all: Map<string
     ? (key.from === "env" ? `<p class="from">Set by ${esc(key.env)} on the server</p>` : key_html(key))
     : login === undefined ? "" : `<p class="from">${page.usable.includes(v) ? "Signed in to " + esc(login[0]) : "Sign in: <code>" + esc(login[1]) + "</code> on the server"}</p>`;
   const zdr_box = b.company !== "openrouter" || zdr === null ? "" : `<div class="set zdr" data-key="zdr"><label class="opt"><span>Zero Data Retention</span><input type="checkbox" role="switch" class="switch" name="zdr" value="on"${zdr.value === "off" ? "" : " checked"}${locked(zdr)}></label><p class="from">${zdr.from === "env" ? "Set by " + esc(zdr.env) + " on the server. " : ""}Only providers that keep nothing of a request; models with none are greyed out.</p><p class="err"></p></div>`;
-  const set_by = (r: Row | undefined) => (r?.from === "env" ? `<p class="from">${esc(r.key === "vendors" ? "Routes" : "Models")} set by ${esc(r.env)} on the server</p>` : "");
+  const set_by = (r: Row | undefined) => (r?.from === "env" ? `<p class="from">${esc(r.key === "vendors" ? "Vendors" : "Models")} set by ${esc(r.env)} on the server</p>` : "");
   return `<div class="set block" data-key="vendors models" data-company="${b.company}">${head}${set_by(vendors)}${how}${zdr_box}<div class="mwrap" data-l="m:${b.company}"></div>${set_by(all.get("models"))}<p class="err"></p></div>`;
 }
 
