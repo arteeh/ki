@@ -516,10 +516,13 @@ function html_media(el: Element): Piece | null {
   }
   const src = ["IMG", "VIDEO", "AUDIO", "SOURCE", "IFRAME"].includes(el.nodeName) ? el.getAttribute("src") : el.nodeName === "A" ? el.getAttribute("href") : null;
   const url = src === null ? null : new URL(src, location.href);
-  const ok = url !== null && (el.nodeName === "A" ? View.store_file(url.pathname) : View.media_kind(url.pathname) !== null);
-  if (url === null || url.origin !== location.origin || !ok) {
+  if (url === null || url.origin !== location.origin) {
+    return null;
+  }
+  const target = el.nodeName === "A" ? url.pathname + url.search : url.pathname;
+  if (!(el.nodeName === "A" ? View.store_file(target) : View.media_kind(url.pathname) !== null)) {
     return null;
   }
   const name = el.getAttribute("download") || el.getAttribute("alt") || el.getAttribute("title") || (url.pathname.split("/").pop() ?? "");
-  return { name, url: url.pathname };
+  return { name, url: target };
 }

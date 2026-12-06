@@ -297,8 +297,36 @@ export function ext_kind(ext: string): string | null {
   return type === undefined ? null : type === "text/html" ? "html" : type.split("/")[0];
 }
 
+const STORE_URL = /^(\/media\/(?:[a-z0-9]{1,16}\/)?([0-9a-f]{16}\.([a-z0-9]{1,10})))(?:\?([^#]*))?$/;
+
+export function media_name(raw: string): string {
+  const clean = raw.replace(/^.*[/\\]/, "").replace(/[\x00-\x1f\x7f]/g, "").trim();
+  return clean === "." || clean === ".." ? "" : clean;
+}
+
+export function media_query_name(name: string): string {
+  return encodeURIComponent(name).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+}
+
 export function store_file(url: string): boolean {
-  return /^\/media\/(?:[a-z0-9]{1,16}\/)?[^/]+$/.test(url) && STORED.test(url.slice(url.lastIndexOf("/") + 1)) && media_kind(url) === null;
+  const m = STORE_URL.exec(url);
+  return m !== null && media_kind(m[1]) === null;
+}
+
+export function store_name(url: string, label: string): string {
+  const m = STORE_URL.exec(url);
+  if (m === null) {
+    return label.trim() || (url.split("?")[0].split("/").pop() ?? "");
+  }
+  const named = m[4] === undefined ? "" : media_name(new URLSearchParams(m[4]).get("name") ?? "");
+  if (named !== "") {
+    return named;
+  }
+  const clean = label.trim();
+  if (clean === "") {
+    return m[2];
+  }
+  return clean.toLowerCase().endsWith("." + m[3].toLowerCase()) ? clean : clean + "." + m[3];
 }
 
 export function media_ext(file: string): string {

@@ -30,7 +30,7 @@ import * as Timer from "./Timer.ts";
 import { SEARCHES, Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -2806,7 +2806,13 @@ namespace Main {
         const size = req.headers.get("content-length");
         const room = Main.room(file, size === null ? null : Number(size));
         const out = typeof room === "string" ? { error: room } : await Memory.media_add(to.mem, req.body, file, room);
-        return Response.json("error" in out ? out : { ...out, url: "/media/" + to.id + "/" + out.name }, { status: "error" in out ? 400 : 200 });
+        if ("error" in out) {
+          return Response.json(out, { status: 400 });
+        }
+        const ext = out.name.slice(out.name.lastIndexOf(".") + 1);
+        const clean = media_name(file);
+        const suffix = !MEDIA.has(ext) && clean !== "" ? "?name=" + media_query_name(clean) : "";
+        return Response.json({ ...out, url: "/media/" + to.id + "/" + out.name + suffix });
       }
     }
     if (p.startsWith("/media/")) {
@@ -2858,6 +2864,11 @@ namespace Main {
     };
   }
 
+  export function disposition(name: string): string {
+    const ascii = name.replace(/["\\\r\n]/g, "_").replace(/[^\x20-\x7e]/g, "_");
+    return `attachment; filename="${ascii}"; filename*=UTF-8''${media_query_name(name)}`;
+  }
+
   export function media(file: string | null, req: Request): Response {
     if (file === null) {
       return new Response("not found", { status: 404 });
@@ -2866,7 +2877,8 @@ namespace Main {
     const size = fs.statSync(file).size;
     const headers: Record<string, string> = { "content-type": type ?? "application/octet-stream", "cache-control": "private, max-age=31536000, immutable", "accept-ranges": "bytes", "x-content-type-options": "nosniff" };
     if (type === undefined) {
-      headers["content-disposition"] = "attachment";
+      const named = media_name(new URL(req.url).searchParams.get("name") ?? "");
+      headers["content-disposition"] = named === "" ? "attachment" : Main.disposition(named);
       headers["content-security-policy"] = "default-src 'none'; sandbox";
     }
     if (type === "image/svg+xml") {

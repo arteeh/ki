@@ -605,8 +605,9 @@ function file_html(shown: string, from: number, lines: string[]): string {
 }
 
 function chip_html(url: string, name: string): string {
-  const shown = name.trim() || (url.split("/").pop() ?? "");
-  return `<a class="file" href="${esc(url)}" download="${esc(shown)}" title="Download ${esc(shown)}"><span class="ic">📎</span><span class="fname">${esc(shown)}</span><small data-of="${esc(url)}"></small></a>`;
+  const file  = View.store_name(url, name);
+  const shown = name.trim() || file;
+  return `<a class="file" href="${esc(url)}" download="${esc(file)}" title="Download ${esc(file)}"><span class="ic">📎</span><span class="fname">${esc(shown)}</span><small data-of="${esc(url)}"></small></a>`;
 }
 
 // linked: whether names may become links, not in a link already; glued:

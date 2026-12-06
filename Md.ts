@@ -32,8 +32,8 @@ export const MEDIA: ReadonlyMap<string, string> = new Map([
   ["html", "text/html"],
 ]);
 export const MEDIA_AS: ReadonlyMap<string, string> = new Map([["jpg", "jpeg"], ["m4v", "mp4"], ["oga", "ogg"], ["htm", "html"]]);
-const MEDIA_URL = /\/media\/(?:[a-z0-9]{1,16}\/)?[0-9a-f]{16}\.[a-z0-9]{1,10}(?=\))/y;
-const STORED = /^\/media\/(?:[a-z0-9]{1,16}\/)?[0-9a-f]{16}\.[a-z0-9]{1,10}$/;
+const MEDIA_URL = /\/media\/(?:[a-z0-9]{1,16}\/)?[0-9a-f]{16}\.[a-z0-9]{1,10}(?:\?name=[A-Za-z0-9._~%-]+)?(?=\))/y;
+const STORED = /^\/media\/(?:[a-z0-9]{1,16}\/)?[0-9a-f]{16}\.[a-z0-9]{1,10}(?:\?name=[A-Za-z0-9._~%-]+)?$/;
 const LIST  = /^ {0,3}([-*+]|\d{1,9}[.)])(?=[ \t]|$)/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const TASK  = /^\[([ xX])\](?=[ \t]|$)[ \t]?/;
@@ -529,7 +529,8 @@ export function md_pasted(s: string): Array<[number, number, string, string]> {
     const a = label_open(s, k);
     const bang = s[a - 1] === "!";
     const from = bang ? a - 1 : a;
-    const file = url !== null && !MEDIA.has(url[0].slice(url[0].lastIndexOf(".") + 1));
+    const base = url === null ? "" : url[0].split("?")[0];
+    const file = url !== null && !MEDIA.has(base.slice(base.lastIndexOf(".") + 1));
     if (url !== null && s[a] === "[" && (bang || file) && from >= (out.at(-1)?.[1] ?? 0)) {
       out.push([from, MEDIA_URL.lastIndex + 1, s.slice(a + 1, k), url[0]]);
     }
