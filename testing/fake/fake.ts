@@ -56,8 +56,9 @@ function order(what: string | undefined, args: string[], reset: string | undefin
   switch (what) {
     case "reply": {
       const think = flag(args, "--think");
+      const pace = flag(args, "--pace");
       const usage = usage_flag(args);
-      return { what, text: args.join(" "), ...(think === undefined ? {} : { think }), ...(usage === undefined ? {} : { usage }) };
+      return { what, text: args.join(" "), ...(think === undefined ? {} : { think }), ...(pace === undefined ? {} : { pace: span(pace) }), ...(usage === undefined ? {} : { usage }) };
     }
     case "tool": {
       const pace = flag(args, "--pace");

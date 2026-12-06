@@ -6,7 +6,7 @@ import { CASES, type Kind, type Vendor } from "./cases.ts";
 export type UsageMode = "none" | "zero" | "late" | "dup" | "after";
 
 export type Order =
-  | { what: "reply"; text: string; think?: string; usage?: UsageMode }
+  | { what: "reply"; text: string; think?: string; pace?: number; usage?: UsageMode }
   | { what: "tool"; calls: Array<[string, unknown]>; pace?: number; usage?: UsageMode }
   | { what: "error"; kind: Kind; reset: number; prefix?: string; meta?: "update" | "result"; split?: boolean; text?: string }
   | { what: "stall"; ms: number }
@@ -31,7 +31,7 @@ export const CONTROL = 9999;
 const MIRROR = "/mirror";
 
 // the compactor's task, as Memory.ts words it, past its view
-const TASK = /^Compaction: (?:compress message \d+ |merge lines \d+(?:\+\d+)? and \d+(?:\+\d+)?, )/m;
+const TASK = /^Compaction: (?:compress (?:leaf|message) \d+ |merge lines \d+(?:\+\d+)? and \d+(?:\+\d+)?, )/m;
 
 const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 

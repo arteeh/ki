@@ -27,7 +27,9 @@ const MODELS: Array<[string, string, string[]]> = [
 const LEVEL: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" };
 const ROOM = 1048576;
 
-const sessions = new Map<string, { cwd: string; mcp: string; model: string; level: string; cancel: () => void }>();
+type Live = { id: number; steers: string[]; cancel: () => void };
+
+const sessions = new Map<string, { cwd: string; mcp: string; model: string; level: string; live: Live | null }>();
 
 function send(m: Omit<Rpc, "jsonrpc">): void {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
@@ -60,19 +62,35 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
     send({ id, error: { code: -32602, message: "session not found" } });
     return;
   }
+  const texts = parts.map((p) => str(get(p, "text")) ?? "").filter((t) => t !== "");
+  if (s.live !== null) {
+    // real agy 1.5.21 resolves the superseded session/prompt immediately with
+    // end_turn and hands the rest of the turn to the latest prompt id
+    send({ id: s.live.id, result: { stopReason: "end_turn" } });
+    s.live.id = id;
+    s.live.steers.push(...texts);
+    return;
+  }
   const stop = new AbortController();
-  s.cancel = () => stop.abort();
+  const live: Live = { id, steers: [], cancel: () => stop.abort() };
+  s.live = live;
   const agent = fs.readFileSync(path.join(s.cwd, ".agents", "agents", "ki.md"), "utf8");
   const system = agent.replace(/^---[\s\S]*?\n---\n/, "");
   // (its own tools, as the agent file names them: search_web, or none)
   const own = /^tools:((?:\n {2}- .*)*)/m.exec(agent)?.[1].split("\n  - ").slice(1) ?? [];
   const tools = s.mcp === "" ? [] : list(get(await mcp(s.mcp, "tools/list", {}), "tools")).map((t) => str(get(t, "name")) ?? "");
-  const texts = parts.map((p) => str(get(p, "text")) ?? "").filter((t) => t !== "");
   const history: string[] = [...texts];
   let latest = (texts.at(-1)?.replace(/<chat>[\s\S]*<\/chat>/, "").split(/^A new message from [^:\n]+:$/m).pop() ?? "").trim();
   const usage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 0 };
+  let after_reply = false;
+  const take_steers = () => {
+    const got = live.steers.splice(0);
+    history.push(...got);
+    return got;
+  };
+  try {
   for (;;) {
-    const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, latest, first: texts[0] ?? "", segs: [system, tools.join(), ...history] }) });
+    const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, latest, first: texts[0] ?? "", parts, segs: [system, tools.join(), ...history] }) });
     const { order, used } = (await res.json()) as { order: Order; used: { input: number; read: number; write: number } };
     if (order.what === "error") {
       if (order.kind === "usage-limit") {
@@ -91,7 +109,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           if (had) {
             usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
           }
-          send({ id, result: { stopReason: "end_turn", ...(had ? { usage } : {}), _meta: { code: 429, message: warning.trim() } } });
+          send({ id: live.id, result: { stopReason: "end_turn", ...(had ? { usage } : {}), _meta: { code: 429, message: warning.trim() } } });
           return;
         }
         if (order.meta === "update") {
@@ -106,7 +124,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           if (had) {
             usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
           }
-          send({ id, result: { stopReason: "end_turn", ...(had ? { usage } : {}) } });
+          send({ id: live.id, result: { stopReason: "end_turn", ...(had ? { usage } : {}) } });
           return;
         }
         const parts_out = order.split
@@ -122,7 +140,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
         if (had) {
           usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
         }
-        send({ id, result: { stopReason: "end_turn", ...(had ? { usage } : {}) } });
+        send({ id: live.id, result: { stopReason: "end_turn", ...(had ? { usage } : {}) } });
         return;
       }
       const words: Record<string, string> = {
@@ -131,7 +149,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
         overloaded        : "The model is overloaded. Please try again later.",
         "auth-expired"    : "Authentication required",
       };
-      send({ id, error: { code: -32000, message: words[order.kind] } });
+      send({ id: live.id, error: { code: -32000, message: words[order.kind] } });
       return;
     }
     usage.inputTokens += used.input;
@@ -151,7 +169,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
       });
     }
     if (stop.signal.aborted) {
-      send({ id, result: { stopReason: "cancelled", usage } });
+      send({ id: live.id, result: { stopReason: "cancelled", usage } });
       return;
     }
     const think = order.what === "reply" ? order.think : undefined;
@@ -160,20 +178,36 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
       chunks(think || "Thinking it over.").forEach((text) => update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }));
     }
     if (order.what !== "tool") {
-      const reply_text = order.what === "reply" ? order.text : "ok";
+      const reply_text = (after_reply ? "\n\n" : "") + (order.what === "reply" ? order.text : "ok");
+      const pace = order.what === "reply" ? order.pace ?? 15 : 15;
       for (const text of chunks(reply_text)) {
+        if (stop.signal.aborted) {
+          send({ id: live.id, result: { stopReason: "cancelled", usage } });
+          return;
+        }
         update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-        await Bun.sleep(15);
+        await Bun.sleep(pace);
       }
       if (mode === "after") {
         update(sessionId, { sessionUpdate: "usage_update", used: step_used + Math.ceil(reply_text.length / 4), size: ROOM });
       }
+      const steered = take_steers();
+      if (steered.length > 0 && !stop.signal.aborted) {
+        after_reply = true;
+        latest = steered.join("\n\n");
+        continue;
+      }
       usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
-      send({ id, result: { stopReason: "end_turn", usage } });
+      send({ id: live.id, result: { stopReason: stop.signal.aborted ? "cancelled" : "end_turn", usage } });
       return;
     }
+    after_reply = false;
     const results: string[] = [];
     for (const [name, input] of order.calls) {
+      if (stop.signal.aborted) {
+        send({ id: live.id, result: { stopReason: "cancelled", usage } });
+        return;
+      }
       const callId = "call_" + String(Math.floor(Math.random() * 1e18));
       const args = rec(input) ? input : {};
       if (name === "web_search" && !own.includes("search_web")) {
@@ -203,7 +237,17 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
     if (mode === "late" || mode === "dup") {
       update(sessionId, { sessionUpdate: "usage_update", used: step_used, size: ROOM });
     }
-    latest = results.join("\n");
+    if (stop.signal.aborted) {
+      send({ id: live.id, result: { stopReason: "cancelled", usage } });
+      return;
+    }
+    const steered = take_steers();
+    latest = [...results, ...steered].join("\n");
+  }
+  } finally {
+    if (s.live === live) {
+      s.live = null;
+    }
   }
 }
 
@@ -236,7 +280,7 @@ async function call(m: Rpc): Promise<void> {
       const sid = crypto.randomUUID();
       const cwd = str(get(p, "cwd")) ?? process.cwd();
       const http = list(get(p, "mcpServers")).find((s) => get(s, "type") === "http");
-      sessions.set(sid, { cwd, mcp: str(get(http, "url")) ?? "", model: "gemini-3.8-flash", level: "high", cancel: () => {} });
+      sessions.set(sid, { cwd, mcp: str(get(http, "url")) ?? "", model: "gemini-3.8-flash", level: "high", live: null });
       fs.mkdirSync(path.join(STATE, "conversations"), { recursive: true });
       fs.writeFileSync(path.join(STATE, "conversations", sid + ".db"), "");
       fs.mkdirSync(path.join(STATE, "brain", sid), { recursive: true });
@@ -270,7 +314,7 @@ async function call(m: Rpc): Promise<void> {
       return;
     }
     case "session/cancel": {
-      sessions.get(sessionId)?.cancel();
+      sessions.get(sessionId)?.live?.cancel();
       return;
     }
     case "session/close": {

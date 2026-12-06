@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Subprocess } from "bun";
-import { AskAI, type Ask, type Block, type End, type Event, type Try } from "./AskAI.ts";
+import { AskAI, type Ask, type Block, type End, type Event, type Say, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import { Limit } from "./Limit.ts";
@@ -267,12 +267,16 @@ export namespace Agy {
     const end = AskAI.end("");
     const abort = new AbortController();
     const limit = Limit.make(ask, on, abort.signal);
-    const wake = () => limit.poke();
+    const steer = { wake: () => {} };
+    const wake = () => {
+      limit.poke();
+      steer.wake();
+    };
     const stop = () => {
       end.text = "stopped";
       abort.abort();
     };
-    const done = Agy.run(ask, on, abort.signal, limit).then(
+    const done = Agy.run(ask, on, abort.signal, limit, steer).then(
       (out) => abort.signal.aborted || Object.assign(end, out),
       (err: unknown) => (end.text ||= err_why(err)),
     ).then(() => {
@@ -282,7 +286,7 @@ export namespace Agy {
     return { wake, stop, done };
   }
 
-  export async function run(ask: Ask, on: (ev: Event) => void, signal: AbortSignal, limit: Limit): Promise<Partial<End>> {
+  export async function run(ask: Ask, on: (ev: Event) => void, signal: AbortSignal, limit: Limit, steer: { wake: () => void }): Promise<Partial<End>> {
     if (!config.config_usable().includes("google-sub")) {
       return { text: SIGN_IN, stop: "down", off: true };
     }
@@ -293,7 +297,7 @@ export namespace Agy {
     };
     // what a session did, for the next one after a limit's wait: it goes on
     // from there, and runs no tool again (AskAI.handoff)
-    const done: Array<Extract<Event, { $: "Entry" }>> = [];
+    const done: Array<Extract<Event, { $: "Entry" }> | Say> = [];
     const started = new Set<string>();
     const turn = ask.steer !== undefined;
     const log = (ev: Event) => {
@@ -304,6 +308,11 @@ export namespace Agy {
       }
       on(ev);
     };
+    const steered = (say: Say) => {
+      if (turn) {
+        done.push(say);
+      }
+    };
     const acted = { v: false };
     const say = await AskAI.steered(ask);
     const blocks = [...ask.blocks, ...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs }])].filter((b) => b.text !== "");
@@ -312,7 +321,7 @@ export namespace Agy {
         if (signal.aborted) {
           return {};
         }
-        const got = await Agy.call(ask, [...blocks, ...AskAI.handoff(done, started)], emit, log, signal, acted, () => (seen = []));
+        const got = await Agy.call(ask, [...blocks, ...AskAI.handoff(done, started)], emit, log, signal, acted, () => (seen = []), steer, steered);
         if (got.limit === undefined) {
           return { ...got, acted: acted.v };
         }
@@ -332,7 +341,7 @@ export namespace Agy {
   // one session: Ki's view as its prompt, at the model and thinking level
   // picked; quiet too long (Ki's tools running aside) or stopped, at any
   // step from agy's start on, it ends
-  export async function call(ask: Ask, blocks: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
+  export async function call(ask: Ask, blocks: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steer: { wake: () => void }, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
     const start_at = ask.context?.at() ?? 0;
     const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false };
     let timer: Timer | undefined;
@@ -369,16 +378,139 @@ export namespace Agy {
         await set("thought_level", Agy.level(options, ask.effort));
       }
       t.prompting = true;
-      const prompt = peer.call<unknown>("session/prompt", { sessionId: id, prompt: Agy.prompt(blocks) });
-      prompt.catch(() => {});
-      const got = await Promise.race([prompt, halted]).catch(async (err: unknown) => {
+      let seq = 0;
+      let draining = false;
+      let again = false;
+      let closed = false;
+      let latest_got: { seq: number; got: unknown } | null = null;
+      const active = new Set<Promise<unknown>>();
+      let resolve_turn = (_: unknown) => {};
+      let reject_turn = (_: unknown) => {};
+      const finished = new Promise<unknown>((ok, fail) => {
+        resolve_turn = ok;
+        reject_turn = fail;
+      });
+      finished.catch(() => {});
+      const done_with = (got: unknown) => {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        t.prompting = false;
+        steer.wake = () => {};
+        resolve_turn(got);
+      };
+      const fail_with = (err: unknown) => {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        t.prompting = false;
+        steer.wake = () => {};
+        reject_turn(err);
+      };
+      const supersede = (got: unknown) => {
+        Agy.used(ask, got);
+        t.quota ??= Agy.quota_meta(got);
+      };
+      const send = (payload: Block[]) => {
+        if (latest_got !== null) {
+          supersede(latest_got.got);
+          latest_got = null;
+        }
+        const my = ++seq;
+        const p = peer.call<unknown>("session/prompt", { sessionId: id, prompt: Agy.prompt(payload) });
+        active.add(p);
+        p.then(
+          (got) => {
+            active.delete(p);
+            if (closed) {
+              return;
+            }
+            if (my < seq) {
+              supersede(got);
+              return;
+            }
+            if (draining) {
+              latest_got = { seq: my, got };
+              return;
+            }
+            done_with(got);
+          },
+          (err: unknown) => {
+            active.delete(p);
+            if (closed || why !== null) {
+              return;
+            }
+            fail_with(err);
+          },
+        );
+      };
+      const drain = async () => {
+        const steer_in = ask.steer;
+        if (draining || closed || why !== null || steer_in === undefined || !steer_in.pending()) {
+          return;
+        }
+        draining = true;
+        try {
+          while (!closed && why === null && steer_in.pending()) {
+            again = false;
+            const say = await AskAI.steered(ask);
+            if (say === null) {
+              if (!again) {
+                break;
+              }
+              continue;
+            }
+            steered(say);
+            if (closed || why !== null) {
+              break;
+            }
+            send([{ text: say.text, mark: false, imgs: say.imgs }]);
+            arm(IDLE);
+          }
+        } catch (err) {
+          fail_with(err);
+        } finally {
+          draining = false;
+          if (!closed && why === null) {
+            if (latest_got !== null && latest_got.seq === seq) {
+              const got = latest_got.got;
+              latest_got = null;
+              done_with(got);
+            } else if (again || steer_in.pending()) {
+              void drain();
+            }
+          }
+        }
+      };
+      const kick = () => {
+        if (closed || why !== null) {
+          return;
+        }
+        if (draining) {
+          again = true;
+        } else {
+          void drain();
+        }
+      };
+      send(blocks);
+      steer.wake = kick;
+      if (ask.steer?.pending() === true) {
+        kick();
+      }
+      const got = await Promise.race([finished, halted]).catch(async (err: unknown) => {
+        closed = true;
+        t.prompting = false;
+        steer.wake = () => {};
         if (err instanceof Halted) {
           peer.notify("session/cancel", { sessionId: id });
-          await Promise.race([prompt.catch(() => {}), Bun.sleep(5e3)]);
+          await Promise.race([Promise.allSettled([...active]), Bun.sleep(5e3)]);
         }
         throw err;
       });
       t.prompting = false;
+      steer.wake = () => {};
       Agy.used(ask, got);
       const stopped = str(get(got, "stopReason"));
       if (stopped === "end_turn") {
@@ -421,6 +553,7 @@ export namespace Agy {
       return Agy.failed(ask, err);
     } finally {
       t.prompting = false;
+      steer.wake = () => {};
       if (t.held !== "" && t.quota === null && Agy.quota_warning(t.held) === null) {
         const held = t.held;
         t.held = "";
