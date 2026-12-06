@@ -36,9 +36,9 @@ one message is split over several in a row.
 
 You write the agent's memory: one step of the tree, compressing one leaf (a
 message, or a stretch of the agent's work) into a line or merging two adjacent
-lines into one. Your line stands in for its
-messages for weeks or years. The agent opens it only when its words show that what it
-needs is inside: what your line omits is lost for good.
+lines into one. Your line stands in for its messages for weeks or years. The
+agent opens it only when its words show that what it needs is inside: what your
+line omits is lost for good.
 
 - <input> is what you compress.
 

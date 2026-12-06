@@ -26,7 +26,7 @@ export type Pending = Queued & { images: string[]; act?: string; hop?: number; f
 
 type Of = { tool: string; apart: boolean };
 
-type Node = { text: string; to: string };
+type Node = { text: string };
 
 // of: a tool call's id, while it waits for its result; at: the vendor's
 // output item it streams, by its id, done once that item ended (#205)
@@ -242,7 +242,7 @@ export type Choice = { text: string; to: string; move: Move; here: boolean; vend
 
 export const TURN = "the main turn";
 
-export const WIRE = 7;
+export const WIRE = 8;
 
 export const PING  = 10000;
 export const RETRY = 1000;
@@ -1402,7 +1402,7 @@ function part_rows(v: View, [id, n, ref]: Part, drawn: Set<number>, inside = fal
     return [...(inside ? [] : aside_rows(v, at)), ...(shown ? mind_rows(entry) : []), ...sent_rows(v.sent.includes(at), inside ? rows.filter((r) => r.$ !== "Msg" || r.kind !== "note") : rows), ...after];
   }
   const kids = v.kids.get(key);
-  const node = v.nodes.get(key) ?? { text: WAIT, to: "" };
+  const node = v.nodes.get(key) ?? { text: WAIT };
   const msgs = n - [...v.firsts.keys()].filter((k) => k >= id && k < id + n).length + (drawn.has(v.firsts.get(id) ?? id) ? 0 : v.firsts.has(id) ? 1 : 0);
   if (n === 1 || v.open.get(key) !== true) {
     return msgs === 0 ? [] : sum_rows(id, n, key, msgs, v.nodes.get(key));
@@ -1582,7 +1582,7 @@ function folded(rows: Row[]): number {
   return rows.reduce((sum, row) => sum + (row.$ !== "Sum" ? 0 : row.rows === null ? row.msgs : folded(row.rows)), 0);
 }
 
-function sum_rows(id: number, n: number, ref: string, msgs: number, node: Node = { text: WAIT, to: "" }): Row[] {
+function sum_rows(id: number, n: number, ref: string, msgs: number, node: Node = { text: WAIT }): Row[] {
   const had = ROWS.get(node);
   const rows = had?.[0]?.$ === "Sum" && had[0].msgs === msgs ? had : [{ $: "Sum" as const, id, n, ref, msgs, text: Md.md_flat(node.text), full: node.text, rows: null }];
   ROWS.set(node, rows);

@@ -555,8 +555,10 @@ namespace Chat {
     Chat.change(chat);
   }
 
+  // the first message the turn tells whole, at a leaf's start, so the
+  // view's leaves hold none of what it tells (#252)
   export function from(chat: Chat): number {
-    return Memory.whole(chat.mem, chat.main.wait[0].id, true);
+    return Memory.edge(chat.mem, Memory.whole(chat.mem, chat.main.wait[0].id, true));
   }
 
   export async function call(chat: Chat, take: () => Msg[]): Promise<Asked | null> {
@@ -1202,7 +1204,7 @@ namespace Chat {
   export async function sub_view(chat: Chat): Promise<Block[] | string> {
     const mem = chat.mem;
     const why = await Memory.settle(mem, mem.count, chat.main.halt.signal);
-    return why ?? Memory.view(mem, mem.count, Memory.fitted(mem));
+    return why ?? Memory.view_now(mem, Memory.fitted(mem));
   }
 
   export async function spawn(chat: Chat, tasks: Spawn[]): Promise<Done> {
@@ -1728,9 +1730,13 @@ namespace Chat {
     if (chat.batch !== null) {
       Chat.built(chat.batch, l, i - Math.floor(chat.batch.from / 2 ** l));
     }
+    // a team copy's line goes under its page (teach)
+    const page = l === 0 && i < chat.mem.leaves.length && !chat.mem.leaves[i].work ? chat.mem.leaves[i].a + "+1" : null;
     for (const sock of chat.socks) {
       if (sock.data.seen.has("leaves " + Memory.ref({ l, i }))) {
         Chat.know(chat, sock, { l, i });
+      } else if (page !== null && sock.data.seen.has(page) && Memory.message(chat.mem, chat.mem.leaves[i].a)?.kind === "team") {
+        Chat.know(chat, sock, { l, i }, page);
       }
     }
   }
@@ -2361,7 +2367,7 @@ namespace Chat {
   export function know(chat: Chat, sock: To, part: { l: number; i: number }, key = Memory.ref(part)): void {
     const text = Memory.node(chat.mem, part);
     if (text !== null) {
-      Chat.send(sock, { $: "know", nodes: { [key]: { text, to: Memory.at(chat.mem, Memory.span_pages(chat.mem, part)[1]).date } } });
+      Chat.send(sock, { $: "know", nodes: { [key]: { text } } });
     }
   }
 

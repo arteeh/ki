@@ -33,11 +33,13 @@ agent, a timer, a job or a subagent, starting "[Name]", "[Timer id]" or
 chat's), note (the app's own notes). The summaries form a binary tree: each new
 message to the agent is a leaf line, its work in between one or a few in a row;
 older lines cover more. A line not summarized yet shows as "(not summarized yet:
-zoom it)".
+zoom it)". The agent's newest work, not in a line yet, ends the view as the
+lines it will be, each its text, only its start when long.
 
 zoom(id, n) opens line id+n into the two lines it was made from, each with
-when its messages were sent; zoom(id, 1) gives line id's messages whole, with
-the images their `[image <file>]` lines name and when they were sent. Zoom whenever a
+when its messages were sent; zoom(id, 1) gives what line id was made from, its
+messages as they were summarized (a zoom's result left out), with the images
+their `[image <file>]` lines name and when they were sent. Zoom whenever a
 summary only mentions something you need, before you act, guess or ask.
 
 # Work

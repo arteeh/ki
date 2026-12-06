@@ -92,7 +92,7 @@ const DEVICE = { device: { type: "string", description: "The name of the device 
 
 const OWN: Spec[] = [
   spec("stop_job", "Stop a background job of yours (a shell command that moved to the background), by its device and id (\"j12\"): all its processes, its pipeline and what it started, even after its shell ended. It answers Stopped once none is left, or why not; other jobs and services are left alone.", { ...DEVICE, job: STR }, ["device", "job"]),
-  spec("zoom", "Open the line id+n of the view into the two lines of n/2 under it; n = 1 gives its messages whole. Each line says when, between its id and its text: its message's time, or its first's and last's, with the offset from UTC. A long text comes in pages from character at, saying where to go on. Omit `agent` to read your own memory. Give a name only to read another agent's memory (a line of it, by the agent's name) or a subagent's chat (its name, id: 0, gives its whole chat).", { id: INT, n: INT, at: INT, agent: STR }, ["id"]),
+  spec("zoom", "Open the line id+n of the view into the two lines of n/2 under it; n = 1 gives what it was made from, its messages as they were summarized (a zoom's result left out). Each line says when, between its id and its text: its message's time, or its first's and last's, with the offset from UTC. A long text comes in pages from character at, saying where to go on. Omit `agent` to read your own memory. Give a name only to read another agent's memory (a line of it, by the agent's name) or a subagent's chat (its name, id: 0, gives its whole chat).", { id: INT, n: INT, at: INT, agent: STR }, ["id"]),
 ];
 // built at each listing: spawn names the models offered now, which
 // Settings change while Ki runs
@@ -390,7 +390,7 @@ export namespace Tools {
           // a deleted agent's message: its line is all that's left
           return { text: id + "+1 · " + Memory.when(copy.date) + "|" + line, fail: false };
         }
-        const imgs = n === 1 && at === 0 && Memory.part(there.mem, id, n) !== null ? Memory.leaf_images(there.mem, id) : [];
+        const imgs = n === 1 && at === 0 && Number.isInteger(id) && Memory.leaf(there.mem, id) !== undefined ? Memory.leaf_images(there.mem, id) : [];
         return { text: Memory.zoom(there.mem, id, n, at), fail: false, imgs };
       }
       case "stop_job": {
