@@ -457,11 +457,10 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .msg:is(.tool, .echo) pre:has(> .copy) { box-sizing: border-box; min-height: 34px; padding-right: 36px; }
 .msg:is(.tool, .echo) pre > .copy { top: 3px; right: 4px; }
 /* a touch browser zooms the page into a field whose font is under 16px */
-@media (hover: none) { input, select { font-size: 16px; } }
+@media (hover: none) { input, textarea { font-size: 16px; } }
 @media (pointer: coarse) {
   :where(header :is(button, a), #pick > button) { position: relative; }
   :is(header :is(button, a), #pick > button, .mine, .down, .copy)::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
-  .chip { height: 44px; }
   [popover] > button { min-height: 44px; }
   [popover] > a { padding: 11px 4px; }
 }
@@ -586,8 +585,10 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .set .field :where(input:not([type=checkbox]), textarea) { box-sizing: border-box; width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 8px; background: var(--paper); color: var(--ink); font: 14.5px var(--sans); }
 .set .field textarea { display: block; height: auto; padding: 9px 10px; line-height: 20px; resize: vertical; }
 .set .field :where(input:not([type=checkbox]), textarea):focus { outline: 2px solid var(--ink); outline-offset: -1px; }
+@media (hover: none) { .set .field :where(input:not([type=checkbox]), textarea) { font-size: 16px; } }
 .set .row { display: flex; gap: 16px; align-items: center; justify-content: space-between; min-height: 36px; }
 .set .row label { flex: 1; min-width: 0; cursor: pointer; }
+.set .row:has(.switch:disabled) label { cursor: default; }
 .set .opt { display: flex; gap: 12px; align-items: center; justify-content: space-between; cursor: pointer; }
 .set .opt:has(.switch:disabled) { cursor: default; }
 .set .from:empty { display: none; }
@@ -595,13 +596,12 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .set .reset { margin-left: 6px; padding: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; cursor: pointer; }
 .set .err { margin: 6px 0 0; font-size: 13px; }
 .set .err, .settings .why, .owned > .why { color: var(--red); }
-.settings .warn { margin: 8px 0 0; color: var(--red); font-size: 13px; }
-.card .warn { margin: 2px 0 0; }
-.settings .warn:empty, .set .err:empty, .settings .why:empty { display: none; }
+.card .warn { margin: 2px 0 0; color: var(--red); font-size: 13px; }
+.card .warn:empty, .set .err:empty, .settings .why:empty { display: none; }
 
 .settings.agent .set + .set { margin-top: 16px; }
-.settings.agent .set > label { font-weight: 500; }
-.settings .save { position: sticky; bottom: 0; display: flex; gap: 12px; align-items: center; justify-content: flex-end; padding: 14px 0 max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--hair); background: var(--paper); }
+.settings.agent .set > label, .settings.agent .set > .row > label { font-weight: 500; }
+.settings .save { position: sticky; bottom: 0; margin-top: 28px; display: flex; gap: 12px; align-items: center; justify-content: flex-end; padding: 14px 0 max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--hair); background: var(--paper); }
 .settings .save .why { flex: 1; margin: 0; font-size: 13.5px; }
 .settings .go { min-width: 96px; background: var(--ink); color: var(--paper); }
 @media (hover: hover) { .settings .go:hover { background: var(--mid); } } @media (hover: none) { .settings .go:active { background: var(--mid); } }
@@ -640,6 +640,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 @media (hover: hover) { .seg input:enabled:not(:checked) + span:hover { color: var(--ink); } }
 
 .profiles .field { margin-top: 0; }
+.meta + .profiles { margin-top: 10px; }
 .profiles .name { display: flex; gap: 8px; align-items: center; }
 .profiles .name input { flex: 1; min-width: 0; }
 .profiles .name input:disabled { padding: 0; border-color: transparent; background: none; font-weight: 500; }

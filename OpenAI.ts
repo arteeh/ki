@@ -174,6 +174,9 @@ export namespace OpenAI {
     if (!config.KEYS.openrouter) {
       throw new Error("Voice needs an OpenRouter key");
     }
+    if (config.VOICE === "") {
+      throw new Error("Voice needs a dictation model");
+    }
     const raw = (audio.type.split(/[/;]/)[1] ?? "webm").replace(/^x-/, "").toLowerCase();
     const format = raw === "mp4" ? "m4a" : raw === "mpeg" ? "mp3" : raw;
     const data = Buffer.from(await audio.arrayBuffer()).toString("base64");

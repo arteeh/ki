@@ -11,7 +11,6 @@ export type Row = {
   key     : string;
   value   : string;
   def     : string;
-  why     : string;
   from    : config.From;
   env     : string;
   web     : boolean;
@@ -59,25 +58,21 @@ export namespace Settings {
       const env = "KI_" + s.key.toUpperCase();
       const from: config.From = process.env[env] !== undefined ? "env" : file[s.key] !== undefined && file[s.key] !== null ? "file" : "default";
       const value = config.config_value(file, s.key);
-      const def = config.config_default(file, s.key);
-      return { key: s.key, value, def: def.value, why: def.why, from, env, web: !s.server_only };
+      return { key: s.key, value, def: config.config_default(file, s.key), from, env, web: !s.server_only };
     });
     const shown = Object.entries(config.VARS).map(([name, env]): Key => {
       const from = config.config_key_from(name, keys);
       const key = from === "env" ? config.KEYS[name] : keys[name] ?? "";
       return { name, env, from, tail: Settings.tail(key) };
     });
-    const env = process.env.KI_PROFILES;
-    const profiles = Settings.profiles(env === undefined ? file.profiles : Settings.parsed(env)) ?? {};
-    return { version: snap.version, ki: VERSION, settings, keys: shown, profiles, profiles_env: env !== undefined, error, none: config.config_none(), lists: config.LISTS, usable: config.config_usable() };
+    const profiles = Settings.shown(config.config_profiles_set(file));
+    return { version: snap.version, ki: VERSION, settings, keys: shown, profiles, profiles_env: process.env.KI_PROFILES !== undefined, error, none: config.config_none(), lists: config.LISTS, usable: config.config_usable() };
   }
 
-  export function parsed(text: string): unknown {
-    try {
-      return JSON.parse(text);
-    } catch {
-      return null;
-    }
+  // the profiles as ki runs them (Config.ts config_profiles), not as this
+  // page may save them (Settings.profiles)
+  export function shown(x: unknown): Record<string, string[]> {
+    return Object.fromEntries(Object.entries(Settings.record(x)).flatMap(([name, list]) => (Array.isArray(list) ? [[name, list.map((m) => String(m).trim())]] : [])));
   }
 
   export function tail(key: string): string {
@@ -250,7 +245,9 @@ export namespace Settings {
       const text = err_why(err).replace(/^config: /, "");
       const key = text.startsWith("profile") ? "profiles" : config.SETTINGS.find((s) => text.startsWith(s.key + " "))?.key;
       const pick = key === "pick" || key === "compactor";
-      const error = pick ? config.config_value(file, key) + " isn't offered by the vendors and models checked: pick another." : key === "vendors" ? "There is no vendor " + text.replace(/^vendors can't offer /, "") + "." : text + ".";
+      const env = pick ? "KI_" + key.toUpperCase() : "";
+      const error = pick && process.env[env] !== undefined ? env + " names " + config.config_value(file, key) + ", which this leaves out: change " + env + " on the server first."
+        : pick ? config.config_value(file, key) + " isn't offered by the vendors and models checked: pick another." : key === "vendors" ? "There is no vendor " + text.replace(/^vendors can't offer /, "") + "." : text + ".";
       return { error, key };
     }
     return null;

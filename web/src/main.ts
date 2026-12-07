@@ -104,6 +104,8 @@ const BACK = $("#import [name=back]", HTMLInputElement);
 
 const P = {
   rec   : null as MediaRecorder | null,
+  // the microphone asked for, not yet given
+  asking: false,
   shown : "",
   frame : 0,
   rows  : true,
@@ -937,21 +939,39 @@ async function mic(): Promise<void> {
     P.rec.stop();
     return;
   }
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
+  if (P.asking) {
+    return;
+  }
+  P.asking = true;
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null).finally(() => (P.asking = false));
   if (stream === null) {
     toast("Ki can't use the microphone.");
     return;
   }
+  const off = () => stream.getTracks().forEach((track) => track.stop());
+  // (it may have gone while the browser asked)
+  const button = $(".mic", HTMLButtonElement);
+  if (P.rec !== null || v.voice === false || document.hidden || button.disabled || !button.checkVisibility()) {
+    off();
+    return;
+  }
   const mimeType = ["audio/webm", "audio/mp4"].find((type) => MediaRecorder.isTypeSupported(type));
-  const rec = new MediaRecorder(stream, { mimeType });
   const parts: Blob[] = [];
-  rec.ondataavailable = (ev) => parts.push(ev.data);
-  rec.onstop = () => {
-    stream.getTracks().forEach((track) => track.stop());
-    P.rec = null;
-    words(new Blob(parts, { type: rec.mimeType }));
-  };
-  rec.start();
+  let rec: MediaRecorder;
+  try {
+    rec = new MediaRecorder(stream, { mimeType });
+    rec.ondataavailable = (ev) => parts.push(ev.data);
+    rec.onstop = () => {
+      off();
+      P.rec = null;
+      words(new Blob(parts, { type: rec.mimeType }));
+    };
+    rec.start();
+  } catch {
+    off();
+    toast("Ki can't use the microphone.");
+    return;
+  }
   P.rec = rec;
   draw(false);
   meter(stream, rec);
@@ -2613,10 +2633,12 @@ function settings_draw(page: Page): void {
   type Prof = { id: number; name: string; list: string[] };
   let next_prof = 1;
   const profs: Prof[] = Object.entries(page.profiles).map(([name, list]) => ({ id: next_prof++, name, list: [...list] }));
-  const blocks = new Map(Html.COMPANIES.map((c) => [c.company, Html.list(row("models")?.value ?? "").filter((m) => Pick.company(m, page.lists) === c.company)]));
+  const blocks_of = () => new Map(Html.COMPANIES.map((c) => [c.company, Html.list(row("models")?.value ?? "").filter((m) => Pick.company(m, page.lists) === c.company)]));
+  const blocks = blocks_of();
   const acked = new Map<number, string>(profs.map((p) => [p.id, p.name]));
   const box = form.querySelector<HTMLElement>(".profiles .field");
-  const names = () => profs.map((p) => p.name.trim()).filter((name) => name !== "");
+  // the profiles a pick can name: each with a name and a model, once
+  const names = () => [...new Set(profs.filter((p) => p.list.length > 0).map((p) => p.name.trim()).filter((name) => name !== ""))];
   const zdr = () => form.querySelector<HTMLInputElement>(`input[name="zdr"]`)?.checked ?? row("zdr")?.value !== "off";
   const voice_zdr = () => form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`)?.checked ?? row("voice_zdr")?.value === "on";
   // a model that can't run while Zero Data Retention is on: OpenRouter's
@@ -2648,7 +2670,8 @@ function settings_draw(page: Page): void {
     }
     const [vendor = "", label = "", effort = "", speed = ""] = value.split(":");
     const m = Pick.model(catalog(), vendor as Vendor, label);
-    return [{ text: label, small: vendor, off: m === undefined, efforts: m?.efforts ?? [], effort, speeds: m?.speeds ?? [], speed }, m === undefined ? "Not available." : ""];
+    const why = m === undefined ? "Not available." : vendor === "openrouter-api" && no_key() ? "No OpenRouter key set." : "";
+    return [{ text: label, small: vendor, off: m === undefined, efforts: m?.efforts ?? [], effort, speeds: m?.speeds ?? [], speed }, why];
   };
   // drawn again only when it changes, its field or effort or speed keeping
   // the focus
@@ -2718,7 +2741,7 @@ function settings_draw(page: Page): void {
           return was !== undefined && was !== p.name ? [[was, p.name] as const] : [];
         });
         const renamed = Object.fromEntries(Html.PICKS.flatMap((k) => {
-          const name = renames.find(([was]) => was === row(k)?.value)?.[1];
+          const name = row(k)?.from === "env" ? undefined : renames.find(([was]) => was === row(k)?.value)?.[1];
           return name ? [[k, name]] : [];
         }));
         body = { profiles: Object.fromEntries(value.map((p) => [p.name, p.list])), set: renamed };
@@ -2758,25 +2781,37 @@ function settings_draw(page: Page): void {
           const input = field(key);
           if (input && input.value.trim() === value) input.value = "";
           if (from) from.outerHTML = Html.key_from(k);
-          warning();
         } else if (from && r && section?.dataset.key === key) {
           from.outerHTML = Html.from_html(r);
         }
       }
+      // what this save changed besides itself, a default that follows the
+      // sign-ins and keys or a pick repaired (Config.ts config_repair), as
+      // the server has it now
       for (const k of Html.PICKS) {
         const input = field(k);
-        const now = row(k)?.value;
-        if (input && now !== undefined && !dirty.has(k) && input.value !== now) {
-          input.value = now;
-          ones_draw();
-        }
+        const r = row(k);
+        if (input === null || r === undefined || dirty.has(k)) continue;
+        input.value = r.value;
+        const from = form.querySelector(`.set.one[data-key="${k}"] > .one-head > .from`);
+        if (from !== null) from.outerHTML = Html.from_html(r);
       }
-      if (key === "models" && !dirty.has("profiles") && JSON.stringify(previous.profiles) !== JSON.stringify(page.profiles)) {
+      if (!dirty.has("vendors")) {
+        const on = Html.list(row("vendors")?.value ?? "");
+        for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="vendors"]`)) b.checked = on.includes(b.value);
+      }
+      const now = blocks_of();
+      if (!dirty.has("models") && [...now].some(([c, models]) => models.join() !== (blocks.get(c) ?? []).join())) {
+        for (const [c, models] of now) blocks.set(c, models);
+        blocks_draw();
+      }
+      if (key !== "profiles" && !dirty.has("profiles") && JSON.stringify(previous.profiles) !== JSON.stringify(page.profiles)) {
         profs.splice(0, profs.length, ...Object.entries(page.profiles).map(([name, list]) => ({ id: next_prof++, name, list: [...list] })));
         acked.clear();
         for (const p of profs) acked.set(p.id, p.name);
         profs_draw();
       }
+      warning();
     }).catch((e: unknown) => {
       if (!form.isConnected) {
         dirty.delete(key);
@@ -2787,7 +2822,7 @@ function settings_draw(page: Page): void {
     });
   };
   const save_profiles = () => {
-    const all = names();
+    const all = profs.map((p) => p.name.trim()).filter((name) => name !== "");
     const twice = new Set(all).size !== all.length;
     if (twice || all.length !== profs.length || profs.some((p) => !p.list.length)) {
       dirty.add("profiles");
@@ -2926,8 +2961,7 @@ function settings_draw(page: Page): void {
     const items: Item[] = key === "voice"
       ? (page.lists.stt ?? []).filter((m) => !voice_zdr() || m.zdr === true).map((m) => ({ value: m.id, text: m.id }))
       : [...names().map((n) => ({ value: n, text: n, small: "Profile" })), ...Html.offered(catalog(), listed("vendors"), listed("models")).map(item)];
-    const title = key === "voice" ? "Dictation" : key === "pick" ? "Chat" : "Compactor";
-    modal("Choose model · " + title, items.map((m) => ({ ...m, taken: m.value === now ? "Chosen" : "" })), key === "voice" && voice_zdr() ? NO_ZDR : NONE, (value) => {
+    modal("Choose model · " + (Html.ONE_FOR[key] ?? key), items.map((m) => ({ ...m, taken: m.value === now ? "Chosen" : "" })), key === "voice" && voice_zdr() ? NO_ZDR : NONE, (value) => {
       const [, , effort = "", speed = ""] = input.value.split(":");
       input.value = key === "voice" || !value.includes(":") ? value : Html.pick_mend([...value.split(":"), effort, speed], catalog(), listed("models"), names());
       save(key, input.value, input.closest<HTMLElement>(".set") ?? undefined);

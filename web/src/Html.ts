@@ -374,11 +374,17 @@ export function notify_html(notify: Notify): string {
   return `<div class="item notify-row"><label for="set-notify">Notifications${note}</label>${button}</div>`;
 }
 
-// the title of a card that holds one model
+// the title of a card that holds one model, and what it's for (its
+// controls' names, its modal's title)
 const ONE: Record<string, string> = {
   pick      : "Chat",
   compactor : "Compactor",
   voice     : "Model",
+};
+export const ONE_FOR: Record<string, string> = {
+  pick      : "Chat",
+  compactor : "Compactor",
+  voice     : "Dictation",
 };
 
 // Models: a card per company (#229, #263), its vendor on or off with its
@@ -432,9 +438,11 @@ function one_html(r: Row): string {
 export type One = { text: string; small: string; off: boolean; efforts: string[]; effort: string; speeds: string[]; speed: string };
 
 export function one_field_html(key: string, o: One | null, locked: boolean): string {
+  const name = ONE_FOR[key] ?? key;
   const shown = o === null ? `<span class="none">Not set</span>` : `<span${o.off ? ` class="off"` : ""}>${esc(o.text)}${o.small === "" ? "" : ` <small>${esc(o.small)}</small>`}</span>`;
-  const field = `<button type="button" class="one-pick" data-one="${esc(key)}"${locked ? " disabled" : ""}>${shown}<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>`;
-  const seg = (part: string, all: string[], on: string) => (all.length < 2 ? "" : `<div class="seg" role="radiogroup" aria-label="${part}">${all.map((x) => `<label><input type="radio" name="${esc(key)}.${part.toLowerCase()}" value="${esc(x)}"${x === on ? " checked" : ""}${locked ? " disabled" : ""}><span>${esc(x)}</span></label>`).join("")}</div>`);
+  const said = name + " model: " + (o === null ? "Not set" : o.text + (o.small === "" ? "" : " " + o.small));
+  const field = `<button type="button" class="one-pick" data-one="${esc(key)}" aria-label="${esc(said)}"${locked ? " disabled" : ""}>${shown}<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>`;
+  const seg = (part: string, all: string[], on: string) => (all.length < 2 ? "" : `<div class="seg" role="radiogroup" aria-label="${esc(name + " " + part.toLowerCase())}">${all.map((x) => `<label><input type="radio" name="${esc(key)}.${part.toLowerCase()}" value="${esc(x)}"${x === on ? " checked" : ""}${locked ? " disabled" : ""}><span>${esc(x)}</span></label>`).join("")}</div>`);
   return field + (o === null ? "" : seg("Effort", o.efforts, o.effort) + seg("Speed", o.speeds, o.speed));
 }
 

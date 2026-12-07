@@ -65,15 +65,7 @@ export const SETTINGS: Setting[] = [
   { key: "after",     def: "",                                  server_only: true },
 ];
 
-const USABLE: Record<Vendor, string> = {
-  "claude-sub"     : "signed in to Claude",
-  "openai-sub"     : "signed in to ChatGPT",
-  "google-sub"     : "signed in to Google",
-  "openrouter-api" : "OpenRouter key set",
-};
-
-const NONE     = "Not signed in and no API key: sign in with `ki serve claude login` (or `ki serve chatgpt login`, `ki serve google login`) on the server, or set an OpenRouter key in Settings";
-const NONE_WHY = "not signed in, no key";
+const NONE = "Not signed in and no API key: sign in with `ki serve claude login` (or `ki serve chatgpt login`, `ki serve google login`) on the server, or set an OpenRouter key in Settings";
 
 export const VARS: Record<string, string> = {
   openrouter : "OPENROUTER_API_KEY",
@@ -145,29 +137,28 @@ function config_env_taken(name: string): string | undefined {
 }
 
 export function config_value(file: Record<string, unknown>, key: string): string {
-  return config_env_value(key) ?? config_str(file[key]) ?? config_default(file, key).value;
+  return config_env_value(key) ?? config_str(file[key]) ?? config_default(file, key);
 }
 
-export function config_default(file: Record<string, unknown>, key: string): { value: string; why: string } {
+export function config_default(file: Record<string, unknown>, key: string): string {
   const def = SETTINGS.find((s) => s.key === key)?.def ?? "";
   if (key === "models") {
-    return { value: config_default_models(), why: "" };
+    return config_default_models();
   }
   if (key !== "vendors" && key !== "pick" && key !== "compactor") {
-    return { value: def, why: "" };
+    return def;
   }
   return key === "vendors" ? config_default_vendors(file, def, config_usable()) : config_default_pick(file, def, config_usable());
 }
 
-function config_default_vendors(file: Record<string, unknown>, def: string, usable: Vendor[]): { value: string; why: string } {
+function config_default_vendors(file: Record<string, unknown>, def: string, usable: Vendor[]): string {
   const named = config_named(file).filter((v) => !usable.includes(v));
-  const whys = [...usable.map((v) => USABLE[v]), ...(named.length === 0 ? [] : [named.join(", ") + " chosen"])];
-  return usable.length + named.length === 0 ? { value: def, why: NONE_WHY } : { value: [...usable, ...named].join(), why: whys.join(", ") };
+  return usable.length + named.length === 0 ? def : [...usable, ...named].join();
 }
 
 // the first model the first vendor that can be asked here offers, at
 // its default effort
-function config_default_pick(file: Record<string, unknown>, def: string, usable: Vendor[]): { value: string; why: string } {
+function config_default_pick(file: Record<string, unknown>, def: string, usable: Vendor[]): string {
   const offered = config_vendors(config_value(file, "vendors"));
   const models = config_models(config_value(file, "models"));
   const catalog = Pick.build(LISTS, models, offered, config_value(file, "zdr") !== "off");
@@ -175,10 +166,9 @@ function config_default_pick(file: Record<string, unknown>, def: string, usable:
   const vendor = order.find((v) => (catalog[v] ?? []).length > 0);
   const model = vendor === undefined ? undefined : catalog[vendor]?.[0];
   if (vendor === undefined || model === undefined) {
-    return { value: def, why: "" };
+    return def;
   }
-  const why = usable.includes(vendor) ? USABLE[vendor] : usable.length === 0 ? NONE_WHY : vendor + " has no sign-in or key here";
-  return { value: [vendor, model.label, model.effort, "slow"].join(":"), why };
+  return [vendor, model.label, model.effort, "slow"].join(":");
 }
 
 // the models of the lists of the plans signed in to here and of the APIs
@@ -194,12 +184,7 @@ function config_models(text: string): string[] {
 
 function config_named(file: Record<string, unknown>): Vendor[] {
   const set = ["pick", "compactor"].map((key) => config_env_value(key) ?? config_str(file[key]) ?? "");
-  let profiles: unknown = file.profiles;
-  try {
-    profiles = process.env.KI_PROFILES === undefined ? profiles : JSON.parse(process.env.KI_PROFILES);
-  } catch {
-    profiles = null;
-  }
+  const profiles = config_profiles_set(file);
   const lists = typeof profiles === "object" && profiles !== null ? Object.values(profiles) : [];
   const falls = lists.flatMap((list: unknown) => (Array.isArray(list) ? list.map(String) : []));
   const named = [...set, ...falls].map((text) => text.split(":")[0].trim());
@@ -242,7 +227,7 @@ export function config_usable(): Vendor[] {
   const chatgpt = field(HARNESSES + "/codex/home/auth.json", "tokens") != null;
   const google = fs.existsSync(HARNESSES + "/agy/home/.ki-signed-in");
   const has: Record<Vendor, boolean> = { "claude-sub": claude, "openai-sub": chatgpt, "google-sub": google, "openrouter-api": KEYS.openrouter !== "" };
-  return (Object.keys(USABLE) as Vendor[]).filter((v) => has[v]);
+  return (Object.keys(has) as Vendor[]).filter((v) => has[v]);
 }
 
 export function config_none(): string | null {
@@ -350,7 +335,7 @@ export function config_make(file: Record<string, unknown>): Made {
   return {
     offer,
     zdr,
-    voice     : config_value(file, "voice").trim() || "openai/gpt-transcribe",
+    voice     : config_value(file, "voice").trim(),
     voice_zdr : config_value(file, "voice_zdr") === "on",
     pick      : config_run("pick", config_value(file, "pick"), offer),
     compactor : config_run("compactor", config_value(file, "compactor"), offer),
@@ -418,6 +403,20 @@ function config_said(text: string): void {
   if (!SAID.has(text)) {
     SAID.add(text);
     console.error(text);
+  }
+}
+
+// the profiles as given: KI_PROFILES's, if set, else config.json's; null:
+// KI_PROFILES is no JSON
+export function config_profiles_set(file: Record<string, unknown>): unknown {
+  const env = process.env.KI_PROFILES;
+  if (env === undefined) {
+    return file.profiles;
+  }
+  try {
+    return JSON.parse(env) as unknown;
+  } catch {
+    return null;
   }
 }
 
@@ -551,10 +550,10 @@ function config_keys(kept: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.keys(VARS).map((name) => [name, ENV_KEYS[name] || kept[name] || ""]));
 }
 
-// dictation can run: a key, and a model that keeps nothing if it must
+// dictation can run: a key, and a model set that keeps nothing if it must
 export function voice_ready(): boolean {
   const stt = LISTS.stt ?? [];
-  return KEYS.openrouter !== "" && (!VOICE_ZDR || stt.length === 0 || stt.some((m) => m.id === VOICE && m.zdr === true));
+  return KEYS.openrouter !== "" && VOICE !== "" && (!VOICE_ZDR || stt.length === 0 || stt.some((m) => m.id === VOICE && m.zdr === true));
 }
 
 export function config_reload(): void {
@@ -603,18 +602,22 @@ export function config_lists(now: Lists, gone: string[]): void {
 
 // what names a model the user no longer has, or a profile no longer there,
 // goes: from each profile, and the pick and compactor, which then are the
-// defaults (#229)
+// defaults (#229). While KI_PROFILES sets the profiles, config.json's,
+// hidden by it, stay as they are, and a pick or compactor may name its
 export function config_repair(file: Record<string, unknown>): Record<string, unknown> {
   const next = { ...file };
   const models = config_models(config_value(next, "models"));
   const has = (text: string) => models.includes(text.split(":")[1]?.trim() ?? "");
-  if (rec(next.profiles)) {
-    next.profiles = Object.fromEntries(Object.entries(next.profiles).map(([name, list]): [string, string[]] => [name, items(list).map(String).filter(has)]).filter(([, list]) => list.length > 0));
+  if (process.env.KI_PROFILES === undefined) {
+    if (rec(next.profiles)) {
+      next.profiles = Object.fromEntries(Object.entries(next.profiles).map(([name, list]): [string, string[]] => [name, items(list).map(String).filter(has)]).filter(([, list]) => list.length > 0));
+    }
+    if (!rec(next.profiles) || Object.keys(next.profiles).length === 0) {
+      delete next.profiles;
+    }
   }
-  const profiles = rec(next.profiles) ? next.profiles : {};
-  if (Object.keys(profiles).length === 0) {
-    delete next.profiles;
-  }
+  const set = config_profiles_set(next);
+  const profiles = rec(set) ? set : {};
   for (const key of ["pick", "compactor"]) {
     const text = config_str(next[key])?.trim() ?? "";
     if (text !== "" && !(text.includes(":") ? has(text) : Object.hasOwn(profiles, text))) {
