@@ -111,14 +111,14 @@ tree.replaceChildren(head, pane, rail);
 const heads = [...head.children] as HTMLElement[], cols = [...pane.children] as HTMLElement[], em = parseFloat(getComputedStyle(tree).fontSize), G = .75 * em, Y = .2 * em, HC = 9 * em;
 const HL = 1.5 * 11.5, HM = .7 * 11.5, PB = .7 * em, calm = matchMedia("(prefers-reduced-motion: reduce)");
 tree.style.setProperty("--card", HC + "px");
-const T = B.length - 1, vt = Math.max(-1, ...V.map((p) => p[0])), seen = new Set(V.map((p) => p.join(".")));
+const T = B.length - 1, seen = new Set(V.map((p) => p.join(".")));
 const has = (l: number, i: number) => (l < 0 ? i < N : B[l][i] === "1"), at = (l: number, i: number) => i * 2 ** Math.max(0, l), len = (l: number) => 2 ** Math.max(0, l);
 const note = document.createElement("p");
 note.className = "note";
 const lo = <T,>(list: ArrayLike<T>, ok: (x: T, j: number) => boolean) => { let a = 0, z = list.length; while (a < z) { const m = (a + z) >> 1; ok(list[m], m) ? (z = m) : (a = m + 1); } return a; };
 const step = () => heads[1].getBoundingClientRect().left - heads[0].getBoundingClientRect().left || 1;
 const got = new Map<string, Got | null>(), shown = new Map<string, Card>();
-let L = vt, plan!: Plan, moving = 0, wait: ReturnType<typeof setTimeout> | undefined, width = 0, started = false, left = 0, done: () => void = () => {}, goal: number | null = null, big: Card | null = null, down = false, vh = 0;
+let L = -1, plan!: Plan, moving = 0, wait: ReturnType<typeof setTimeout> | undefined, width = 0, started = false, left = 0, done: () => void = () => {}, goal: number | null = null, big: Card | null = null, down = false, vh = 0;
 // a slide this close to a level, in px, has all but arrived
 const NEAR = 16;
 const height = (_l: number, _i: number) => HC;
@@ -463,6 +463,9 @@ const show = () => {
       started = true;
       hold(L + 1);
       tree.scrollLeft = (L + 1) * step();
+      draw(bottom(plan, pane.clientHeight));
+      follow(pane, rail);
+      return;
     }
     redo();
   }
