@@ -55,12 +55,14 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { color-scheme: light dark; -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; overflow-anchor: none; overflow-x: clip; -webkit-tap-highlight-color: transparent; }
+html:has(> body.chat) { overflow: hidden; scrollbar-gutter: auto; overscroll-behavior-y: contain; }
 :is(button, header, #list, #pick, .choices, .chip, .mate) { -webkit-user-select: none; user-select: none; }
 [data-go] { -webkit-touch-callout: none; }
 body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; overflow-x: clip; background: var(--paper); color: var(--ink); font: 16px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
 /* the screen's height above the keyboard, whose height over the chat
    keyboard() sets (#226) */
 body { --keys: 0px; --seen: calc(100dvh - var(--keys)); }
+body.chat { height: var(--seen); min-height: 0; overflow: hidden; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 ::selection { background: var(--ink); color: var(--paper); }
@@ -84,7 +86,7 @@ body.solo form button { height: 40px; padding: 0 16px; border-radius: 9px; backg
 body.solo .err { margin: 18px 0 0; color: var(--red); font-size: 14.5px; }
 .sub { margin: 18px 0 0; color: var(--mid); font-size: 14.5px; }
 
-header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 6px; height: var(--head); padding: 0 max(20px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left)); background: var(--paper); border-bottom: 1px solid var(--hair); }
+header { flex: none; position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 6px; height: var(--head); padding: 0 max(20px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left)); background: var(--paper); border-bottom: 1px solid var(--hair); }
 header :is(button, a) { height: 32px; padding: 0 12px; border-radius: 8px; background: var(--block); font-size: 13.5px; font-weight: 500; }
 @media (hover: hover) { header :is(button, a):hover { background: var(--hover); } } @media (hover: none) { header :is(button, a):active { background: var(--hover); } }
 .mark { display: block; width: 26px; height: 26px; background: var(--ink); -webkit-mask: url(/mark.svg) center / contain no-repeat; }
@@ -110,8 +112,6 @@ body.tree header .brain { display: none; }
 body:is(.list, .wide) #list { display: block; }
 body.start.list #list { visibility: hidden; }
 body.list > :is(header, #log) { display: none; }
-body.list footer { background: none; pointer-events: none; }
-body.list footer > :not(#toast) { display: none; }
 #list .head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px; height: var(--head); padding: 0 max(14px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left)); background: var(--paper); border-bottom: 1px solid var(--hair); }
 #list .brand span { display: inline; }
 #list .brand { margin-right: auto; display: flex; align-items: center; gap: 10px; font: 600 20px/1 var(--brand); letter-spacing: -.01em; }
@@ -236,17 +236,17 @@ body.subpage header > .title { display: block; }
   body.wide header > .who { padding-right: 4px; }
   body.wide header > .title { padding: 0; }
   body.wide header > .end { grid-column: 3; justify-self: end; }
-  body.wide :is(#log, #account) { width: min(var(--col), 100% - 48px); }
-  body.wide footer { left: var(--list); padding-left: 24px; padding-right: 24px; }
+  body.wide #account { width: min(var(--col), 100% - 48px); }
+  body.wide #log > :is(.rows, .tail) { width: min(var(--col), 100% - 48px); }
+  body.wide footer { padding-left: 24px; padding-right: 24px; }
+  body.wide:not(.chat) footer { left: var(--list); }
   body.wide .mine { right: max(24px, (100% - var(--list) - var(--col)) / 2); }
   body.wide .down { right: max(24px, (100% - var(--col)) / 2); }
 }
 
-/* 1px past the screen: at a fractional pixel ratio its last row of device
-   pixels showed the chat under it, more or less as it scrolled */
-footer { position: fixed; inset: auto 0 calc(var(--keys) - 1px); z-index: 2; padding: 9px max(20px, env(safe-area-inset-right)) calc(max(14px, env(safe-area-inset-bottom)) + 1px) max(20px, env(safe-area-inset-left)); background: linear-gradient(transparent, var(--paper) 9px); }
-body:is(.account, .tree) footer { background: none; pointer-events: none; }
-body:is(.account, .tree) footer > :not(#toast) { display: none; }
+footer { flex: none; position: relative; z-index: 2; padding: 8px max(20px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left)); background: var(--paper); }
+body:not(.chat) footer { position: fixed; inset: auto 0 var(--keys); background: none; pointer-events: none; }
+body:not(.chat) footer > :not(#toast) { display: none; }
 #pick { width: min(var(--col), 100%); margin: 0 auto 6px; display: flex; align-items: baseline; gap: 6px; font: 12.5px/20px var(--sans); color: var(--mid); }
 /* from the labels' baseline up to the middle of their capitals; where cap
    isn't known, a capital's usual .7em */
@@ -316,12 +316,11 @@ body:is(.account, .tree) footer > :not(#toast) { display: none; }
 .voice span { font: 14px var(--mono); color: var(--mid); font-variant-numeric: tabular-nums; }
 .mine, .down { width: 30px; height: 26px; display: grid; place-items: center; border-radius: 7px; background: var(--block); }
 .mine { position: fixed; top: calc(var(--head) + 6px); right: max(20px, env(safe-area-inset-right), 50% - var(--col) / 2); }
-/* its own layer: in the footer's, showing it moves that layer by a fraction
-   of a device pixel and the composer is drawn another way (#180) */
-.down { position: absolute; bottom: calc(100% - 10px); right: max(20px, env(safe-area-inset-right), 50% - var(--col) / 2); will-change: transform; }
+.down { position: absolute; bottom: calc(100% + 6px); right: max(20px, env(safe-area-inset-right), 50% - var(--col) / 2); }
 @media (hover: hover) { :is(.mine, .down):hover { background: var(--hover); } } @media (hover: none) { :is(.mine, .down):active { background: var(--hover); } }
 :is(.mine, .down) svg { width: 14px; height: 14px; stroke-width: 2.2; }
 #toast { width: fit-content; max-width: min(560px, 100%); margin: 0 auto 10px; padding: 8px 16px; border-radius: 12px; background: var(--ink); color: var(--paper); font-size: 13.5px; pointer-events: auto; }
+body.chat #toast { position: absolute; left: 20px; right: 20px; bottom: calc(100% + 10px); max-width: min(560px, 100% - 40px); margin: 0 auto; }
 #toast button { margin-left: 12px; font-weight: 600; text-decoration: underline; }
 
 [popover] { inset: 60px 20px auto auto; margin: 0; width: 280px; padding: 10px 14px; border: 1px solid var(--hair); border-radius: 14px; color: var(--ink); background: var(--lift); box-shadow: var(--shadow); }
@@ -380,11 +379,8 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 @media (pointer: fine) { #import .phone { display: none; } }
 @media not (pointer: fine) { #import .desk { display: none; } }
 
-/* the footer's height (--foot), less its 1px below the screen and the 12px
-   of the chat it covers, the keyboard's and under()'s; --whole, set on
-   #log alone, restyles nothing in it */
-@property --whole { syntax: "<length>"; inherits: false; initial-value: 0px; }
-#log { width: min(var(--col), 100% - 40px); margin: 0 auto; padding: calc(24px + var(--whole, 0px)) 0 calc(var(--foot, 0px) - 13px + var(--keys) + var(--under, 0px)); flex: 1 0 auto; }
+#log { flex: 1; min-height: 0; overflow-y: auto; overflow-x: clip; overflow-anchor: none; scrollbar-gutter: stable both-edges; padding: 24px 0 12px; }
+#log > :is(.rows, .tail) { width: min(var(--col), 100% - 40px); margin: 0 auto; }
 #log > * > * { margin-block: 14px; }
 .cap { font: italic 14.5px var(--serif); color: var(--mid); }
 
@@ -415,7 +411,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .msg table { border-collapse: collapse; font: 15px/1.45 var(--sans); overflow-wrap: normal; }
 .msg td, .msg th { text-align: left; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--hair); }
 .msg.user { margin-left: auto; width: fit-content; max-width: min(600px, 100% - 48px); padding: 10px 17px; border: 1.25px solid var(--edge); border-radius: 20px 20px 6px 20px; font: 16px/1.55 var(--sans); }
-.msg.user { scroll-margin-top: calc(var(--head) + 66px); }
+.msg.user { scroll-margin-top: 66px; }
 .msg.work { padding: 14px 20px; border: 1.25px solid var(--edge); border-radius: 14px; font: 16px/1.55 var(--sans); }
 .msg.queued { border-style: dotted; }
 .msg.work::before { content: attr(data-who); position: absolute; left: 14px; top: -.75em; padding: 0 6px; background: var(--paper); font: 600 12px/1.5 var(--sans); color: var(--mid); }
@@ -513,11 +509,10 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   :root { --head: 51px; }
   header { padding: 0 14px; }
   .mine, .down { right: 14px; }
-  .down { bottom: calc(100% - 4px); }
   .brand span { display: none; }
   header :is(button, a) { height: 30px; padding: 0 10px; font-size: 13px; }
-  #log { width: calc(100% - 28px); }
-  footer { padding: 9px 14px calc(max(8px, env(safe-area-inset-bottom)) + 1px); }
+  #log > :is(.rows, .tail) { width: calc(100% - 28px); }
+  footer { padding: 8px 14px max(8px, env(safe-area-inset-bottom)); }
   .composer { padding: 5px 5px 5px 16px; }
   #account { width: calc(100% - 28px); padding: 14px 0 48px; }
   [popover] { left: 12px; right: 12px; width: auto; }

@@ -96,6 +96,8 @@ const TREE = "/tree";
 // a screen starts on its own agent's chat, else on the last one opened
 const v = View.view_new(AGENT.exec(location.pathname)?.[1] ?? SUB.exec(location.pathname)?.[1] ?? (location.pathname === TREE ? new URLSearchParams(location.search).get("a") : null) ?? localStorage.getItem(LAST) ?? FIRST);
 
+const LOG = $("#log");
+
 const BOX = $(".composer .field", HTMLElement);
 
 const UPS = new Map<HTMLElement, XMLHttpRequest>();
@@ -127,7 +129,6 @@ const SCROLL = {
   away  : null as Back["away"],
   at    : null as Spot | null,
   wide  : innerWidth,
-  under : 0,
 };
 
 const RENEW = {
@@ -508,43 +509,38 @@ function chat(): void {
     if (keyboard() && Box.box_focused()) {
       Box.box_reveal();
     }
-    under();
+    pick_place();
     draw(true);
   };
   must(visualViewport, "visualViewport").onresize = fit;
-  must(visualViewport, "visualViewport").onscroll = under;
   KEYS?.addEventListener("geometrychange", () => {
     KEYBOARD.over = KEYS.overlaysContent ? KEYS.boundingRect.height : 0;
     fit();
   });
-  document.onscroll = () => {
+  LOG.onscroll = () => {
+    if (LOG.hidden) {
+      return;
+    }
     if (at_end()) {
       SCROLL.end = true;
-    } else if (scrollY < SCROLL.y) {
+    } else if (LOG.scrollTop < SCROLL.y) {
       SCROLL.end = false;
-    } else if (SCROLL.end && !$("#log").hidden) {
-      // short of the end Ki went to, the reader not moving up: Firefox
-      // stopped it short before under() could tell, which going again lets
-      // it do
-      to_end();
     }
-    SCROLL.y = scrollY;
-    SCROLL.at = SCROLL.end || $("#log").hidden ? null : spot();
+    SCROLL.y = LOG.scrollTop;
+    SCROLL.at = SCROLL.end ? null : spot();
     mine_show();
   };
   $(".mine").onclick = mine;
   $(".down").onclick = down;
-  // the chat's rows, not #log, whose room for the footer this sets: one
-  // that changed size here would be seen only after this frame, which the
-  // browser says as a ResizeObserver loop error
   const keep = new ResizeObserver(() => {
-    foot();
+    pick_place();
     if (SCROLL.still) {
       SCROLL.still = false;
-    } else if (SCROLL.end && !$("#log").hidden && !at_end()) {
+    } else if (SCROLL.end && !LOG.hidden && !at_end()) {
       to_end();
     }
   });
+  keep.observe(LOG);
   keep.observe($("#log .rows"));
   keep.observe($("#log .tail"));
   keep.observe($("footer"), { box: "border-box" });
@@ -567,27 +563,11 @@ function chat(): void {
   draw(true);
 }
 
-// the footer's height, which the chat leaves room for (#180); and, while
-// it is at its end, the chat a whole number of pixels high, as the page
-// scrolls by whole pixels: its end stays put as rows come above it, a
-// copy's or not (#185); above the end, what is read stays put instead
-function foot(): void {
-  document.documentElement.style.setProperty("--foot", $("footer").getBoundingClientRect().height + "px");
-  // an open menu goes with its knob, as the keyboard or a turn moves it
+// an open menu goes with its knob, as the keyboard or a turn moves it
+function pick_place(): void {
   const menu = document.querySelector<HTMLElement>("#pick .choices:popover-open");
   if (menu !== null) {
     place(menu.previousElementSibling as HTMLElement);
-  }
-  const log = $("#log");
-  if (!log.hidden && SCROLL.end) {
-    // within a layout unit (1/64 px) of whole is whole: at a fractional
-    // zoom the height measures back a little off each time (#225)
-    const high = log.getBoundingClientRect().height;
-    const off = Math.ceil(high) - high;
-    if (off > 1 / 64 && off < 1 - 1 / 64) {
-      const whole = (parseFloat(log.style.getPropertyValue("--whole")) || 0) + off;
-      log.style.setProperty("--whole", (whole < 1 ? whole : whole - 1) + "px");
-    }
   }
 }
 
@@ -890,12 +870,12 @@ function frames(all = false): void {
 type Spot = { el: Element; share: number };
 
 function spot(): Spot | null {
-  const line = $("header").getBoundingClientRect().bottom;
+  const line = LOG.getBoundingClientRect().top;
   const under = (el: Element): boolean => {
     const box = el.getBoundingClientRect();
     return box.height > 0 && box.bottom > line;
   };
-  let el = [...$("#log").querySelectorAll(".rows > *, .tail > *")].find(under);
+  let el = [...LOG.querySelectorAll(".rows > *, .tail > *")].find(under);
   if (el === undefined) {
     return null;
   }
@@ -910,23 +890,24 @@ function spot(): Spot | null {
   return { el, share: Math.max(0, line - box.top) / box.height };
 }
 
-// a narrower window wraps the text above into more lines, and the page
-// keeps scrollY (html has overflow-anchor: none), so the reader's spot
+// a narrower window wraps the text above into more lines, and the chat
+// keeps scrollTop (#log has overflow-anchor: none), so the reader's spot
 // goes back under the header (#127); at the end, keep sticks to it
 function resized(): void {
   frames(true);
   const at = SCROLL.at;
   const turned = innerWidth !== SCROLL.wide;
   SCROLL.wide = innerWidth;
-  if (!turned || at === null || !at.el.isConnected || SCROLL.end || $("#log").hidden) {
+  if (!turned || at === null || !at.el.isConnected || SCROLL.end || LOG.hidden) {
     return;
   }
   // route() sets body.wide only on WIDE.onchange, after this; until then
   // a .wide body that isn't wide has the list in the flow above the chat
   document.body.classList.toggle("wide", WIDE.matches);
-  const line = $("header").getBoundingClientRect().bottom;
+  const line = LOG.getBoundingClientRect().top;
   const box = at.el.getBoundingClientRect();
-  scrollBy(0, box.top + at.share * box.height - line);
+  LOG.scrollTop += box.top + at.share * box.height - line;
+  SCROLL.y = LOG.scrollTop;
 }
 
 function copied(button: HTMLElement): void {
@@ -1591,7 +1572,7 @@ const EARLIER = new IntersectionObserver((seen) => {
     P.rows = true;
     draw(false);
   }
-}, { rootMargin: "100% 0px 0px 0px" });
+}, { root: LOG, rootMargin: "100% 0px 0px 0px" });
 
 const WATCHED: { el: Element | null; from: number } = { el: null, from: 0 };
 
@@ -1656,11 +1637,12 @@ function paint(): void {
   Box.box_sizes($("#log .tail"));
   $("#log").classList.toggle("still", v.on !== v.agent);
   frames();
-  foot();
+  pick_place();
   const back = RENEW.back === null ? null : document.querySelector<HTMLElement>(`#log [data-a="${RENEW.back.a}"]`);
   if (back !== null && RENEW.back !== null) {
     P.shown = shown;
-    scrollBy(0, back.getBoundingClientRect().top - RENEW.back.top);
+    LOG.scrollTop += back.getBoundingClientRect().top - RENEW.back.top;
+    SCROLL.y = LOG.scrollTop;
     RENEW.back = null;
     SCROLL.end = at_end();
     return;
@@ -1683,7 +1665,8 @@ function paint(): void {
   const rows = [...document.querySelectorAll<HTMLElement>("#log [data-a]")];
   const el = held ?? rows.filter((r) => Number(r.dataset.a) <= at.a).pop();
   if (el !== undefined) {
-    scrollBy(0, el.getBoundingClientRect().top - top);
+    LOG.scrollTop += el.getBoundingClientRect().top - top;
+    SCROLL.y = LOG.scrollTop;
     SCROLL.end = at_end();
   }
 }
@@ -1693,31 +1676,12 @@ function shown_key(): string {
 }
 
 function at_end(): boolean {
-  return innerHeight + scrollY + SCROLL.under >= document.documentElement.scrollHeight - 1;
+  return LOG.clientHeight + LOG.scrollTop >= LOG.scrollHeight - 2;
 }
 
 function to_end(): void {
-  scrollTo(0, document.documentElement.scrollHeight - innerHeight - SCROLL.under);
-}
-
-// Firefox for Android shows a page no further than its toolbar's height
-// short of its end while that toolbar is up: scrolled further, its visual
-// viewport stops above the layout's, the sticky header out of sight. The
-// chat leaves that much more room below, and its end is that much higher
-function under(): void {
-  const vv = must(visualViewport, "visualViewport");
-  const doc = document.documentElement;
-  if ($("#log").hidden || vv.offsetTop >= 0 || innerHeight + scrollY < doc.scrollHeight - 1) {
-    return;
-  }
-  const hid = Math.max(0, Math.ceil(doc.scrollHeight - vv.pageTop - vv.height));
-  if (hid !== SCROLL.under) {
-    SCROLL.under = hid;
-    $("#log").style.setProperty("--under", hid + "px");
-    if (SCROLL.end) {
-      to_end();
-    }
-  }
+  LOG.scrollTop = LOG.scrollHeight - LOG.clientHeight;
+  SCROLL.y = LOG.scrollTop;
 }
 
 function bars(): void {
@@ -1764,14 +1728,15 @@ function bars(): void {
 // the first row under the header; with the rows that hold it (an opened
 // fold, #231), innermost first, each with its top
 function anchor(): { a: number; top: number; held: Array<[HTMLElement, number]> } | null {
+  const rect = LOG.getBoundingClientRect();
   for (const r of document.querySelectorAll<HTMLElement>("#log [data-a]")) {
     const box = r.getBoundingClientRect();
-    if (box.bottom > 60 && r.querySelector("[data-a]") === null) {
+    if (box.bottom > rect.top && r.querySelector("[data-a]") === null) {
       const held: Array<[HTMLElement, number]> = [];
       for (let el: HTMLElement | null = r; el !== null; el = el.parentElement?.closest<HTMLElement>("#log [data-a]") ?? null) {
         held.push([el, el.getBoundingClientRect().top]);
       }
-      return box.top < innerHeight ? { a: Number(r.dataset.a), top: box.top, held } : null;
+      return box.top < rect.bottom ? { a: Number(r.dataset.a), top: box.top, held } : null;
     }
   }
   return null;
@@ -1800,7 +1765,7 @@ function down(): void {
 }
 
 function mine_above(el: HTMLElement): boolean {
-  return el.getBoundingClientRect().top < $("header").getBoundingClientRect().bottom;
+  return el.getBoundingClientRect().top < LOG.getBoundingClientRect().top;
 }
 
 function start(team: View.Mate[]): void {
@@ -2020,7 +1985,7 @@ function route(): void {
   // open at its end, and before the list hides this one, whose page is
   // then too short to keep its place
   if ((!chat || sub !== null) && left && SCROLL.away === null) {
-    SCROLL.away = { y: scrollY, end: SCROLL.end, chat: shown_key() };
+    SCROLL.away = { y: LOG.scrollTop, end: SCROLL.end, chat: shown_key() };
   }
   const agent = AGENT.exec(p)?.[1] ?? sub?.[1] ?? (tree ? new URLSearchParams(location.search).get("a") ?? home() : p === "/" ? home() : v.agent);
   // the chat or subagent page left, none at the start, is kept as it was
@@ -2037,10 +2002,11 @@ function route(): void {
   }
   copy_take();
   P.rows = true;
+  document.body.classList.toggle("chat", chat);
   document.body.classList.toggle("subpage", sub !== null);
   document.body.classList.toggle("wide", WIDE.matches);
   document.body.classList.toggle("list", list);
-  $("#log").hidden = !chat;
+  LOG.hidden = !chat;
   // leaving the chat puts a phone's keyboard down (#221)
   if (tapped() && was !== (chat ? shown_key() : null)) {
     BOX.blur();
@@ -2060,7 +2026,7 @@ function route(): void {
   $("#tree").hidden = !tree;
   const at = location.pathname + location.search + location.hash;
   const same = at === P.at;
-  if (!chat && !same) {
+  if (!same) {
     if (page) {
       $("#account").innerHTML = "";
     }
@@ -2085,9 +2051,9 @@ function route(): void {
     if (SCROLL.end) {
       to_end();
     } else {
-      scrollTo(0, SCROLL.away.y);
+      LOG.scrollTop = SCROLL.away.y;
     }
-    SCROLL.y = scrollY;
+    SCROLL.y = LOG.scrollTop;
     SCROLL.away = null;
   }
   const edit = FORM.exec(p)?.[2];
