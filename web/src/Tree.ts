@@ -373,9 +373,15 @@ const place = (a: Mid | null, p: Plan) => {
 };
 const redo = () => {
   if (!moving) {
-    const a = anchor();
+    const pinned = pane.scrollTop >= Math.min(bottom(plan, vh), bottom(plan, pane.clientHeight)) - 1;
+    const a = pinned ? null : anchor();
     plan = layout(L);
-    draw(place(a, plan));
+    if (pinned) {
+      kept = null;
+      draw(bottom(plan, pane.clientHeight));
+    } else {
+      draw(place(a, plan));
+    }
   }
 };
 const pack = () => {

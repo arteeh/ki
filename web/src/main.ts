@@ -327,7 +327,7 @@ function copy_keep(): void {
   }
   const rows = $("#log").hidden || P.drawn !== shown_key() ? [] : [...document.querySelectorAll<HTMLElement>("#log .rows > [data-a]")];
   const end = rows.at(-1)?.getBoundingClientRect().bottom ?? 0;
-  const top = rows.findLast((r) => r.getBoundingClientRect().top <= end - innerHeight) ?? rows.at(0);
+  const top = rows.findLast((r) => r.getBoundingClientRect().top <= end - LOG.clientHeight) ?? rows.at(0);
   let from = top === undefined ? ids.at(-COPY_PARTS) ?? ids[0] : top === rows[0] ? ids[0] : Number(top.dataset.a);
   const key = COPY + shown_key();
   let msgs: View.Server[] = [];
@@ -417,7 +417,8 @@ function keyboard(): boolean {
   const high = KEYS === undefined ? KEYBOARD.tall - vv.height * vv.scale : KEYBOARD.over;
   const up = KEYBOARD.up;
   KEYBOARD.up = KEYS === undefined ? high > TOOLBAR : high > 0;
-  document.body.style.setProperty("--keys", KEYBOARD.over + "px");
+  const over = KEYS !== undefined ? KEYBOARD.over : KEYBOARD.up ? Math.max(0, document.documentElement.clientHeight - vv.height * vv.scale - vv.offsetTop) : 0;
+  document.body.style.setProperty("--keys", Math.round(over) + "px");
   if (up && !KEYBOARD.up && !DESK.matches && document.hasFocus() && !document.hidden && Box.box_focused()) {
     BOX.blur();
   }
@@ -512,7 +513,15 @@ function chat(): void {
     pick_place();
     draw(true);
   };
-  must(visualViewport, "visualViewport").onresize = fit;
+  const vv = must(visualViewport, "visualViewport");
+  vv.onresize = fit;
+  if (KEYS === undefined) {
+    vv.onscroll = () => {
+      if (KEYBOARD.up) {
+        fit();
+      }
+    };
+  }
   KEYS?.addEventListener("geometrychange", () => {
     KEYBOARD.over = KEYS.overlaysContent ? KEYS.boundingRect.height : 0;
     fit();
@@ -1982,8 +1991,7 @@ function route(): void {
   const left = !$("#log").hidden && v.page === null;
   const was = $("#log").hidden ? null : shown_key();
   // the chat left, as it was: read before chat_to() sets the next chat to
-  // open at its end, and before the list hides this one, whose page is
-  // then too short to keep its place
+  // open at its end, and before hiding #log resets its scroll position
   if ((!chat || sub !== null) && left && SCROLL.away === null) {
     SCROLL.away = { y: LOG.scrollTop, end: SCROLL.end, chat: shown_key() };
   }

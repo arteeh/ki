@@ -62,7 +62,7 @@ body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-dir
 /* the screen's height above the keyboard, whose height over the chat
    keyboard() sets (#226) */
 body { --keys: 0px; --seen: calc(100dvh - var(--keys)); }
-body.chat { height: var(--seen); min-height: 0; overflow: hidden; }
+body.chat { height: var(--seen); min-height: 0; overflow: clip; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 ::selection { background: var(--ink); color: var(--paper); }
@@ -318,6 +318,7 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 :is(.mine, .down) svg { width: 14px; height: 14px; stroke-width: 2.2; }
 #toast { width: fit-content; max-width: min(560px, 100%); margin: 0 auto 10px; padding: 8px 16px; border-radius: 12px; background: var(--ink); color: var(--paper); font-size: 13.5px; pointer-events: auto; }
 body.chat #toast { position: absolute; left: 20px; right: 20px; bottom: calc(100% + 10px); max-width: min(560px, 100% - 40px); margin: 0 auto; }
+body.chat .down:not([hidden]) ~ #toast { bottom: calc(100% + 42px); }
 #toast button { margin-left: 12px; font-weight: 600; text-decoration: underline; }
 
 [popover] { inset: 60px 20px auto auto; margin: 0; width: 280px; padding: 10px 14px; border: 1px solid var(--hair); border-radius: 14px; color: var(--ink); background: var(--lift); box-shadow: var(--shadow); }
