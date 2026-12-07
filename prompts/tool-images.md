@@ -1,1 +1,1 @@
-The {tool} tool returned {images}:
+The {tool} tool returned {images} ({mark}):

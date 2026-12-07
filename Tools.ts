@@ -243,7 +243,7 @@ export namespace Tools {
     const [, key, who, ...rest] = url.pathname.split("/");
     const prefix = url.searchParams.get("prefix") ?? "";
     const drop = url.searchParams.get("drop") ?? "";
-    const hand = Agy.hand(url.searchParams.get("hand") ?? "");
+    const hand = Agy.hand(url.searchParams.get("hand") ?? "", url.pathname);
     const tools = CHATS.get(key);
     const caller = tools?.seats.has(who) === true;
     const msg: unknown = await req.json().catch(() => ({}));

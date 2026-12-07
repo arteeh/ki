@@ -34,11 +34,11 @@ const SUMMARY = "toolSummary";
 const AGENT = "ki";
 
 // the images a tool returns, handed by Ki's MCP server to the live call its
-// URL names (hand=) and sent as a prompt of their own: agy keeps a tool
-// result's image only up to about 10 KB, and puts a bigger one in a file the
-// model never sees (#264); null: the call took none
+// URL names (hand=, on that call's route only) and sent as a prompt of their
+// own: agy keeps a tool result's image only up to about 10 KB, and puts a
+// bigger one in a file the model never sees (#264); null: the call took none
 export type Hand = (tool: string, imgs: Img[], signal: AbortSignal) => Promise<string | null>;
-const HANDS = new Map<string, Hand>();
+const HANDS = new Map<string, { route: string; hand: Hand }>();
 
 // how long the tool's result waits for agy to queue that prompt, so the
 // model sees the images before it answers
@@ -110,7 +110,8 @@ type Fence = { ch: string; len: number };
 // calls (searches: true), reasoning text (mind), whether it thinks, whether agy
 // spoke, whether session/prompt is in flight, structured quota meta,
 // per-step context-boundary tracking for untagged ACP usage_update events,
-// and the notes put in tool results whose images were handed (Hand)
+// and the notes put in tool results whose images were handed (Hand), each
+// till the result that has it is shown
 type Turn = {
   ask           : Ask;
   emit          : Emit;
@@ -239,8 +240,9 @@ export namespace Agy {
     return server + "?" + new URLSearchParams({ prefix: "mcp_" + MCP + "_", drop: SUMMARY, hand }).toString();
   }
 
-  export function hand(key: string): Hand | undefined {
-    return HANDS.get(key);
+  export function hand(key: string, route: string): Hand | undefined {
+    const h = HANDS.get(key);
+    return h?.route === route ? h.hand : undefined;
   }
 
   // and its session, with Ki's tools if it has a server (Agy.mcp)
@@ -541,17 +543,21 @@ export namespace Agy {
       };
       // (sent alongside the prompt as a steer is: agy takes it before the
       // model's next step)
-      HANDS.set(key, async (tool, imgs, signal) => {
+      const hand: Hand = async (tool, imgs, signal) => {
         if (closed || why !== null || signal.aborted) {
           return null;
         }
         const images = imgs.length === 1 ? "an image" : imgs.length + " images";
-        send([{ text: Prompts.prompt("tool-images", { tool, images }), mark: false, imgs }]);
+        const mark = crypto.randomUUID().slice(0, 8);
+        send([{ text: Prompts.prompt("tool-images", { tool, images, mark }), mark: false, imgs }]);
         await Promise.race([Machine.nap(HAND_WAIT, signal), finished, halted]).catch(() => {});
-        const note = Prompts.prompt("tool-images-next", { images });
+        const note = Prompts.prompt("tool-images-next", { images, mark });
         t.handed.add(note);
         return note;
-      });
+      };
+      if (ask.server !== "") {
+        HANDS.set(key, { route: new URL(ask.server).pathname, hand });
+      }
       send(tail);
       steer.wake = kick;
       if (ask.steer?.pending() === true) {
@@ -1012,7 +1018,7 @@ export namespace Agy {
           return;
         }
         t.tools.delete(id);
-        const said = list(content).map((c) => text_of(get(get(c, "content"), "text"))).join("\n").trim() || text_of(get(u, "rawOutput"));
+        const said = list(content).map((c) => text_of(get(get(c, "content"), "text"))).join("\n").trim() || text_of(get(u, "rawOutput")).trim();
         const shown = Agy.unhanded(t, said);
         const text = shown !== "" ? shown : search ? "Done. Google gives no details of what it found." : "(no output shown)";
         t.on({ $: "Entry", kind: "echo", text: (status === "failed" ? "error: " : "") + text, of: id });
@@ -1025,11 +1031,15 @@ export namespace Agy {
     }
   }
 
-  // a tool's result as the tool gave it: without the note that its images
-  // were handed (Hand), as no later turn sees them
+  // a tool's result as the tool gave it: without the note Ki put at its end
+  // that its images were handed (Hand), as no later turn sees them
   export function unhanded(t: Turn, said: string): string {
     const note = [...t.handed].find((n) => said === n || said.endsWith("\n" + n));
-    return note === undefined ? said : said.slice(0, -note.length).trimEnd();
+    if (note === undefined) {
+      return said;
+    }
+    t.handed.delete(note);
+    return said.slice(0, -note.length).trimEnd();
   }
 
   // agy's list of models, as the Google AI plan signed in has them: each

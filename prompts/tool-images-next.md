@@ -1,1 +1,1 @@
-[{images} in the next message]
+[{images} in the next message ({mark})]
