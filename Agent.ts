@@ -1,5 +1,5 @@
 import { AskAI, type Ask, type Block, type Flight, type Try, type End, type Event, type Img, type Kind } from "./AskAI.ts";
-import { OpenAI } from "./OpenAI.ts";
+import { OpenAI, type MediaCache } from "./OpenAI.ts";
 import { Limit } from "./Limit.ts";
 import { live_push, type At, type Live } from "./View.ts";
 import { Machine, type Spec } from "./Machine.ts";
@@ -63,7 +63,7 @@ export type Wire<S, E> = {
   idle    : number;
   url     : string;
   headers : (key: string, ask: Ask) => Record<string, string>;
-  body    : (ask: Ask, items: Item[], tools: Tool[]) => unknown;
+  body    : (ask: Ask, items: Item[], tools: Tool[], cache: MediaCache) => Promise<unknown>;
   start   : (ask: Ask, items: Item[]) => S;
   read    : (st: S, ev: E, on: Emit) => boolean;
   begun   : (ev: E) => boolean;
@@ -125,45 +125,50 @@ export namespace Agent {
     const tools = await Agent.server(run);
     const parts = [...ask.blocks, ...(ask.handoff ?? [])].filter((b) => b.text !== "");
     const items: Item[] = [{ $: "User", parts }];
-    while (!signal.aborted) {
-      const step = await Agent.step(wire, run, key, () => wire.body(ask, items, tools), items);
-      Agent.entries_queued_till_started(step).forEach(on);
-      if (step.stop === "down" || step.stop === "lost" || step.stop === "fail") {
-        end.text ||= step.refusal?.say ?? Agent.said(step.why);
-        end.why = step.why;
-        end.long = step.stop !== "lost" && TOO_LONG.test(step.why);
-        end.stop = step.stop;
-        end.off = step.off;
-        end.cap = step.quota === true ? "credit" : step.limits === undefined ? undefined : "rate";
-        end.until = step.refusal?.until;
-        end.limits = step.limits;
-        return;
-      }
-      items.push({ $: "Turn", out: step.out });
-      const backs: Back[] = [];
-      for (const use of step.uses) {
+    const media: MediaCache = new Map();
+    try {
+      while (!signal.aborted) {
+        const step = await Agent.step(wire, run, key, () => wire.body(ask, items, tools, media), items);
+        Agent.entries_queued_till_started(step).forEach(on);
+        if (step.stop === "down" || step.stop === "lost" || step.stop === "fail") {
+          end.text ||= step.refusal?.say ?? Agent.said(step.why);
+          end.why = step.why;
+          end.long = step.stop !== "lost" && TOO_LONG.test(step.why);
+          end.stop = step.stop;
+          end.off = step.off;
+          end.cap = step.quota === true ? "credit" : step.limits === undefined ? undefined : "rate";
+          end.until = step.refusal?.until;
+          end.limits = step.limits;
+          return;
+        }
+        items.push({ $: "Turn", out: step.out });
+        const backs: Back[] = [];
+        for (const use of step.uses) {
+          if (signal.aborted) {
+            return;
+          }
+          end.acted = true;
+          on({ $: "Start", of: use.id });
+          const out = await Agent.use(run, tools, use);
+          on({ $: "Entry", kind: "echo", text: (out.fail ? "error: " : "") + out.text, of: use.id, imgs: out.imgs });
+          backs.push({ id: use.id, out });
+        }
         if (signal.aborted) {
           return;
         }
-        end.acted = true;
-        on({ $: "Start", of: use.id });
-        const out = await Agent.use(run, tools, use);
-        on({ $: "Entry", kind: "echo", text: (out.fail ? "error: " : "") + out.text, of: use.id, imgs: out.imgs });
-        backs.push({ id: use.id, out });
+        if (backs.length === 0) {
+          end.ok   = true;
+          end.text = step.entries.filter((e) => e.kind === "reply").map((e) => e.text).join("\n\n");
+          return;
+        }
+        items.push({ $: "Back", backs });
       }
-      if (signal.aborted) {
-        return;
-      }
-      if (backs.length === 0) {
-        end.ok   = true;
-        end.text = step.entries.filter((e) => e.kind === "reply").map((e) => e.text).join("\n\n");
-        return;
-      }
-      items.push({ $: "Back", backs });
+    } finally {
+      media.clear();
     }
   }
 
-  export async function step<S, E>(wire: Wire<S, E>, run: Doing, key: string, make: () => unknown, items: Item[]): Promise<Step> {
+  export async function step<S, E>(wire: Wire<S, E>, run: Doing, key: string, make: () => Promise<unknown>, items: Item[]): Promise<Step> {
     const signal = run.abort.signal;
     const model = run.ask.model;
     const seat = Agent.seat(run.ask);
@@ -173,7 +178,11 @@ export namespace Agent {
         await Agent.give_way(seat, signal);
         const seen: Live[] = [];
         await Agent.steered(run.ask, items);
-        const got = await Agent.unless_stopped(Agent.request(wire, run, key, make(), items, seen), signal);
+        const body = await Agent.unless_stopped(make(), signal);
+        if (body === null) {
+          return Agent.fail("stopped", seen);
+        }
+        const got = await Agent.unless_stopped(Agent.request(wire, run, key, body, items, seen), signal);
         if (got === null) {
           return Agent.fail("stopped", seen);
         }

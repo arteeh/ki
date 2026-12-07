@@ -213,8 +213,7 @@ WEB["/tree"]     = WEB["/"];
 WEB["/new"]      = WEB["/"];
 Object.assign(WEB, HEADS);
 
-const MEDIA_ATTACH_MAX = 20 * 1024 * 1024;
-const MEDIA_ATTACH_COUNT = 10;
+const MEDIA_DISCOVER_MAX = 100;
 const MEDIA_ATTACH: ReadonlyMap<string, { kind: Modality; type: string }> = new Map([
   ["mp4",  { kind: "video", type: "video/mp4" }],
   ["m4v",  { kind: "video", type: "video/mp4" }],
@@ -224,12 +223,6 @@ const MEDIA_ATTACH: ReadonlyMap<string, { kind: Modality; type: string }> = new 
   ["mov",  { kind: "video", type: "video/quicktime" }],
   ["wav",  { kind: "audio", type: "audio/wav" }],
   ["mp3",  { kind: "audio", type: "audio/mpeg" }],
-  ["ogg",  { kind: "audio", type: "audio/ogg" }],
-  ["oga",  { kind: "audio", type: "audio/ogg" }],
-  ["opus", { kind: "audio", type: "audio/ogg" }],
-  ["m4a",  { kind: "audio", type: "audio/mp4" }],
-  ["aac",  { kind: "audio", type: "audio/aac" }],
-  ["weba", { kind: "audio", type: "audio/webm" }],
   ["pdf",  { kind: "file",  type: "application/pdf" }],
 ]);
 
@@ -701,7 +694,7 @@ namespace Chat {
     const server = Tools.at(chat.tools, chat.who);
     chat.eye = Chat.eye(mem, from);
     chat.socks.forEach((sock) => Chat.show(chat, sock));
-    const media = Main.media_cap(says.flatMap((say) => say.media ?? []));
+    const media = says.flatMap((say) => say.media ?? []);
     const blocks = [...view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(chat.leader), { text: Prompts.prompt("turn") + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs), ...(media.length > 0 ? { media } : {}) }];
     const model = chat.pick.model;
     const talking = snap.talk !== null;
@@ -1322,7 +1315,7 @@ namespace Chat {
         Main.team_soon();
       },
       again  : () => false,
-      ask    : (_, take) => Chat.sub_ask(chat, sub(), take().find((m) => m.note !== undefined)),
+      ask    : (_, take) => Chat.sub_ask(chat, sub(), take()),
       ended  : (_, end) => {
         Sub.ended(sub(), end);
         return end.ok;
@@ -1397,16 +1390,19 @@ namespace Chat {
 
   // a chat's subagents share one prompt and one cache ("sub"): what is
   // each one's own, its name and folder, comes after the view
-  export function sub_ask(chat: Chat, sub: Sub<Msg>, start?: Msg): Asked {
+  export function sub_ask(chat: Chat, sub: Sub<Msg>, msgs: Msg[]): Asked {
+    const start = msgs.find((m) => m.note !== undefined);
     const log = Memory.agent(chat.mem, sub.name) ?? [];
     const before = start === undefined ? log : log.filter((root) => root.i < start.id);
     const after = start === undefined ? "" : Memory.agent_text(log.filter((root) => root.i >= start.id));
-    const history = { text: Prompts.prompt("sub-folder", { Name: sub.name }) + "\n\n" + Memory.agent_text(before) + "\n\n", mark: true };
+    const taken = new Set(msgs.filter((m) => m.note === undefined).flatMap((m) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k)));
+    const media = log.filter((root) => taken.has(root.i)).flatMap((root) => Main.media_in(root.text));
+    const history = { text: Prompts.prompt("sub-folder", { Name: sub.name }) + "\n\n" + Memory.agent_text(before) + "\n\n", mark: true, ...(after === "" && media.length > 0 ? { media } : {}) };
     const agent = Team.get(chat.id);
     const own = agent === null ? "" : Prompts.prompt("sub-prompt", { prompt: Team.prompt(agent) });
     const starter = start?.note === undefined ? [] : [{ text: AskAI.labeled({ text: start.note, imgs: [], from: Prompts.sender("ki") }), mark: false }];
     // (what is at work changes by the minute: it goes after the cached chat)
-    const blocks = [...sub.view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), history, Tools.at_work(chat.tools, sub.name), ...starter, ...(after === "" ? [] : [{ text: after, mark: false }])];
+    const blocks = [...sub.view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), history, Tools.at_work(chat.tools, sub.name), ...starter, ...(after === "" ? [] : [{ text: after, mark: false, ...(media.length > 0 ? { media } : {}) }])];
     const used = (tokens: number, by: Pick, at?: number) => {
       if (Number.isFinite(tokens) && tokens > 0) {
         sub.used[Chat.used_key(by)] = { tokens: Math.round(tokens), at: Math.min(Math.max(0, at ?? sub.bytes), sub.bytes) };
@@ -2591,7 +2587,7 @@ namespace Main {
     const out: Media[] = [];
     const seen = new Set<string>();
     for (const [, , label, url] of Md.md_pasted(text)) {
-      if (out.length >= MEDIA_ATTACH_COUNT) {
+      if (out.length >= MEDIA_DISCOVER_MAX) {
         break;
       }
       const [base, query = ""] = url.split("?");
@@ -2604,38 +2600,10 @@ namespace Main {
       if (file === null || seen.has(file)) {
         continue;
       }
-      let size = 0;
-      try {
-        const st = fs.statSync(file);
-        if (!st.isFile()) {
-          continue;
-        }
-        size = st.size;
-      } catch {
-        continue;
-      }
-      if (size <= 0 || size > MEDIA_ATTACH_MAX) {
-        continue;
-      }
       seen.add(file);
       const qname = query === "" ? "" : media_name(new URLSearchParams(query).get("name") ?? "");
       const name = qname || label.trim() || path.basename(file);
       out.push({ path: file, name, type: info.type, kind: info.kind });
-    }
-    return out;
-  }
-
-  export function media_cap(list: Media[]): Media[] {
-    const out: Media[] = [];
-    const seen = new Set<string>();
-    for (const m of list) {
-      if (out.length >= MEDIA_ATTACH_COUNT) {
-        break;
-      }
-      if (!seen.has(m.path)) {
-        seen.add(m.path);
-        out.push(m);
-      }
     }
     return out;
   }
