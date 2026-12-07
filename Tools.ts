@@ -1,5 +1,6 @@
 import type { Block } from "./AskAI.ts";
 import type { Out } from "./Agent.ts";
+import { Agy, type Hand } from "./Agy.ts";
 import * as config from "./Config.ts";
 import { Limit } from "./Limit.ts";
 import { INT, JOB, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
@@ -242,6 +243,7 @@ export namespace Tools {
     const [, key, who, ...rest] = url.pathname.split("/");
     const prefix = url.searchParams.get("prefix") ?? "";
     const drop = url.searchParams.get("drop") ?? "";
+    const hand = Agy.hand(url.searchParams.get("hand") ?? "");
     const tools = CHATS.get(key);
     const caller = tools?.seats.has(who) === true;
     const msg: unknown = await req.json().catch(() => ({}));
@@ -269,7 +271,7 @@ export namespace Tools {
         return new Response(null, { status: 202 });
       }
       const no = { error: { code: -32601, message: "no method " + String(method) } };
-      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop).then(
+      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hand).then(
         (result) => (result === null ? no : { result }),
         (err: unknown) => ({ error: { code: -32603, message: err_why(err) } }),
       );
@@ -284,8 +286,9 @@ export namespace Tools {
 
   // prefix: what the caller puts before each tool's name for the model,
   // in the same NAME_MOST characters (#190); drop: an argument the caller
-  // adds to every call of its own (Antigravity's toolSummary)
-  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = ""): Promise<object | null> {
+  // adds to every call of its own (Antigravity's toolSummary); hand: where
+  // a tool's images go instead of its result (Antigravity's, #264)
+  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hand?: Hand): Promise<object | null> {
     switch (method) {
       case "initialize": {
         const protocolVersion = params.protocolVersion ?? "2025-06-18";
@@ -310,8 +313,11 @@ export namespace Tools {
         Mcp.used(tools.mcp);
         const no: Out = { text: "No tool " + name + ".", fail: true };
         const out = has ? await Tools.call(tools, who, name, args, signal, id) : mcp !== null ? await Mcp.call(tools.mcp, mcp, name, args, signal) : no;
-        const imgs = (out.imgs ?? []).map((img) => ({ type: "image", data: img.data, mimeType: img.type }));
-        return { content: [{ type: "text", text: out.text }, ...imgs], isError: out.fail };
+        const imgs = out.imgs ?? [];
+        const note = imgs.length === 0 || hand === undefined ? null : await hand(name, imgs, signal);
+        const text = note === null ? out.text : out.text === "" ? note : out.text + "\n" + note;
+        const parts = note === null ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
+        return { content: [{ type: "text", text }, ...parts], isError: out.fail };
       }
       case "ping": {
         return {};

@@ -8,8 +8,10 @@ import { CONTROL, type Order } from "./server.ts";
 // answering as the fake server says (server.ts agy), Ki's tools called
 // through Ki's MCP server as agy calls them; `agy acp --login` takes any
 // code. Its shapes are agy 1.5.13's (seen 2026-11-20 on a real Google AI
-// Pro plan) and agy 1.5.21's quota warning text + end_turn shape (seen
-// 2026-12-03, #249); other errors' words are the fake's own
+// Pro plan), agy 1.5.21's quota warning text + end_turn shape (seen
+// 2026-12-03, #249) and its tool result images (seen 2026-12-06, #264):
+// one over about 10 KB is put in a file, the model given only its path;
+// other errors' words are the fake's own
 
 type Rpc = { jsonrpc: "2.0"; id?: number; method?: string; params?: unknown; result?: unknown; error?: { code: number; message: string } };
 
@@ -26,6 +28,7 @@ const MODELS: Array<[string, string, string[]]> = [
 ];
 const LEVEL: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" };
 const ROOM = 1048576;
+const INLINE = 10240;
 
 type Live = { id: number; steers: unknown[]; cancel: () => void };
 
@@ -202,6 +205,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
         return;
       }
       const results: string[] = [];
+      const seen: unknown[] = [];
       for (const [name, input] of order.calls) {
         if (stop.signal.aborted) {
           send({ id: live.id, result: { stopReason: "cancelled", usage } });
@@ -227,7 +231,11 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
         const call = { toolCallId: callId, name: "mcp_ki_" + name, args: raw, kind: "other", title: "Run mcp_ki_" + name, rawInput: raw };
         update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
         const out = await mcp(s.mcp, "tools/call", { name, arguments: raw });
-        const text = list(get(out, "content")).map((c) => str(get(c, "text")) ?? "").join("\n");
+        const parts = list(get(out, "content"));
+        const kept = parts.filter((c) => get(c, "type") === "image" && (str(get(c, "data")) ?? "").length * 0.75 <= INLINE);
+        const files = parts.filter((c) => get(c, "type") === "image" && !kept.includes(c)).map((_, k) => "[Resource offloaded to file://" + s.cwd + "/.system_generated/steps/" + callId + "/media_" + k + ".png]");
+        const text = [...parts.filter((c) => get(c, "type") === "text").map((c) => str(get(c, "text")) ?? ""), ...files].join("\n");
+        seen.push(...kept);
         update(sessionId, { sessionUpdate: "tool_call_update", status: get(out, "isError") === true ? "failed" : "completed", ...call, content: [{ type: "content", content: { type: "text", text } }] });
         history.push(name + " " + JSON.stringify(args), text);
         results.push(text);
@@ -241,7 +249,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
         return;
       }
       const steered = take_steers();
-      step_parts = steered.parts;
+      step_parts = [...seen, ...steered.parts];
       latest = [...results, ...steered.texts].join("\n");
     }
   } finally {

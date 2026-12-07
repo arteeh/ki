@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Subprocess } from "bun";
-import { AskAI, type Ask, type Block, type End, type Event, type Say, type Try } from "./AskAI.ts";
+import { AskAI, type Ask, type Block, type End, type Event, type Img, type Say, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import { Limit } from "./Limit.ts";
@@ -13,6 +13,7 @@ import { err_why } from "./Err.ts";
 import { get, list, rec, str, text_of } from "./Json.ts";
 import { Gone, json_rpc, Refused, type Msg, type Peer } from "./JsonRpc.ts";
 import { Machine } from "./Machine.ts";
+import * as Prompts from "./Prompts.ts";
 import { VERSION } from "./Update.ts";
 
 // the Google AI plan (google-sub, #202): Google's own Antigravity CLI as an
@@ -31,6 +32,17 @@ const MCP = "ki";
 const SUMMARY = "toolSummary";
 
 const AGENT = "ki";
+
+// the images a tool returns, handed by Ki's MCP server to the live call its
+// URL names (hand=) and sent as a prompt of their own: agy keeps a tool
+// result's image only up to about 10 KB, and puts a bigger one in a file the
+// model never sees (#264); null: the call took none
+export type Hand = (tool: string, imgs: Img[], signal: AbortSignal) => Promise<string | null>;
+const HANDS = new Map<string, Hand>();
+
+// how long the tool's result waits for agy to queue that prompt, so the
+// model sees the images before it answers
+const HAND_WAIT = 100;
 
 // agy's tools Ki's agent keeps: web search only (#182), none for a call
 // without searches; the three it may keep anyway are harmless (#202
@@ -96,8 +108,9 @@ type Fence = { ch: string; len: number };
 // a call's: released reply text (words), current line and markdown fence state,
 // held tail that may still be a standalone terminal quota warning, open tool
 // calls (searches: true), reasoning text (mind), whether it thinks, whether agy
-// spoke, whether session/prompt is in flight, structured quota meta, and
-// per-step context-boundary tracking for untagged ACP usage_update events
+// spoke, whether session/prompt is in flight, structured quota meta,
+// per-step context-boundary tracking for untagged ACP usage_update events,
+// and the notes put in tool results whose images were handed (Hand)
 type Turn = {
   ask           : Ask;
   emit          : Emit;
@@ -124,6 +137,7 @@ type Turn = {
   last_at       : number;
   missed_step   : boolean;
   steered_at    : number | null;
+  handed        : Set<string>;
 };
 
 function fence_open(line: string): Fence | null {
@@ -219,11 +233,21 @@ export namespace Agy {
     }
   }
 
-  // and its session, with Ki's tools if it has a server
+  // Ki's MCP server for a call: its tools named as agy names them, agy's
+  // toolSummary left out, their images handed to the call (Hand)
+  export function mcp(server: string, hand: string): string {
+    return server + "?" + new URLSearchParams({ prefix: "mcp_" + MCP + "_", drop: SUMMARY, hand }).toString();
+  }
+
+  export function hand(key: string): Hand | undefined {
+    return HANDS.get(key);
+  }
+
+  // and its session, with Ki's tools if it has a server (Agy.mcp)
   export async function open(system: string, server: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt?: Promise<never>): Promise<Session> {
     const s = await Agy.start(system, search, heard, say, halt);
     try {
-      const mcpServers = server === "" ? [] : [{ type: "http", name: MCP, url: server + "?" + new URLSearchParams({ prefix: "mcp_" + MCP + "_", drop: SUMMARY }).toString(), headers: [] }];
+      const mcpServers = server === "" ? [] : [{ type: "http", name: MCP, url: server, headers: [] }];
       const made = await Promise.race([s.peer.call<unknown>("session/new", { cwd: s.dir, mcpServers }), halt ?? new Promise<never>(() => {})]);
       return Object.assign(s, { id: str(get(made, "sessionId")) ?? "", models: made, tier: text_of(get(get(get(get(made, "_meta"), "antigravity"), "tier"), "name")) });
     } catch (err) {
@@ -347,7 +371,7 @@ export namespace Agy {
   // step from agy's start on, it ends
   export async function call(ask: Ask, blocks: Block[], extra: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steer: { wake: () => void }, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
     const start_at = ask.context?.at() ?? 0;
-    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, steered_at: null };
+    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, steered_at: null, handed: new Set() };
     let timer: Timer | undefined;
     let why: "quiet" | "stop" | null = null;
     let closed = false;
@@ -376,9 +400,10 @@ export namespace Agy {
     const prefix = blocks.slice(0, split).map((b) => b.text).join("");
     const tail = [...blocks.slice(split), ...extra];
     const system = prefix === "" ? OpenAI.system(ask) : OpenAI.system(ask) + "\n\n" + prefix;
+    const key = crypto.randomUUID();
     let s: Session | null = null;
     try {
-      s = await Agy.open(system, ask.server, ask.searches > 0, (m) => {
+      s = await Agy.open(system, ask.server === "" ? "" : Agy.mcp(ask.server, key), ask.searches > 0, (m) => {
         Agy.update(t, m);
         arm(IDLE);
       }, undefined, halted);
@@ -514,6 +539,19 @@ export namespace Agy {
           run_drain();
         }
       };
+      // (sent alongside the prompt as a steer is: agy takes it before the
+      // model's next step)
+      HANDS.set(key, async (tool, imgs, signal) => {
+        if (closed || why !== null || signal.aborted) {
+          return null;
+        }
+        const images = imgs.length === 1 ? "an image" : imgs.length + " images";
+        send([{ text: Prompts.prompt("tool-images", { tool, images }), mark: false, imgs }]);
+        await Promise.race([Machine.nap(HAND_WAIT, signal), finished, halted]).catch(() => {});
+        const note = Prompts.prompt("tool-images-next", { images });
+        t.handed.add(note);
+        return note;
+      });
       send(tail);
       steer.wake = kick;
       if (ask.steer?.pending() === true) {
@@ -572,6 +610,7 @@ export namespace Agy {
       }
       return Agy.failed(ask, err);
     } finally {
+      HANDS.delete(key);
       closed = true;
       t.prompting = false;
       steer.wake = () => {};
@@ -973,7 +1012,8 @@ export namespace Agy {
           return;
         }
         t.tools.delete(id);
-        const shown = list(content).map((c) => text_of(get(get(c, "content"), "text"))).join("\n").trim() || text_of(get(u, "rawOutput"));
+        const said = list(content).map((c) => text_of(get(get(c, "content"), "text"))).join("\n").trim() || text_of(get(u, "rawOutput"));
+        const shown = Agy.unhanded(t, said);
         const text = shown !== "" ? shown : search ? "Done. Google gives no details of what it found." : "(no output shown)";
         t.on({ $: "Entry", kind: "echo", text: (status === "failed" ? "error: " : "") + text, of: id });
         t.fresh();
@@ -983,6 +1023,13 @@ export namespace Agy {
         return;
       }
     }
+  }
+
+  // a tool's result as the tool gave it: without the note that its images
+  // were handed (Hand), as no later turn sees them
+  export function unhanded(t: Turn, said: string): string {
+    const note = [...t.handed].find((n) => said === n || said.endsWith("\n" + n));
+    return note === undefined ? said : said.slice(0, -note.length).trimEnd();
   }
 
   // agy's list of models, as the Google AI plan signed in has them: each
