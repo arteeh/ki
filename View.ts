@@ -90,6 +90,7 @@ type ChatSet = {
 type ServerSays = {
   agent?    : string;
   thinking? : boolean;
+  voice?    : boolean;
   build?    : string;
   skills?   : Slash[];
 };
@@ -628,8 +629,8 @@ export function view_copy(v: View, from: number): Server[] {
   const last = parts.at(-1);
   const end = last === undefined ? 0 : last[0] + last[1];
   const notes = Object.fromEntries([...v.asides].filter(([at]) => at === end || Object.hasOwn(whole, at)));
-  const { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, skills } = v;
-  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, skills };
+  const { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, voice, skills } = v;
+  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, voice, skills };
   return [{ $: "state", agent: v.agent, ...state }, { $: "know", nodes, whole, notes }, { $: "view", parts, turn: v.turn }, { $: "live", live: copy_live(v.live, thinking !== false) }];
 }
 
@@ -676,7 +677,7 @@ export function view_adopt(v: View, copy: Server[]): void {
   if (v.held !== "" || made.held !== v.agent) {
     return;
   }
-  for (const k of [...CHAT, "vendors", "models", "profiles", "catalog", "efforts", "thinking", "skills"] as const) {
+  for (const k of [...CHAT, "vendors", "models", "profiles", "catalog", "efforts", "thinking", "voice", "skills"] as const) {
     Object.assign(v, { [k]: made[k] });
   }
   v.held = v.agent;

@@ -508,7 +508,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 @media (hover: none) { #viewer :is(.prev, .next) { display: none; } }
 @media (prefers-reduced-motion: reduce) { #viewer.ease .stage img { transition: none; } }
 
-#account { width: min(var(--col), 100% - 40px); margin: 0 auto; padding: 18px 0 64px; font-size: 15px; }
+#account { width: min(var(--col), 100% - 40px); margin: 0 auto; padding: 20px 0 64px; font-size: 14.5px; }
 
 @media (width < 640px) {
   :root { --head: 51px; }
@@ -520,25 +520,26 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   #log { width: calc(100% - 28px); }
   footer { padding: 9px 14px calc(max(8px, env(safe-area-inset-bottom)) + 1px); }
   .composer { padding: 5px 5px 5px 16px; }
-  #account { width: calc(100% - 28px); }
+  #account { width: calc(100% - 28px); padding: 14px 0 48px; }
   [popover] { left: 12px; right: 12px; width: auto; }
   #timers { width: auto; }
 }
-#account section { padding: 22px 0; border-top: 1px solid var(--hair); }
-#account > section:first-child, #account > form:first-child > section:first-child { border-top: 0; padding-top: 4px; }
-#account h2 { margin: 0 0 14px; font: 600 12px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--mid); }
+#account section { margin-top: 28px; padding-top: 28px; border-top: 1px solid var(--hair); }
+#account > section:first-child, #account > form:first-child > section:first-child, #account > .owned:first-child > form > section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+#account h2 { margin: 0 0 16px; font: 600 18px/1.3 var(--sans); letter-spacing: -.01em; color: var(--ink); }
+#account h3 { margin: 24px 0 12px; font: 600 15px/1.3 var(--sans); color: var(--ink); }
+#account h2 + h3 { margin-top: 0; }
 #account section > p { margin: 0 0 10px; }
 #account section > p:last-child { margin-bottom: 0; }
-.chip { flex: none; display: inline-grid; place-items: center; height: 36px; padding: 0 14px; border-radius: 9px; background: var(--block); font: 500 14px var(--sans); color: var(--ink); text-decoration: none; }
+.chip { flex: none; display: inline-grid; place-items: center; height: 36px; padding: 0 14px; border-radius: 8px; background: var(--block); font: 500 13.5px var(--sans); color: var(--ink); text-decoration: none; }
 @media (hover: hover) { .chip:hover { background: var(--hover); } } @media (hover: none) { .chip:active { background: var(--hover); } }
 .chip.red { color: var(--red); }
-.item { display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 12px 0; }
-.item + .item { border-top: 1px solid var(--hair); }
-#account .item :is(p, label) { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+.item { display: flex; gap: 16px; align-items: center; justify-content: space-between; min-height: 36px; padding: 4px 0; }
+#account .item :is(p, label) { margin: 0; font-weight: 400; overflow-wrap: anywhere; }
 #account .item label { flex: 1; min-width: 0; cursor: pointer; }
 #account .item:has(.switch:disabled) label { cursor: default; }
-#account .chip { min-width: 96px; }
-.item small { display: block; font-size: 13.5px; font-weight: 400; color: var(--mid); overflow-wrap: anywhere; }
+#account .chip { min-width: 84px; }
+.item small { display: block; font-size: 13px; font-weight: 400; color: var(--mid); overflow-wrap: anywhere; }
 .switch { appearance: none; -webkit-appearance: none; position: relative; flex: none; display: inline-block; width: 42px; height: 24px; margin: 0; padding: 0; border: 1px solid var(--frame); border-radius: 999px; background: var(--block); cursor: pointer; transition: background-color .16s ease, border-color .16s ease; }
 .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--mid); transition: transform .16s ease, background-color .16s ease; }
 .switch:is(:checked, [aria-checked="true"]) { background: var(--ink); border-color: var(--ink); }
@@ -569,88 +570,114 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 @keyframes gone { to { opacity: 0; } }
 @keyframes hold { to { visibility: visible; } }
 
-#account .mcp > .sub { margin: 0; font-size: 13.5px; }
-.owned > .sub { margin: 0 0 14px; padding-top: 22px; border-top: 1px solid var(--hair); font-size: 13.5px; }
-.settings > section > .sub { margin: 0 0 4px; font-size: 13.5px; }
-.set { padding: 14px 0; }
-.set + .set { border-top: 1px solid var(--hair); }
-.set label { display: block; font-weight: 500; }
-.set label small { display: block; margin-top: 2px; font-size: 13.5px; font-weight: 400; color: var(--mid); }
+.muted { margin: 0; font-size: 14px; color: var(--mid); }
+.meta { margin: 0; font-size: 12.5px; color: var(--mid); }
+#account section.general { display: flex; flex-direction: column; gap: 6px; }
+#account .notify-slot:empty { display: none; }
+#account .mcp { display: flex; flex-direction: column; gap: 6px; }
+#account .archived .item + .item { margin-top: 8px; }
+#account .foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--hair); }
+#account .foot .ver { font-size: 13px; color: var(--mid); }
+
 .settings code { font: .88em var(--mono); background: var(--block); border-radius: 5px; padding: .1em .35em; overflow-wrap: anywhere; }
-.set .field { margin-top: 8px; }
-.set .field :where(input:not([type=checkbox]), select, textarea) { box-sizing: border-box; width: 100%; height: 40px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 9px; background: var(--paper); color: var(--ink); font: 16px var(--sans); }
+.set label { display: block; font-weight: 400; }
+.set label small { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: var(--mid); }
+.set .field { margin-top: 6px; }
+.set .field :where(input:not([type=checkbox]), textarea) { box-sizing: border-box; width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 8px; background: var(--paper); color: var(--ink); font: 14.5px var(--sans); }
 .set .field textarea { display: block; height: auto; padding: 9px 10px; line-height: 20px; resize: vertical; }
-.set .field :where(input:not([type=checkbox]), select, textarea):focus { outline: 2px solid var(--ink); outline-offset: -1px; }
-.set .four { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
-.set .row { display: flex; gap: 16px; align-items: center; justify-content: space-between; }
+.set .field :where(input:not([type=checkbox]), textarea):focus { outline: 2px solid var(--ink); outline-offset: -1px; }
+.set .row { display: flex; gap: 16px; align-items: center; justify-content: space-between; min-height: 36px; }
 .set .row label { flex: 1; min-width: 0; cursor: pointer; }
-.set .opt { display: flex; gap: 12px; align-items: center; justify-content: space-between; font-weight: 500; cursor: pointer; }
+.set .opt { display: flex; gap: 12px; align-items: center; justify-content: space-between; cursor: pointer; }
 .set .opt:has(.switch:disabled) { cursor: default; }
 .set .from:empty { display: none; }
-.set > .label { margin: 0; font-weight: 500; }
-/* a company's block of models (#229, #263): its vendor switch on the header,
-   then its sign-in or key, then its list */
-.blocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 20px; }
-.blocks > .set.block { border-top: 0; padding-top: 8px; }
-@media (width < 640px) { .blocks > .set.block + .set.block { border-top: 1px solid var(--hair); } }
-.set.block > .label { font-size: 13px; font-weight: 600; letter-spacing: .02em; color: var(--mid); }
-.set.block > .from, .set.block .set .from { margin-top: 2px; }
-.set.block .set { padding: 2px 0 0; border: 0; }
-.set.block .set.key label { display: none; }
-.set.block .set .field { margin-top: 2px; }
-.set.block .set .field input { height: 32px; font-size: 14px; }
-.set.block .zdr { margin-top: 6px; }
-.set.block .mlist { margin: 6px 0; }
-.set.block .mlist li { min-height: 30px; font-size: 14.5px; }
-.set.block .mlist :is(.grip, .out) { width: 28px; height: 28px; font-size: 15px; }
-.set.block .madd { height: 32px; font-size: 14px; }
-.set .from { margin: 6px 0 0; font-size: 13px; color: var(--mid); }
-.set .reset { margin-left: 4px; padding: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; cursor: pointer; }
-.set .err { margin: 6px 0 0; font-size: 13.5px; }
+.set .from { font-size: 12.5px; color: var(--mid); }
+.set .reset { margin-left: 6px; padding: 0; background: none; font: inherit; color: var(--ink); text-decoration: underline; cursor: pointer; }
+.set .err { margin: 6px 0 0; font-size: 13px; }
 .set .err, .settings .why, .owned > .why { color: var(--red); }
-.settings .warn { color: var(--red); font-size: 13.5px; }
-.settings .warn:empty { display: none; }
-.set .err:empty, .settings .why:empty { display: none; }
+.settings .warn { margin: 8px 0 0; color: var(--red); font-size: 13px; }
+.card .warn { margin: 2px 0 0; }
+.settings .warn:empty, .set .err:empty, .settings .why:empty { display: none; }
+
+.settings.agent .set + .set { margin-top: 16px; }
+.settings.agent .set > label { font-weight: 500; }
 .settings .save { position: sticky; bottom: 0; display: flex; gap: 12px; align-items: center; justify-content: flex-end; padding: 14px 0 max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--hair); background: var(--paper); }
 .settings .save .why { flex: 1; margin: 0; font-size: 13.5px; }
 .settings .go { min-width: 96px; background: var(--ink); color: var(--paper); }
 @media (hover: hover) { .settings .go:hover { background: var(--mid); } } @media (hover: none) { .settings .go:active { background: var(--mid); } }
 .settings .go:disabled { opacity: .4; }
-@media (width < 640px) {
-  .set .four { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .set .four > :last-child:nth-child(odd) { grid-column: 1 / -1; }
-}
-.profiles .prof { padding: 10px 0; }
-.profiles .prof:first-child { padding-top: 0; }
-.profiles .prof + .prof { border-top: 1px solid var(--hair); }
+
+.cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px; }
+@media (width < 640px) { .cards { grid-template-columns: minmax(0, 1fr); } }
+.card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--hair); border-radius: 10px; background: var(--paper); }
+.card-head { font-weight: 500; color: var(--ink); }
+.card .set.key .field { margin-top: 0; }
+.card .set.key .from { margin-top: 6px; }
+.card .zdr .opt { font-size: 14px; color: var(--ink); }
+.card .mwrap { display: flex; flex-direction: column; gap: 8px; }
+
+/* a card's one model: a field that opens the model modal, then its
+   effort and speed when it has a choice of them */
+.set.one { display: flex; flex-direction: column; gap: 8px; }
+.one-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-weight: 500; }
+.onewrap { display: flex; flex-direction: column; gap: 8px; }
+.one-pick { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 8px; background: var(--paper); font-size: 14px; text-align: left; }
+.one-pick > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.one-pick small { margin-left: 4px; color: var(--mid); font-size: 12.5px; }
+.one-pick .off { color: var(--soft); text-decoration: line-through; }
+.one-pick .none { color: var(--mid); }
+.one-pick svg { flex: none; width: 16px; height: 16px; color: var(--mid); }
+.one-pick:disabled { cursor: default; opacity: .6; }
+@media (hover: hover) { .one-pick:enabled:hover { background: var(--hover); } } @media (hover: none) { .one-pick:enabled:active { background: var(--hover); } }
+.seg { display: flex; padding: 2px; border-radius: 8px; background: var(--block); }
+.seg label { flex: 1; min-width: 0; }
+.seg input { position: absolute; opacity: 0; pointer-events: none; }
+.seg span { display: grid; place-items: center; height: 28px; padding: 0 4px; border-radius: 6px; font: 500 12.5px var(--sans); color: var(--mid); cursor: pointer; white-space: nowrap; }
+.seg input:checked + span { background: var(--lift); color: var(--ink); box-shadow: 0 0 0 1px var(--frame); }
+.seg input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: -2px; }
+.seg:has(input:disabled) { opacity: .6; }
+.seg input:disabled + span { cursor: default; }
+@media (hover: hover) { .seg input:enabled:not(:checked) + span:hover { color: var(--ink); } }
+
+.profiles .field { margin-top: 0; }
 .profiles .name { display: flex; gap: 8px; align-items: center; }
 .profiles .name input { flex: 1; min-width: 0; }
-.profiles .pdel { height: 40px; }
-/* a list of models, a block's or a profile's: dragged by its grip */
-.mlist { margin: 8px 0; padding: 0; list-style: none; }
-.mlist li { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px; background: var(--paper); }
+.profiles .name input:disabled { padding: 0; border-color: transparent; background: none; font-weight: 500; }
+#account .profiles .pdel { height: 36px; min-width: 0; padding: 0 12px; }
+.profiles .pnew { margin-top: 12px; }
+
+.mlist { margin: 0; padding: 0; list-style: none; }
+.mlist li { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 2px 0; font-size: 14px; background: var(--paper); }
 .mlist li + li { border-top: 1px solid var(--hair); }
-.mlist li.drag { border-radius: 9px; background: var(--hover); }
+.mlist li.drag { border-radius: 8px; background: var(--hover); }
 .mlist li.off > span { color: var(--soft); text-decoration: line-through; }
-.mlist li > span { flex: 1; overflow-wrap: anywhere; }
-.mlist li small { color: var(--mid); font-size: 13px; }
-.mlist :is(.grip, .out) { flex: none; width: 36px; height: 36px; border-radius: 8px; color: var(--mid); font-size: 18px; }
+.mlist li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mlist li small { margin-left: 4px; color: var(--mid); font-size: 12.5px; }
+.mlist :is(.grip, .out) { flex: none; width: 30px; height: 30px; border-radius: 7px; color: var(--mid); font-size: 16px; }
 .mlist .grip { cursor: grab; touch-action: none; }
 @media (hover: hover) { .mlist :is(.grip, .out):is(:hover, :focus-visible) { background: var(--hover); color: var(--ink); } } @media (hover: none) { .mlist :is(.grip, .out):is(:active, :focus-visible) { background: var(--hover); color: var(--ink); } }
-.set .field .madd, .set .madd, .profiles .pnew { box-sizing: border-box; width: 100%; height: 40px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 9px; background: var(--paper); color: var(--ink); font: 16px var(--sans); }
-@media (hover: hover) { .set .field :is(.madd, .pnew):hover, .set .madd:hover { background: var(--hover); } } @media (hover: none) { .set .field :is(.madd, .pnew):active, .set .madd:active { background: var(--hover); } }
+.madd { box-sizing: border-box; width: 100%; height: 34px; padding: 0 12px; border-radius: 8px; background: var(--block); color: var(--ink); font: 500 13.5px var(--sans); }
+@media (hover: hover) { .madd:hover { background: var(--hover); } } @media (hover: none) { .madd:active { background: var(--hover); } }
+
 .models-dialog { width: min(440px, calc(100vw - 32px)); max-height: min(580px, 85dvh); padding: 18px; border: 1px solid var(--frame); border-radius: 14px; background: var(--paper); color: var(--ink); }
 .models-dialog[open] { display: flex; flex-direction: column; gap: 12px; }
 .models-dialog::backdrop { background: rgb(0 0 0 / .4); }
 .models-dialog .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.models-dialog h2 { margin: 0; font-size: 18px; }
+.models-dialog h2 { margin: 0; font-size: 17px; }
 .models-dialog input { flex: none; padding: 10px; border: 1px solid var(--frame); border-radius: 8px; background: var(--paper); color: inherit; font: inherit; font-size: 16px; }
 .models-dialog .model-results { overflow-y: auto; overscroll-behavior: contain; }
 .models-dialog .model-results button { display: block; width: 100%; padding: 10px; min-height: 44px; text-align: left; color: inherit; overflow-wrap: anywhere; }
 .models-dialog .model-results button:is(:hover, :focus-visible):enabled { background: var(--hover); }
 .models-dialog .model-results button:disabled { color: var(--soft); }
-.profiles .pnew { margin-top: 6px; }
-@media (pointer: coarse) { .mlist :is(.grip, .out), .set.block .mlist :is(.grip, .out) { width: 44px; height: 44px; } .set.block .mlist li { min-height: 44px; } .set .field .madd, .set .madd, .set.block .madd, .set.block .set .field input, .profiles .name input, .profiles .pdel, .profiles .pnew { height: 44px; } .set.block .opt, .set .row { min-height: 44px; } }
+.models-dialog .model-results small { margin-left: 4px; color: var(--mid); font-size: 12.5px; }
+
+@media (pointer: coarse) {
+  .mlist :is(.grip, .out) { width: 44px; height: 44px; }
+  .mlist li { min-height: 44px; }
+  .madd, .one-pick, .set .field input:not([type=checkbox]), #account .profiles .pdel, .chip { height: 44px; }
+  .seg span { height: 36px; }
+  .item, .set .row, .set .opt { min-height: 44px; }
+}
 
 body.tree { height: 100dvh; } html:has(> body.tree) { overscroll-behavior-y: contain; }
 #tree { flex: 1; min-height: 0; display: flex; flex-direction: column; }

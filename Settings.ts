@@ -19,9 +19,9 @@ export type Row = {
 
 export type Key = { name: string; env: string; from: config.From; tail: string };
 
-// lists: the vendors' lists of models (#229); usable: the routes signed in
-// to or with a key
-export type Page = { version: string; ki: string; settings: Row[]; keys: Key[]; profiles: Record<string, string[]> | null; error: string | null; none: string | null; lists: Lists; usable: Vendor[] };
+// profiles_env: KI_PROFILES sets the profiles; lists: the vendors' lists of
+// models (#229); usable: the routes signed in to or with a key
+export type Page = { version: string; ki: string; settings: Row[]; keys: Key[]; profiles: Record<string, string[]>; profiles_env: boolean; error: string | null; none: string | null; lists: Lists; usable: Vendor[] };
 
 type Out = { status: number; body: object; saved: string[]; wrote: boolean };
 
@@ -67,8 +67,17 @@ export namespace Settings {
       const key = from === "env" ? config.KEYS[name] : keys[name] ?? "";
       return { name, env, from, tail: Settings.tail(key) };
     });
-    const profiles = process.env.KI_PROFILES !== undefined ? null : Settings.profiles(file.profiles) ?? {};
-    return { version: snap.version, ki: VERSION, settings, keys: shown, profiles, error, none: config.config_none(), lists: config.LISTS, usable: config.config_usable() };
+    const env = process.env.KI_PROFILES;
+    const profiles = Settings.profiles(env === undefined ? file.profiles : Settings.parsed(env)) ?? {};
+    return { version: snap.version, ki: VERSION, settings, keys: shown, profiles, profiles_env: env !== undefined, error, none: config.config_none(), lists: config.LISTS, usable: config.config_usable() };
+  }
+
+  export function parsed(text: string): unknown {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
   }
 
   export function tail(key: string): string {

@@ -1983,7 +1983,7 @@ namespace Chat {
     const queue: Queued[] = run.queue.filter(({ q }) => q.kind !== "note").map(({ q }) => ({ kind: q.kind, text: shown(q.text.slice(q.lead ?? 0)) }));
     const sent = run.sent.flatMap(({ m }) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k));
     const bg = Tools.bg(chat.tools, (agent) => agent === chat.who || chat.subs.has(agent) || chat.gone.has(agent));
-    return { $: "state", agent: chat.id, busy: run.busy || Chat.has_deferred_turn(chat), wait: Chat.waits(chat), pick: chat.pick, ...config.OFFER, importing, limit: run.limit, queue, sent, sums: Chat.sums(chat), again: chat.mem.again, timers, mcp, talk, bg, build: BUILD, thinking: config.THINKING, skills: Tools.slashes(chat.tools) };
+    return { $: "state", agent: chat.id, busy: run.busy || Chat.has_deferred_turn(chat), wait: Chat.waits(chat), pick: chat.pick, ...config.OFFER, importing, limit: run.limit, queue, sent, sums: Chat.sums(chat), again: chat.mem.again, timers, mcp, talk, bg, build: BUILD, thinking: config.THINKING, voice: config.voice_ready(), skills: Tools.slashes(chat.tools) };
   }
 
   export function sums(chat: Chat): Sums | null {

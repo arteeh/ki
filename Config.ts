@@ -551,6 +551,12 @@ function config_keys(kept: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.keys(VARS).map((name) => [name, ENV_KEYS[name] || kept[name] || ""]));
 }
 
+// dictation can run: a key, and a model that keeps nothing if it must
+export function voice_ready(): boolean {
+  const stt = LISTS.stt ?? [];
+  return KEYS.openrouter !== "" && (!VOICE_ZDR || stt.length === 0 || stt.some((m) => m.id === VOICE && m.zdr === true));
+}
+
 export function config_reload(): void {
   const file = config_file();
   const made = config_make(file);
