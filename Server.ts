@@ -5,7 +5,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import type { ServerWebSocket } from "bun";
 import type { Out as Done } from "./Agent.ts";
-import { AskAI, type Asked, type Block, type Call, type End, type Event, type Kind, type Parked, type Said, type Vendor } from "./AskAI.ts";
+import { AskAI, type Asked, type Block, type Call, type End, type Event, type Kind, type Media, type Parked, type Said, type Vendor } from "./AskAI.ts";
 import { call_parse, call_text, report_read, tool_name } from "./Call.ts";
 import { Sub, type How, type Role, type Row as SubRow, type Spawn, type Told } from "./Sub.ts";
 import { Disk } from "./Disk.ts";
@@ -15,7 +15,7 @@ import { Memory, type Msg as Log, type Pair, type Room, type Root, type Share } 
 import { OpenAI } from "./OpenAI.ts";
 import { Owner } from "./Owner.ts";
 import { Catalog } from "./Catalog.ts";
-import { Pick } from "./Pick.ts";
+import { Pick, type Modality } from "./Pick.ts";
 import { ACTIVE_MS, Push } from "./Push.ts";
 import { Reap } from "./Reap.ts";
 import { Settings } from "./Settings.ts";
@@ -212,6 +212,26 @@ WEB["/settings"] = WEB["/"];
 WEB["/tree"]     = WEB["/"];
 WEB["/new"]      = WEB["/"];
 Object.assign(WEB, HEADS);
+
+const MEDIA_ATTACH_MAX = 20 * 1024 * 1024;
+const MEDIA_ATTACH_COUNT = 10;
+const MEDIA_ATTACH: ReadonlyMap<string, { kind: Modality; type: string }> = new Map([
+  ["mp4",  { kind: "video", type: "video/mp4" }],
+  ["m4v",  { kind: "video", type: "video/mp4" }],
+  ["webm", { kind: "video", type: "video/webm" }],
+  ["mpeg", { kind: "video", type: "video/mpeg" }],
+  ["mpg",  { kind: "video", type: "video/mpeg" }],
+  ["mov",  { kind: "video", type: "video/quicktime" }],
+  ["wav",  { kind: "audio", type: "audio/wav" }],
+  ["mp3",  { kind: "audio", type: "audio/mpeg" }],
+  ["ogg",  { kind: "audio", type: "audio/ogg" }],
+  ["oga",  { kind: "audio", type: "audio/ogg" }],
+  ["opus", { kind: "audio", type: "audio/ogg" }],
+  ["m4a",  { kind: "audio", type: "audio/mp4" }],
+  ["aac",  { kind: "audio", type: "audio/aac" }],
+  ["weba", { kind: "audio", type: "audio/webm" }],
+  ["pdf",  { kind: "file",  type: "application/pdf" }],
+]);
 
 // an agent's pages: /a/<id>, /a/<id>/edit, /a/<id>/s/<Name> (a subagent's chat)
 const AGENT_PAGE = /^\/a\/[a-z0-9]{1,16}(\/edit|\/s\/[A-Za-z]{2,40})?$/;
@@ -681,7 +701,8 @@ namespace Chat {
     const server = Tools.at(chat.tools, chat.who);
     chat.eye = Chat.eye(mem, from);
     chat.socks.forEach((sock) => Chat.show(chat, sock));
-    const blocks = [...view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(chat.leader), { text: Prompts.prompt("turn") + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs) }];
+    const media = Main.media_cap(says.flatMap((say) => say.media ?? []));
+    const blocks = [...view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(chat.leader), { text: Prompts.prompt("turn") + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs), ...(media.length > 0 ? { media } : {}) }];
     const model = chat.pick.model;
     const talking = snap.talk !== null;
     const session = snap.id;
@@ -772,7 +793,9 @@ namespace Chat {
     const { kind, text } = Memory.at(mem, a);
     const sender = Memory.at(mem, a).from;
     const from = kind === "user" ? Prompts.sender("user") : kind !== "work" ? Prompts.sender("ki") : sender !== undefined ? Team.get(sender)?.name ?? Prompts.sender("agent") : text.startsWith(JOB) ? Prompts.sender("job") : text.startsWith("[Timer ") ? Prompts.sender("timer") : report_read(text)?.name ?? Prompts.sender("timer");
-    return { ...Memory.say(mem, a, b), from };
+    const say = Memory.say(mem, a, b);
+    const media = Main.media_in(say.text);
+    return { ...say, ...(media.length > 0 ? { media } : {}), from };
   }
 
   export function told(mem: Memory, m: Msg, from: number): Said {
@@ -1289,7 +1312,10 @@ namespace Chat {
         Main.team_soon();
         return msg;
       },
-      say    : (say) => ({ ...say, from: say.text.startsWith(JOB) ? Prompts.sender("job") : Chat.name(chat) || "Ki" }),
+      say    : (say) => {
+        const media = Main.media_in(say.text);
+        return { ...say, ...(media.length > 0 ? { media } : {}), from: say.text.startsWith(JOB) ? Prompts.sender("job") : Chat.name(chat) || "Ki" };
+      },
       queued : (run) => {
         Memory.agent_held(chat.mem, run.name, run.queue.filter((x) => x.q.starts === undefined).map((x) => x.q.text));
         Chat.change(chat);
@@ -2559,6 +2585,59 @@ namespace Main {
       }
     }
     return null;
+  }
+
+  export function media_in(text: string): Media[] {
+    const out: Media[] = [];
+    const seen = new Set<string>();
+    for (const [, , label, url] of Md.md_pasted(text)) {
+      if (out.length >= MEDIA_ATTACH_COUNT) {
+        break;
+      }
+      const [base, query = ""] = url.split("?");
+      const ext = base.slice(base.lastIndexOf(".") + 1).toLowerCase();
+      const info = MEDIA_ATTACH.get(ext);
+      if (info === undefined) {
+        continue;
+      }
+      const file = Main.stored(base);
+      if (file === null || seen.has(file)) {
+        continue;
+      }
+      let size = 0;
+      try {
+        const st = fs.statSync(file);
+        if (!st.isFile()) {
+          continue;
+        }
+        size = st.size;
+      } catch {
+        continue;
+      }
+      if (size <= 0 || size > MEDIA_ATTACH_MAX) {
+        continue;
+      }
+      seen.add(file);
+      const qname = query === "" ? "" : media_name(new URLSearchParams(query).get("name") ?? "");
+      const name = qname || label.trim() || path.basename(file);
+      out.push({ path: file, name, type: info.type, kind: info.kind });
+    }
+    return out;
+  }
+
+  export function media_cap(list: Media[]): Media[] {
+    const out: Media[] = [];
+    const seen = new Set<string>();
+    for (const m of list) {
+      if (out.length >= MEDIA_ATTACH_COUNT) {
+        break;
+      }
+      if (!seen.has(m.path)) {
+        seen.add(m.path);
+        out.push(m);
+      }
+    }
+    return out;
   }
 
   // an uploaded picture, kept in the agent's own store: /media/<id>/<name>

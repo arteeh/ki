@@ -1,7 +1,9 @@
-import type { Ask, Img } from "./AskAI.ts";
+import * as fs from "node:fs";
+import type { Ask, Img, Media } from "./AskAI.ts";
 import { Agent, type Emit, type Entry, type Item, type Step, type Tool, type Use, type Wire } from "./Agent.ts";
 import * as config from "./Config.ts";
 import { get, str, text_of } from "./Json.ts";
+import { Pick, type Modality } from "./Pick.ts";
 
 type Content = { type: string; text?: string; refusal?: string };
 
@@ -21,6 +23,7 @@ type State = { res: Res | null; error: Fail };
 // schema makes a tool with no strict strict, every argument required, and a
 // model then fills one it would leave out (#207)
 const LOOSE = ["zoom", "spawn", "schedule"];
+const VIDEO_MIMES = new Set(["video/mp4", "video/webm", "video/mpeg"]);
 
 export namespace OpenAI {
 
@@ -34,6 +37,7 @@ export namespace OpenAI {
     const system = { role: "developer", content: [{ type: "input_text", text: OpenAI.system(ask) }] };
     const reasoning = ask.effort === "" && ask.minds !== true ? undefined : { effort: ask.effort === "" ? undefined : ask.effort, summary: ask.minds === true ? "auto" : undefined };
     const sid = OpenAI.session(ask);
+    const modalities = ask.vendor === "openrouter-api" ? Pick.modalities(ask, config.OFFER.catalog) : [];
     return {
       model            : ask.model,
       stream           : true,
@@ -44,7 +48,7 @@ export namespace OpenAI {
       prompt_cache_key : sid,
       cache_control    : { type: "ephemeral", ttl: "1h" },
       provider         : config.ZDR ? { zdr: true } : undefined,
-      input            : [system, ...items.flatMap(OpenAI.input)],
+      input            : [system, ...items.flatMap((item) => OpenAI.input(item, modalities))],
     };
   }
 
@@ -56,10 +60,14 @@ export namespace OpenAI {
     return "ki-" + Bun.hash(JSON.stringify([ask.chat, ask.agent === true, ask.who])).toString(36);
   }
 
-  export function input(item: Item): unknown[] {
+  export function input(item: Item, modalities: Modality[]): unknown[] {
     switch (item.$) {
       case "User": {
-        const content = item.parts.flatMap((p) => [{ type: "input_text", text: p.text }, ...(p.imgs ?? []).map(OpenAI.image)]);
+        const content = item.parts.flatMap((p) => [
+          { type: "input_text", text: p.text },
+          ...(p.imgs ?? []).map(OpenAI.image),
+          ...(p.media ?? []).flatMap((m) => OpenAI.media(m, modalities)),
+        ]);
         return [{ role: "user", content }];
       }
       case "Turn": {
@@ -72,6 +80,40 @@ export namespace OpenAI {
         });
       }
     }
+  }
+
+  export function media(m: Media, modalities: Modality[]): unknown[] {
+    if (!modalities.includes(m.kind)) {
+      return [];
+    }
+    const format = m.kind === "audio" ? (m.type === "audio/wav" ? "wav" : m.type === "audio/mpeg" ? "mp3" : null) : null;
+    if (m.kind === "audio" && format === null) {
+      return [];
+    }
+    const video = m.kind === "video" ? (m.type === "video/quicktime" ? "video/mov" : VIDEO_MIMES.has(m.type) ? m.type : null) : null;
+    if (m.kind === "video" && video === null) {
+      return [];
+    }
+    if (m.kind === "file" && m.type !== "application/pdf") {
+      return [];
+    }
+    let data: Buffer;
+    try {
+      data = fs.readFileSync(m.path);
+    } catch {
+      return [];
+    }
+    if (data.length === 0) {
+      return [];
+    }
+    const b64 = data.toString("base64");
+    if (m.kind === "audio" && format !== null) {
+      return [{ type: "input_audio", input_audio: { data: b64, format } }];
+    }
+    if (m.kind === "video" && video !== null) {
+      return [{ type: "input_video", video_url: "data:" + video + ";base64," + b64 }];
+    }
+    return [{ type: "input_file", filename: m.name, file_data: "data:application/pdf;base64," + b64 }];
   }
 
   export function image(img: Img): unknown {

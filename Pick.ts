@@ -11,11 +11,13 @@ export type Pick = {
 
 export type Move = "model" | "effort" | "speed";
 
+export type Modality = "audio" | "video" | "file";
+
 // efforts: its own levels, as its vendor names them, in its order; effort:
 // the one its vendor uses when a request names none; input: the most
 // tokens a request's input may hold, the room the context meter measures;
 // known: a list has it (else what it offers is UNKNOWN's, till one does)
-type Model = { label: string; id: string; speeds: string[]; efforts: string[]; effort: string; input: number; known: boolean };
+type Model = { label: string; id: string; speeds: string[]; efforts: string[]; effort: string; input: number; known: boolean; modalities?: Modality[] };
 
 // what each vendor offers of the models the user has on, as its lists say
 // (#229): built by build, in the order of the user's models
@@ -31,7 +33,7 @@ export type Fall = { vendor: Vendor; model: Model; effort?: string; speed?: stri
 
 // a model as a vendor's list has it (Catalog.ts): label: Ki's name for it;
 // zdr: whether an OpenRouter model has a Zero Data Retention endpoint
-export type Listed = { label: string; id: string; efforts: string[]; effort: string; input: number; zdr?: boolean };
+export type Listed = { label: string; id: string; efforts: string[]; effort: string; input: number; zdr?: boolean; modalities?: Modality[] };
 
 export type Stt = { id: string; zdr?: boolean };
 
@@ -139,7 +141,8 @@ export namespace Pick {
       }
       const speeds = v === "openai-sub" ? SPEEDS : ["slow"];
       const id = mine?.id ?? (COMPANY[v] === "anthropic" ? "claude-" + label.replace(/\./g, "-") : label);
-      return [{ label, id, speeds, efforts: meta.efforts, effort: meta.effort, input: meta.input || UNKNOWN.input, known: listed !== undefined }];
+      const modalities = v === "openrouter-api" && (meta.modalities?.length ?? 0) > 0 ? meta.modalities : undefined;
+      return [{ label, id, speeds, efforts: meta.efforts, effort: meta.effort, input: meta.input || UNKNOWN.input, known: listed !== undefined, ...(modalities === undefined ? {} : { modalities }) }];
     })]));
   }
 
@@ -158,6 +161,10 @@ export namespace Pick {
 
   export function model(catalog: Catalog, vendor: Vendor, label: string): Model | undefined {
     return catalog[vendor]?.find((m) => m.label === label);
+  }
+
+  export function modalities(run: Pick, catalog: Catalog): Modality[] {
+    return catalog[run.vendor]?.find((m) => m.id === run.model || m.label === run.model)?.modalities ?? [];
   }
 
   // remembered effort for model: explicit choices always win when supported;

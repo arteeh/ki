@@ -3,7 +3,7 @@ import { Codex } from "./Codex.ts";
 import { Agy } from "./Agy.ts";
 import * as config from "./Config.ts";
 import { get, list, str } from "./Json.ts";
-import { COMPANY, Pick, type Company, type Listed, type Lists, type Pick as Picked, type Stt } from "./Pick.ts";
+import { COMPANY, Pick, type Company, type Listed, type Lists, type Modality, type Pick as Picked, type Stt } from "./Pick.ts";
 import type { Vendor } from "./AskAI.ts";
 import { write_whole } from "./Write.ts";
 
@@ -14,6 +14,7 @@ const AGAIN = 600e3;
 const WAIT = 20e3;
 
 const ROUTER = "https://openrouter.ai/api/v1";
+const MODALITIES: readonly Modality[] = ["audio", "video", "file"];
 
 // a vendor's default effort where its list names none: Anthropic's is high
 // (its effort docs), OpenAI's medium (its reasoning docs)
@@ -94,7 +95,9 @@ export namespace Catalog {
       const efforts = Pick.levels(list(get(get(m, "reasoning"), "supported_efforts")).map(String));
       const def = str(get(get(m, "reasoning"), "default_effort"));
       const effort = efforts.length === 0 ? "" : def !== undefined && efforts.includes(def) ? def : efforts[Math.floor(efforts.length / 2)];
-      return [{ label: id, id, efforts, effort, input: Number(get(m, "context_length")) || 0, zdr: kept.has(id) }];
+      const raw = list(get(get(m, "architecture"), "input_modalities")).map(String);
+      const modalities = MODALITIES.filter((k) => raw.includes(k));
+      return [{ label: id, id, efforts, effort, input: Number(get(m, "context_length")) || 0, zdr: kept.has(id), ...(modalities.length > 0 ? { modalities } : {}) }];
     });
     const stt = audio.status === "rejected" ? null : list(get(audio.value, "data")).flatMap((m): Stt[] => {
       const id = str(get(m, "id")) ?? "";

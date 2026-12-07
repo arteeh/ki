@@ -5,7 +5,7 @@ import { Codex } from "./Codex.ts";
 import { stream_lines } from "./Clip.ts";
 import { Machine } from "./Machine.ts";
 import { OpenAI } from "./OpenAI.ts";
-import { Pick } from "./Pick.ts";
+import { Pick, type Modality } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import * as config from "./Config.ts";
 import { err_why } from "./Err.ts";
@@ -18,12 +18,14 @@ export type Vendor = "claude-sub" | "openai-sub" | "google-sub" | "openrouter-ap
 
 export type Img = { type: string; data: string };
 
-export type Say = { text: string; imgs: Img[] };
+export type Media = { path: string; name: string; type: string; kind: Modality };
+
+export type Say = { text: string; imgs: Img[]; media?: Media[] };
 
 // a message with who sent it, as the prompts name them (prompts/prompt.md)
 export type Said = Say & { from: string };
 
-export type Block = { text: string; mark: boolean; imgs?: Img[] };
+export type Block = { text: string; mark: boolean; imgs?: Img[]; media?: Media[] };
 
 type Context = {
   at    : () => number;
@@ -264,7 +266,7 @@ export namespace AskAI {
       const imgs = event.imgs ?? [];
       const images = imgs.length > 0 ? { images: imgs.length } : {};
       if (!("$" in event)) {
-        return [{ text: JSON.stringify({ kind: "steering message", text: event.text, ...images }), imgs }];
+        return [{ text: JSON.stringify({ kind: "steering message", text: event.text, ...images }), imgs, ...(event.media && event.media.length > 0 ? { media: event.media } : {}) }];
       }
       if (event.kind === "tool" && event.queued === true && (event.of === undefined || !started.has(event.of))) {
         return [];
@@ -276,14 +278,16 @@ export namespace AskAI {
     if (lines.length === 0) {
       return [];
     }
-    const blocks = [{ text: AskAI.labeled({ text: Prompts.prompt("handoff"), imgs: [], from: Prompts.sender("ki") }), mark: false, imgs: [] as Img[] }];
+    const blocks: Array<{ text: string; mark: boolean; imgs: Img[]; media: Media[] }> = [{ text: AskAI.labeled({ text: Prompts.prompt("handoff"), imgs: [], from: Prompts.sender("ki") }), mark: false, imgs: [], media: [] }];
     for (const line of lines) {
       const top = blocks[blocks.length - 1];
-      if (top.imgs.length > 0) {
-        blocks.push({ text: line.text, mark: false, imgs: line.imgs });
+      const media = line.media ?? [];
+      if (top.imgs.length > 0 || top.media.length > 0) {
+        blocks.push({ text: line.text, mark: false, imgs: line.imgs, media });
       } else {
         top.text += "\n" + line.text;
         top.imgs = line.imgs;
+        top.media = media;
       }
     }
     return blocks;
@@ -298,7 +302,12 @@ export namespace AskAI {
     if (says.length === 0) {
       return null;
     }
-    const say = { text: says.map((s) => AskAI.labeled(s, true) + "\n\n" + Prompts.prompt("steer")).join("\n\n"), imgs: says.flatMap((s) => s.imgs) };
+    const media = says.flatMap((s) => s.media ?? []);
+    const say: Say = {
+      text: says.map((s) => AskAI.labeled(s, true) + "\n\n" + Prompts.prompt("steer")).join("\n\n"),
+      imgs: says.flatMap((s) => s.imgs),
+      ...(media.length > 0 ? { media } : {}),
+    };
     ask.taken?.push(say);
     return say;
   }

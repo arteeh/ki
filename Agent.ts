@@ -211,7 +211,7 @@ export namespace Agent {
   export async function steered(ask: Ask, items: Item[]): Promise<void> {
     const say = await AskAI.steered(ask);
     if (say !== null) {
-      items.push({ $: "User", parts: [{ text: say.text, mark: false, imgs: say.imgs }] });
+      items.push({ $: "User", parts: [{ text: say.text, mark: false, imgs: say.imgs, ...(say.media ? { media: say.media } : {}) }] });
     }
   }
 

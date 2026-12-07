@@ -350,20 +350,20 @@ function vendor_of(url: URL): Vendor | null {
 // OpenRouter's public lists (#229, #263): chat models (a model without tools,
 // a :free variant, and models with and without a Zero Data Retention endpoint
 // among them), Speech-to-Text models, and ZDR endpoints
-const ROUTED: Array<[string, number, string[], boolean]> = [
-  ["anthropic/claude-fable-5.2", 1e6, ["low", "medium", "high", "xhigh", "max"], true],
-  ["anthropic/claude-opus-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true],
-  ["anthropic/claude-sonnet-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true],
-  ["anthropic/claude-haiku-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true],
-  ["anthropic/claude-opus-4.1", 2e5, ["low", "medium", "high"], true],
-  ["openai/gpt-6.2-astra", 1.05e6, ["low", "medium", "high", "xhigh", "max"], true],
-  ["openai/gpt-6.2-sol", 1.05e6, ["low", "medium", "high", "xhigh", "max"], true],
-  ["openai/gpt-6.1-terra", 1.05e6, ["none", "low", "medium", "high", "xhigh", "max"], true],
-  ["openai/gpt-6-luna", 1.05e6, ["none", "low", "medium", "high", "xhigh", "max"], true],
-  ["google/gemini-4-argon", 1048576, ["low", "medium", "high"], true],
-  ["deepseek/deepseek-v4", 163840, [], true],
-  ["x-ai/grok-5", 2e6, ["low", "high"], false],
-  ["qwen/qwen4-coder:free", 262144, [], true],
+const ROUTED: Array<[string, number, string[], boolean, string[]]> = [
+  ["anthropic/claude-fable-5.2", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
+  ["anthropic/claude-opus-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
+  ["anthropic/claude-sonnet-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
+  ["anthropic/claude-haiku-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
+  ["anthropic/claude-opus-4.1", 2e5, ["low", "medium", "high"], true, ["text", "image"]],
+  ["openai/gpt-6.2-astra", 1.05e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
+  ["openai/gpt-6.2-sol", 1.05e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
+  ["openai/gpt-6.1-terra", 1.05e6, ["none", "low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
+  ["openai/gpt-6-luna", 1.05e6, ["none", "low", "medium", "high", "xhigh", "max"], true, ["text", "image"]],
+  ["google/gemini-4-argon", 1048576, ["low", "medium", "high"], true, ["text", "image", "audio", "video", "file"]],
+  ["deepseek/deepseek-v4", 163840, [], true, ["text"]],
+  ["x-ai/grok-5", 2e6, ["low", "high"], false, ["text", "image"]],
+  ["qwen/qwen4-coder:free", 262144, [], true, ["text"]],
 ];
 
 const STT: Array<[string, boolean]> = [
@@ -375,7 +375,7 @@ const STT: Array<[string, boolean]> = [
 
 function lists(url: URL): Response | null {
   if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/models") {
-    const data = [...ROUTED.map(([id, context_length, efforts]) => ({ id, name: id, context_length, supported_parameters: ["tools", "tool_choice", ...(efforts.length > 0 ? ["reasoning"] : [])], ...(efforts.length > 0 ? { reasoning: { supported_efforts: [...efforts].reverse(), default_effort: efforts.includes("medium") ? "medium" : efforts[0] } } : {}) })), { id: "mistralai/no-tools-7b", name: "no tools", context_length: 32768, supported_parameters: ["temperature"] }];
+    const data = [...ROUTED.map(([id, context_length, efforts, , input_modalities]) => ({ id, name: id, context_length, architecture: { input_modalities }, supported_parameters: ["tools", "tool_choice", ...(efforts.length > 0 ? ["reasoning"] : [])], ...(efforts.length > 0 ? { reasoning: { supported_efforts: [...efforts].reverse(), default_effort: efforts.includes("medium") ? "medium" : efforts[0] } } : {}) })), { id: "mistralai/no-tools-7b", name: "no tools", context_length: 32768, architecture: { input_modalities: ["text"] }, supported_parameters: ["temperature"] }];
     return json(200, { data });
   }
   if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/audio/transcriptions/models") {
