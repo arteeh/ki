@@ -81,7 +81,7 @@ export namespace Catalog {
   // :batch variants) and Speech-to-Text models, each tagged with whether
   // it has a Zero Data Retention endpoint
   export async function router(): Promise<{ models: Listed[] | null; stt: Stt[] | null; failed: boolean }> {
-    const [models, zdr, audio] = await Promise.allSettled([json(ROUTER + "/models"), json(ROUTER + "/endpoints/zdr"), json(ROUTER + "/audio/transcriptions/models")]);
+    const [models, zdr, audio] = await Promise.allSettled([json(ROUTER + "/models?sort=top-weekly"), json(ROUTER + "/endpoints/zdr"), json(ROUTER + "/audio/transcriptions/models?sort=top-weekly")]);
     if (zdr.status === "rejected") {
       return { models: null, stt: null, failed: true };
     }
