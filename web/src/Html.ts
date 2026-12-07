@@ -214,8 +214,7 @@ function row_make(row: View.Row): string {
   }
 }
 
-// a tool call as one line: shell's command, write's or edit's path (cut
-// on the left) with +N −M, else the tool and its main argument, and the
+// a tool call as one line: the tool and its main argument, and the
 // device on the right; opened, the same row holds the whole input and
 // then the whole result (#121)
 function line_html(row: Extract<View.Row, { $: "Line" }>): string {
@@ -224,15 +223,11 @@ function line_html(row: Extract<View.Row, { $: "Line" }>): string {
   const call = row.rows[0];
   const of = call.$ === "Msg" && call.of !== undefined ? ` data-of="${esc(call.of)}"` : "";
   const fail = row.echo?.startsWith("error") === true ? `<span class="bad" title="Failed">✕</span>` : "";
-  const files = c.name === "write" || c.name === "edit";
-  const lines = (row.echo ?? "").split("\n");
-  const [adds, dels] = [lines.filter((l) => /^\+(?!\+\+)/.test(l)).length, lines.filter((l) => /^-(?!--)/.test(l)).length];
-  const diff = files && row.echo !== null && fail === "" ? ` <b class="add">+${adds}</b> <b class="del">−${dels}</b>` : "";
   const arg = c.head.trim().replace(/\s*\n\s*/g, " ");
-  const what = files ? `<span class="arg path"><bdi>${esc(c.head)}</bdi></span>` : arg === "" ? "" : `<span class="arg">${esc(arg)}</span>`;
+  const what = arg === "" ? "" : c.name === "view_image" ? `<span class="arg path"><bdi>${esc(arg)}</bdi></span>` : `<span class="arg">${esc(arg)}</span>`;
   const name = c.name === "" ? "" : `<b>${esc(c.name)}</b>`;
   const where = c.device === "" ? "" : `<span class="on">· ${esc(c.device)}</span>`;
-  const head = `<summary><span class="ic">${Theme.tool_glyph(c.name)}</span>${name}${what}${diff}${fail}${where}</summary>`;
+  const head = `<summary><span class="ic">${Theme.tool_glyph(c.name)}</span>${name}${what}${fail}${where}</summary>`;
   const phase = row.phase === undefined ? "" : " " + row.phase;
   return `<details class="msg tool line${phase}"${at}${of}>${head}<div class="full">${row.rows.map(line_part).join("")}</div></details>`;
 }

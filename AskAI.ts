@@ -3,7 +3,6 @@ import { Agy } from "./Agy.ts";
 import { ClaudeSub } from "./ClaudeSub.ts";
 import { Codex } from "./Codex.ts";
 import { stream_lines } from "./Clip.ts";
-import { Limit } from "./Limit.ts";
 import { Machine } from "./Machine.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Pick } from "./Pick.ts";
@@ -229,7 +228,7 @@ export namespace AskAI {
           const by = held?.pick ?? left;
           const why = by.vendor + ":" + Pick.named(by, config.OFFER.catalog).model + ": " + (held !== undefined ? "usage limit" : end.why ?? end.text);
           on({ $: "Again", again: { why, until: Date.now() + ms, limit: held !== undefined } });
-          await AskAI.nap_till_woken(ask, picks, held !== undefined, ms, halt.signal);
+          await AskAI.nap_till_woken(ask, picks, ms, halt.signal);
           const now = ask.repick === undefined || halt.signal.aborted ? picks : AskAI.falls(ask.repick());
           if (!AskAI.same(now, picks)) {
             picks = now;
@@ -317,11 +316,10 @@ export namespace AskAI {
     return a.map(Pick.label).join() === b.map(Pick.label).join();
   }
 
-  export async function nap_till_woken(ask: { repick?: () => Pick }, picks: Pick[], limit: boolean, ms: number, stopped: AbortSignal): Promise<void> {
+  export async function nap_till_woken(ask: { repick?: () => Pick }, picks: Pick[], ms: number, stopped: AbortSignal): Promise<void> {
     const repicked = AskAI.repicked(ask, picks);
     try {
-      const woken = AbortSignal.any([stopped, repicked.signal]);
-      await (limit ? Limit.wait(ms, woken) : Machine.nap(ms, woken));
+      await Machine.nap(ms, AbortSignal.any([stopped, repicked.signal]));
     } finally {
       repicked.done();
     }

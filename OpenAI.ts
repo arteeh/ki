@@ -20,7 +20,7 @@ type State = { res: Res | null; error: Fail };
 // Ki's tools whose optional arguments stay optional: OpenAI's Responses
 // schema makes a tool with no strict strict, every argument required, and a
 // model then fills one it would leave out (#207)
-const LOOSE = ["zoom", "spawn"];
+const LOOSE = ["zoom", "spawn", "schedule"];
 
 export namespace OpenAI {
 

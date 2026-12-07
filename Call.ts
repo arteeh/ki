@@ -16,18 +16,15 @@ const MCP = /^mcp__.+?__/;
 const THEIRS = /^(?:([A-Za-z0-9-]+)_)?([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*)__(.+)$/;
 
 const READS = new Map<string, (x: Input) => Shown>([
-  ["shell",    (x) => ({ head: text_of(x.command), blocks: [] })],
-  ["read",     (x) => ({ head: text_of(x.path) + lines_show(x.offset, x.limit), blocks: [] })],
-  ["write",    (x) => ({ head: text_of(x.path), blocks: text_block(x.content) })],
-  ["view_video", (x) => ({ head: text_of(x.path) + range_show(x.start, x.end, x.unit) + (x.step === undefined ? "" : " every " + text_of(x.step, "null")), blocks: [] })],
-  ["edit",     (x) => (Array.isArray(x.edits) ? { head: edits_files(x.edits), blocks: x.edits.flatMap(edit_blocks) } : input_shown(x))],
-  ["zoom",     (x) => ({ head: (typeof x.agent === "string" && x.agent.trim() !== "" ? x.agent.trim() + " " : "") + msg_show(x.id, x.n) + (x.at === undefined ? "" : " from char " + text_of(x.at, "null")), blocks: [] })],
-  ["spawn",    (x) => ({ head: tasks_show(x.tasks), blocks: list(x.tasks).flatMap(task_block) })],
-  ["tell",     (x) => said_show(x.name, x.message)],
-  ["stop",     (x) => ({ head: text_of(x.name), blocks: text_block(x.why) })],
-  ["stop_job", (x) => ({ head: text_of(x.job), blocks: [] })],
+  ["shell",      (x) => ({ head: text_of(x.command), blocks: [] })],
+  ["view_image", (x) => ({ head: text_of(x.path), blocks: [] })],
+  ["zoom",       (x) => ({ head: (typeof x.agent === "string" && x.agent.trim() !== "" ? x.agent.trim() + " " : "") + msg_show(x.id, x.n) + (x.at === undefined ? "" : " from char " + text_of(x.at, "null")), blocks: [] })],
+  ["spawn",      (x) => ({ head: tasks_show(x.tasks), blocks: list(x.tasks).flatMap(task_block) })],
+  ["tell",       (x) => said_show(x.name, x.message)],
+  ["stop",       (x) => ({ head: text_of(x.name), blocks: text_block(x.why) })],
+  ["stop_job",   (x) => ({ head: text_of(x.job), blocks: [] })],
   ["web_search", (x) => (typeof x.type === "string" ? search_shown(x) : input_shown(x))],
-  ["schedule", (x) => ({ head: (x.cron === undefined ? text_of(x.at) : "cron " + text_of(x.cron, "null")) + " " + text_of(x.zone), blocks: text_block(x.message) })],
+  ["schedule",   schedule_shown],
 ]);
 
 export type Report = { name: string; text: string };
@@ -120,32 +117,19 @@ function task_block(t: unknown): Md.Code[] {
   return typeof t === "string" ? text_block(t) : text_block(get(t, "task")).map((b) => ({ ...b, k: knobs_show(get(t, "model"), get(t, "effort"), get(t, "memory")) }));
 }
 
+function schedule_shown(x: Input): Shown {
+  if (x.action === "list") {
+    return { head: "list", blocks: [] };
+  }
+  if (x.action === "cancel") {
+    return { head: "cancel " + text_of(x.id), blocks: [] };
+  }
+  return { head: (x.cron === undefined ? text_of(x.at) : "cron " + text_of(x.cron, "null")) + " " + text_of(x.zone), blocks: text_block(x.message) };
+}
+
 function msg_show(id: unknown, n: unknown): string {
   const many = typeof n === "number" && n > 1 ? "+" + n : "";
   return typeof id === "number" ? "#" + id + many : text_of(id);
-}
-
-function lines_show(offset: unknown, limit: unknown): string {
-  const from = typeof offset === "number" ? offset : 1;
-  const to   = typeof limit === "number" ? String(from + limit - 1) : "";
-  return offset === undefined && limit === undefined ? "" : ":" + from + "-" + to;
-}
-
-function range_show(start: unknown, end: unknown, unit: unknown): string {
-  const s = unit === "second" ? "s" : "";
-  return start === undefined && end === undefined ? "" : " " + text_of(start, "0") + s + "-" + text_of(end) + (end === undefined ? "" : s);
-}
-
-// an edit's old and new text, each under the file it's in, for the opened row
-function edit_blocks(e: unknown): Md.Code[] {
-  const path = text_of(get(e, "path"));
-  const all = get(e, "all") === true ? " (every match)" : "";
-  return [...text_block(get(e, "old")).map((b) => ({ ...b, k: path + all + ": old" })), ...text_block(get(e, "new")).map((b) => ({ ...b, k: path + ": new" }))];
-}
-
-function edits_files(edits: unknown[]): string {
-  const paths = edits.map((e) => get(e, "path")).filter((p) => typeof p === "string");
-  return [...new Set(paths)].join(", ");
 }
 
 function input_parse(text: string): Record<string, unknown> | null {

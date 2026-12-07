@@ -18,12 +18,8 @@ const KIND: Record<Kind, Look> = {
 const TOOL: Record<string, string> = {
   zoom       : "🔍",
   shell      : "⌨️",
-  read       : "📖",
-  write      : "📄",
-  edit       : "📝",
+  view_image : "🖼️",
   schedule   : "⏰",
-  schedules  : "⏰",
-  unschedule : "⏰",
   spawn      : "🐣",
   tell       : "💬",
   stop       : "✋",

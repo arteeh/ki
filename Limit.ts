@@ -24,8 +24,6 @@ const STAGGER_LOOK = 1e3;
 
 let ANSWERING: () => { queued: boolean; busy: boolean } = () => ({ queued: false, busy: false });
 
-const PARKED = new Set<() => void>();
-
 export namespace Limit {
 
   export function make(ask: Ask, on: (ev: Event) => void, signal: AbortSignal): Limit {
@@ -81,7 +79,7 @@ export namespace Limit {
     }
     const until = AbortSignal.any([l.signal, wake.signal]);
     try {
-      await Limit.wait(ms, until);
+      await Machine.nap(ms, until);
       if (parked && l.ask.agent === true && !until.aborted && ANSWERING().queued) {
         await Limit.let_lead_answer_first(l, until);
       }
@@ -104,23 +102,6 @@ export namespace Limit {
     while (!until.aborted && answering() && Date.now() < end) {
       await Machine.nap(STAGGER_LOOK, until);
     }
-  }
-
-  export async function wait(ms: number, signal: AbortSignal): Promise<void> {
-    const wake = new AbortController();
-    const poke = () => wake.abort();
-    PARKED.add(poke);
-    try {
-      await Machine.nap(ms, AbortSignal.any([signal, wake.signal]));
-    } finally {
-      PARKED.delete(poke);
-    }
-  }
-
-  export function resume(): number {
-    const woken = [...PARKED];
-    woken.forEach((poke) => poke());
-    return woken.length;
   }
 
 }

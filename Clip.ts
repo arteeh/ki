@@ -29,7 +29,7 @@ function unpinned_copy(text: string): string {
   return new TextDecoder().decode(new TextEncoder().encode(text));
 }
 
-export function clip_end(str: string, at: number): number {
+function clip_end(str: string, at: number): number {
   if (str.length - at <= CAP) {
     return str.length;
   }

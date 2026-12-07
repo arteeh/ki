@@ -2,7 +2,6 @@ import type { Block } from "./AskAI.ts";
 import type { Out } from "./Agent.ts";
 import { Agy, type Hand } from "./Agy.ts";
 import * as config from "./Config.ts";
-import { Limit } from "./Limit.ts";
 import { INT, JOB, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
 import { clip_page } from "./Clip.ts";
 import { Mcp, NAME_MOST, type Held, type Servers } from "./Mcp.ts";
@@ -90,39 +89,37 @@ const SESSION = "mcp-session-id";
 
 const LOOK = 3000;
 
-const DEVICE = { device: { type: "string", description: "The name of the device to run on, one listed under Devices." } };
+const DEVICE = { device: { type: "string", description: "Device name from Devices." } };
 
 const OWN: Spec[] = [
-  spec("stop_job", "Stop a background job of yours (a shell command that moved to the background), by its device and id (\"j12\"): all its processes, its pipeline and what it started, even after its shell ended. It answers Stopped once none is left, or why not; other jobs and services are left alone.", { ...DEVICE, job: STR }, ["device", "job"]),
-  spec("zoom", "Open the line id+n of the view into the two lines of n/2 under it; n = 1 gives what it was made from, its messages as they were summarized (a zoom's result left out). Each line says when, between its id and its text: its message's time, or its first's and last's, with the offset from UTC. A long text comes in pages from character at, saying where to go on. Omit `agent` to read your own memory. Give a name only to read another agent's memory (a line of it, by the agent's name) or a subagent's chat (its name, id: 0, gives its whole chat).", { id: INT, n: INT, at: INT, agent: STR }, ["id"]),
+  spec("stop_job", "Stop a background job (a shell command that moved to background) by device and id (e.g. \"j12\"), killing its entire process group/tree.", { ...DEVICE, job: STR }, ["device", "job"]),
+  spec("zoom", "Inspect memory tree line id+n (splits into two n/2 child lines with timestamps) or leaf n=1 (original messages with timestamps and images, omitting zoom results). Long text pages from char offset `at`. Omit `agent` for your own memory; pass an agent name for their memory, or a subagent name with id=0 for its full chat.", { id: INT, n: INT, at: INT, agent: STR }, ["id"]),
 ];
 // built at each listing: spawn names the models offered now, which
 // Settings change while Ki runs
 const boss = (): Spec[] => [
-  spec("schedule", "Schedule a message to yourself: at its time it reaches you as a new message from the timer, starting \"[Timer id]\", and starts a turn as a report does, whether or not the user is online. Give `at` to send it once, or `cron` to send it again and again, and the time zone both are read in (the user's). Write the message as the task to do then, whole: by then this turn is far back in the view.", {
-    message : STR,
-    at      : { type: "string", description: "Once: YYYY-MM-DD HH:MM, in zone." },
-    cron    : { type: "string", description: "Again and again: minute hour day month weekday, as cron, in zone (\"0 8 * * mon-fri\": weekdays at 08:00); its times at least 5 minutes apart." },
-    zone    : { type: "string", description: "An IANA time zone, such as Europe/Amsterdam or UTC." },
-  }, ["message", "zone"]),
-  spec("schedules", "List the chat's schedules: id, when each comes next, its message.", {}, []),
-  spec("unschedule", "Cancel a schedule, by its id.", { id: STR }, ["id"]),
-  spec("message", "Message another agent of the team, by name. Only send useful messages: no thanks, confirmations, acknowledgements. A message that needs no answer gets none. It lands in their chat as a new message from you, starting \"[your name]\", and starts a turn there; one at work gets it right after its current tool calls. No one answers by itself: the only way to answer an agent is to call message to it, and your plain reply stays in your own chat, for the user. A chain of messages between agents is cut after a few in a row (\"hop limit reached, wait for the user\"): then tell the user. A subagent's report needs no answer: while one runs, use tell.", { agent: STR, text: STR }, ["agent", "text"]),
-  spec("spawn", "Start one subagent per task, in parallel, and return their names at once. Each one's report reaches you when it finishes, as a new message from it, starting \"[Name]\"; then it is done, and zoom with its name as agent reads its whole chat. One whose first ask meets a usage limit of its AI service ends at once and reports it as a failure (spawn another, on another model); one that meets it later tells you at once and goes on by itself after the reset, unless you stop it. Omit memory to give the subagent your memory view. Set memory: false only to leave that view out. Device MCP tools are off by default; set mcp: true only for a task that needs them. Tell it what you want in the task. Each task names its own model and effort, if any.", { tasks: { type: "array", items: { type: "object", properties: {
+  spec("schedule", "Manage scheduled messages to yourself (delivered as \"[Timer id]\" turns even while the user is offline). action: \"add\" (needs message, zone, and at or cron), \"list\", or \"cancel\" (needs id).", {
+    action  : { type: "string", enum: ["add", "list", "cancel"] },
+    id      : { type: "string", description: "For cancel: schedule id." },
+    message : { type: "string", description: "For add: full self-contained task to do then." },
+    at      : { type: "string", description: "For add (once): YYYY-MM-DD HH:MM in zone." },
+    cron    : { type: "string", description: "For add (recurring): 5-field cron in zone (min 5 min apart)." },
+    zone    : { type: "string", description: "For add: IANA time zone (e.g. Europe/Amsterdam, UTC)." },
+  }, ["action"]),
+  spec("message", "Send a message to another team agent by name (starts a turn there or queues mid-turn). Only send useful messages (no thanks/acks); plain replies stay in your own chat. Stop and tell the user if the hop limit is reached. Do not use for subagents (use tell while running; reports need no reply).", { agent: STR, text: STR }, ["agent", "text"]),
+  spec("spawn", "Start one subagent per task in parallel and return their names immediately. Each reports back as \"[Name]\" when done (then zoom with agent=Name, id=0 reads its full chat). A usage limit on its first call fails immediately (spawn on another model); later limits park until reset unless stopped or woken via tell.", { tasks: { type: "array", items: { type: "object", properties: {
     task   : STR,
-    model  : { type: "string", description: "Its model, one offered here; by default, yours. Set it only when the user asks for that model or vendor, since another vendor may cost more." },
-    effort : { type: "string", description: "How hard it thinks, one of its model's own levels (" + Sub.efforts() + "); by default, as hard as you, or its model's default level if it has no level of that name." },
-    memory : { type: "boolean", description: "Whether it starts with your view; default true." },
-    mcp    : { type: "boolean", description: "Whether it gets the devices' MCP tools; default false." },
+    model  : { type: "string", description: "Offered model (default: yours); set only if user requests a specific model/vendor." },
+    effort : { type: "string", description: "Effort level (" + Sub.efforts() + "); default matches yours or model default." },
+    memory : { type: "boolean", description: "Include your memory view (default true)." },
+    mcp    : { type: "boolean", description: "Include device MCP tools (default false)." },
   }, required: ["task"] } } }, ["tasks"]),
-  spec("tell", "Send a message to a running subagent, by name: it gets it right after its current tool calls, and its report answers it. A subagent that has reported or was stopped is done: spawn a new one.", { name: STR, message: STR }, ["name", "message"]),
-  spec("stop", "Stop a running subagent at once, by name, whatever it is doing (mid-call, waiting on a usage limit, running a tool on a device). Others keep running. It is done then, and its jobs end with it: its report says it was stopped.", { name: STR, why: { type: "string", description: "Why, for its report." } }, ["name"]),
-  spec("resume", "Wake every call on this server waiting for an AI service's usage limit (other turns, summaries), when the user says a limit was reset early. Each asks again once; one still limited waits again.", {}, []),
+  spec("tell", "Send a follow-up message to a running subagent by name (delivered after its current tool calls; also immediately wakes a subagent parked on a usage limit). Finished/stopped subagents cannot be messaged—spawn a new one.", { name: STR, message: STR }, ["name", "message"]),
+  spec("stop", "Immediately stop a running subagent by name (including mid-call, parked on a limit, or running device jobs). Its jobs end with it.", { name: STR, why: { type: "string", description: "Optional reason for its report." } }, ["name"]),
 ];
 const KIT: Spec[] = TOOLS.map((t) => {
   const schema = t.schema as { properties: object; required: string[] };
-  const info = t.info + " It runs on the device named; a relative path is in your scratch folder there, and ~ is the home folder.";
-  return spec(t.name, info, { ...DEVICE, ...schema.properties }, ["device", ...schema.required]);
+  return spec(t.name, t.info, { ...DEVICE, ...schema.properties }, ["device", ...schema.required]);
 });
 
 export namespace Tools {
@@ -405,15 +402,22 @@ export namespace Tools {
         return Tools.job(tools, text_of(args.device), { name, input: { id: text_of(args.job).trim(), agents: [who, ...subs] }, cwd: "main" }, signal, id);
       }
       case "schedule": {
-        return Tools.schedule(seat, Timer.timer_new(args, Date.now()));
-      }
-      case "schedules": {
-        const lines = mem.timers.map(Timer.timer_line);
-        return { text: lines.length === 0 ? "No schedules." : lines.join("\n"), fail: false };
-      }
-      case "unschedule": {
-        const id = String(args.id);
-        return Tools.unschedule(seat, id) ? { text: "Cancelled " + id + ".", fail: false } : { text: "No schedule " + id + ".", fail: true };
+        const action = args.action === undefined || args.action === null ? "" : text_of(args.action).trim();
+        if (action === "list") {
+          const lines = mem.timers.map(Timer.timer_line);
+          return { text: lines.length === 0 ? "No schedules." : lines.join("\n"), fail: false };
+        }
+        if (action === "cancel") {
+          const id = text_of(args.id).trim();
+          if (id === "") {
+            return { text: "Give the schedule id to cancel.", fail: true };
+          }
+          return Tools.unschedule(seat, id) ? { text: "Cancelled " + id + ".", fail: false } : { text: "No schedule " + id + ".", fail: true };
+        }
+        if (action === "add") {
+          return Tools.schedule(seat, Timer.timer_new(args, Date.now()));
+        }
+        return { text: 'schedule action must be "add", "list", or "cancel".', fail: true };
       }
       case "message": {
         return await seat.message(text_of(args.agent), text_of(args.text));
@@ -427,10 +431,6 @@ export namespace Tools {
       }
       case "stop": {
         return seat.subs === null ? { text: "A subagent stops none.", fail: true } : await seat.subs.stop(text_of(args.name), args.why === undefined ? "" : text_of(args.why, "null"));
-      }
-      case "resume": {
-        const n = Limit.resume();
-        return { text: n === 0 ? "No call was waiting for a usage limit." : "Woke " + n + " call" + (n === 1 ? "" : "s") + " waiting for a usage limit; any still limited waits again.", fail: false };
       }
       default: {
         const { device, ...input } = args;

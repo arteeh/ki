@@ -28,7 +28,7 @@ import { Run, type Heard } from "./Run.ts";
 import * as Service from "./Service.ts";
 import * as Timer from "./Timer.ts";
 import { SEARCHES, Tools, type Seat, type Subs } from "./Tools.ts";
-import { JOB } from "./Machine.ts";
+import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
 import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
@@ -830,7 +830,7 @@ namespace Chat {
     chat.resume = { wake, goal };
     chat.limits = { vendor, n };
     chat.main.limit = { until, known, vendor, why: Limit.reason(end.why) };
-    void Limit.wait(ms, wake.signal).then(() => Chat.go_on(chat, wake, goal));
+    void Machine.nap(ms, wake.signal).then(() => Chat.go_on(chat, wake, goal));
     Chat.change(chat);
     if (first) {
       Chat.ring(chat, limit_note(chat.main.limit, known ? "resumes" : "tries again"), true);
