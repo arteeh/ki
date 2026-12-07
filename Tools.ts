@@ -104,15 +104,15 @@ const boss = (): Spec[] => [
     message : { type: "string", description: "For add: full self-contained task to do then." },
     at      : { type: "string", description: "For add (once): YYYY-MM-DD HH:MM in zone." },
     cron    : { type: "string", description: "For add (recurring): 5-field cron in zone (min 5 min apart)." },
-    zone    : { type: "string", description: "For add: IANA time zone (e.g. Europe/Amsterdam, UTC)." },
+    zone    : { type: "string", description: "For add: the user's IANA time zone (e.g. Europe/Amsterdam, UTC)." },
   }, ["action"]),
-  spec("message", "Send a message to another team agent by name (starts a turn there or queues mid-turn). Only send useful messages (no thanks/acks); plain replies stay in your own chat. Stop and tell the user if the hop limit is reached. Do not use for subagents (use tell while running; reports need no reply).", { agent: STR, text: STR }, ["agent", "text"]),
+  spec("message", "Send a message to another team agent by name (starts a turn there or queues mid-turn). Only send useful messages (no thanks/acks); a message that needs no answer gets none; plain replies stay in your own chat. Stop and tell the user if the hop limit is reached. Do not use for subagents (use tell while running; reports need no reply).", { agent: STR, text: STR }, ["agent", "text"]),
   spec("spawn", "Start one subagent per task in parallel and return their names immediately. Each reports back as \"[Name]\" when done (then zoom with agent=Name, id=0 reads its full chat). A usage limit on its first call fails immediately (spawn on another model); later limits park until reset unless stopped or woken via tell.", { tasks: { type: "array", items: { type: "object", properties: {
     task   : STR,
     model  : { type: "string", description: "Offered model (default: yours); set only if user requests a specific model/vendor." },
     effort : { type: "string", description: "Effort level (" + Sub.efforts() + "); default matches yours or model default." },
     memory : { type: "boolean", description: "Include your memory view (default true)." },
-    mcp    : { type: "boolean", description: "Include device MCP tools (default false)." },
+    mcp    : { type: "boolean", description: "Include device MCP tools (default false; enable only when the task needs them)." },
   }, required: ["task"] } } }, ["tasks"]),
   spec("tell", "Send a follow-up message to a running subagent by name (delivered after its current tool calls; also immediately wakes a subagent parked on a usage limit). Finished/stopped subagents cannot be messaged—spawn a new one.", { name: STR, message: STR }, ["name", "message"]),
   spec("stop", "Immediately stop a running subagent by name (including mid-call, parked on a limit, or running device jobs). Its jobs end with it.", { name: STR, why: { type: "string", description: "Optional reason for its report." } }, ["name"]),
@@ -402,7 +402,7 @@ export namespace Tools {
         return Tools.job(tools, text_of(args.device), { name, input: { id: text_of(args.job).trim(), agents: [who, ...subs] }, cwd: "main" }, signal, id);
       }
       case "schedule": {
-        const action = args.action === undefined || args.action === null ? "" : text_of(args.action).trim();
+        const action = text_of(args.action).trim();
         if (action === "list") {
           const lines = mem.timers.map(Timer.timer_line);
           return { text: lines.length === 0 ? "No schedules." : lines.join("\n"), fail: false };

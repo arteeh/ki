@@ -11,10 +11,10 @@ Features
 - **Claude, ChatGPT and Google AI plans** as vendors (`claude-sub`, `openai-sub`, `google-sub`), and **OpenRouter** (`openrouter-api`) for pay-per-token models and voice dictation; profiles that fall back to the next model when one is out; auto-resume after hitting usage limits.
 - **Multiple agents** so each one can have specific knowledge.
 - **Subagents** to delegate grunt work while the agent keeps the big picture.
-- **Scheduling tools** to give your agent future or repeating tasks.
+- **Scheduling** (the `schedule` tool) to give your agent future or repeating tasks.
 - **Memory tree viewer** to browse what your agent knows.
 - **Web search** by the subscription vendors' own hosted tools (`claude-sub`, `openai-sub`, `google-sub`; on `openai-sub`, page reading too).
-- **Image and video viewing tools** to let the agent see images and video files.
+- **Image viewing and native attachments:** `view_image` lets the agent inspect image files, and OpenRouter models with the required modalities natively receive audio, video, and PDF attachments.
 - **Images, video, audio and HTML pages inline** for the agent to show you things, or for you to show the agent.
 - **Conversation mode** for when you want a short continuous back-and-forth without the agent forgetting anything you said (shout out to /grill-me!).
 - **MCP servers** per device. Ask your agent to set them up on your preferred device.

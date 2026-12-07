@@ -24,6 +24,13 @@ const TOOL: Record<string, string> = {
   tell       : "💬",
   stop       : "✋",
   stop_job   : "✋",
+  // history-only glyphs for removed tools
+  read       : "📖",
+  write      : "📄",
+  edit       : "📝",
+  view_video : "🎞️",
+  schedules  : "⏰",
+  unschedule : "⏰",
 };
 const TOOL_ANY = "🔧";
 

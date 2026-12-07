@@ -25,6 +25,13 @@ const READS = new Map<string, (x: Input) => Shown>([
   ["stop_job",   (x) => ({ head: text_of(x.job), blocks: [] })],
   ["web_search", (x) => (typeof x.type === "string" ? search_shown(x) : input_shown(x))],
   ["schedule",   schedule_shown],
+  // history-only renderers for removed tools
+  ["read",       (x) => ({ head: text_of(x.path) + lines_show(x.offset, x.limit), blocks: [] })],
+  ["write",      (x) => ({ head: text_of(x.path), blocks: text_block(x.content) })],
+  ["view_video", (x) => ({ head: text_of(x.path) + range_show(x.start, x.end, x.unit) + (x.step === undefined ? "" : " every " + text_of(x.step, "null")), blocks: [] })],
+  ["edit",       (x) => (Array.isArray(x.edits) ? { head: edits_files(x.edits), blocks: x.edits.flatMap(edit_blocks) } : input_shown(x))],
+  ["schedules",  () => ({ head: "", blocks: [] })],
+  ["unschedule", (x) => ({ head: text_of(x.id), blocks: [] })],
 ]);
 
 export type Report = { name: string; text: string };
@@ -118,18 +125,44 @@ function task_block(t: unknown): Md.Code[] {
 }
 
 function schedule_shown(x: Input): Shown {
-  if (x.action === "list") {
+  const action = typeof x.action === "string" ? x.action.trim() : null;
+  if (action === "list") {
     return { head: "list", blocks: [] };
   }
-  if (x.action === "cancel") {
+  if (action === "cancel") {
     return { head: "cancel " + text_of(x.id), blocks: [] };
   }
-  return { head: (x.cron === undefined ? text_of(x.at) : "cron " + text_of(x.cron, "null")) + " " + text_of(x.zone), blocks: text_block(x.message) };
+  if (action === "add" || (x.action === undefined && (x.at !== undefined || x.cron !== undefined || x.message !== undefined))) {
+    return { head: (x.cron === undefined ? text_of(x.at) : "cron " + text_of(x.cron, "null")) + " " + text_of(x.zone), blocks: text_block(x.message) };
+  }
+  return input_shown(x);
 }
 
 function msg_show(id: unknown, n: unknown): string {
   const many = typeof n === "number" && n > 1 ? "+" + n : "";
   return typeof id === "number" ? "#" + id + many : text_of(id);
+}
+
+function lines_show(offset: unknown, limit: unknown): string {
+  const from = typeof offset === "number" ? offset : 1;
+  const to   = typeof limit === "number" ? String(from + limit - 1) : "";
+  return offset === undefined && limit === undefined ? "" : ":" + from + "-" + to;
+}
+
+function range_show(start: unknown, end: unknown, unit: unknown): string {
+  const s = unit === "second" ? "s" : "";
+  return start === undefined && end === undefined ? "" : " " + text_of(start, "0") + s + "-" + text_of(end) + (end === undefined ? "" : s);
+}
+
+function edit_blocks(e: unknown): Md.Code[] {
+  const path = text_of(get(e, "path"));
+  const all = get(e, "all") === true ? " (every match)" : "";
+  return [...text_block(get(e, "old")).map((b) => ({ ...b, k: path + all + ": old" })), ...text_block(get(e, "new")).map((b) => ({ ...b, k: path + ": new" }))];
+}
+
+function edits_files(edits: unknown[]): string {
+  const paths = edits.map((e) => get(e, "path")).filter((p) => typeof p === "string");
+  return [...new Set(paths)].join(", ");
 }
 
 function input_parse(text: string): Record<string, unknown> | null {

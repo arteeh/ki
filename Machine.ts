@@ -977,4 +977,3 @@ function skill_head(file: string): unknown {
     return Bun.YAML.parse(plain);
   }
 }
-

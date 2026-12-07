@@ -220,10 +220,17 @@ export namespace AskAI {
         if (reset !== undefined) {
           hold(left, reset);
         }
-        const next = (off || unset) && (cap !== null || end.acted !== true) && k < picks.length - 1;
-        const wait = failed && !next && ask.patient === true;
-        if (next || wait) {
+        const moved = failed && ask.patient === true && ask.repick !== undefined ? AskAI.falls(ask.repick()) : picks;
+        const repicked = !AskAI.same(moved, picks);
+        const next = !repicked && (off || unset) && (cap !== null || end.acted !== true) && k < picks.length - 1;
+        const wait = failed && !repicked && !next && ask.patient === true;
+        if (repicked || next || wait) {
           carry();
+        }
+        if (repicked) {
+          picks = moved;
+          whys = picks.map(() => null);
+          held = undefined;
         }
         if (wait) {
           const ms = Math.min(WEEK, Math.max(AGAIN, (held?.until ?? 0) - Date.now()));
@@ -240,7 +247,7 @@ export namespace AskAI {
             on({ $: "Again", again: null });
           }
         }
-        if (halt.signal.aborted || (!next && !wait)) {
+        if (halt.signal.aborted || (!repicked && !next && !wait)) {
           const all = whys.flatMap((why, i) => (why === null ? [] : [picks[i].vendor + ":" + Pick.named(picks[i], config.OFFER.catalog).model + ": " + why]));
           const limit = failed && held !== undefined ? { until: held.until, vendor: held.vendor, why: held.why, limits: held.limits } : {};
           return failed && all.length > 1 ? { ...end, ...limit, text: "no model answered; " + all.join("; ") } : { ...end, ...limit };
@@ -328,7 +335,9 @@ export namespace AskAI {
   export async function nap_till_woken(ask: { repick?: () => Pick }, picks: Pick[], ms: number, stopped: AbortSignal): Promise<void> {
     const repicked = AskAI.repicked(ask, picks);
     try {
-      await Machine.nap(ms, AbortSignal.any([stopped, repicked.signal]));
+      if (!stopped.aborted && !repicked.signal.aborted) {
+        await Machine.nap(ms, AbortSignal.any([stopped, repicked.signal]));
+      }
     } finally {
       repicked.done();
     }
@@ -342,6 +351,7 @@ export namespace AskAI {
       }
     };
     config.RELOADED.add(reread);
+    reread();
     return { signal: moved.signal, done: () => config.RELOADED.delete(reread) };
   }
 
