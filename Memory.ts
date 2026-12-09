@@ -443,13 +443,45 @@ export namespace Memory {
         const in_range = (a: number, b: number) => (pos: number) => pos > from && pos < text.length && weight(pos) >= a - 1e-9 && weight(pos) <= b + 1e-9;
         const nearest = (list: number[], ok: (pos: number) => boolean) => list.filter(ok).sort((x, y) => Math.abs(weight(x) - want) - Math.abs(weight(y) - want))[0];
         const fits = in_range(lo, hi);
+        let min_pos = Math.max(from + 1, place(lo));
+        while (min_pos > from + 1 && weight(min_pos - 1) >= lo - 1e-9) {
+          min_pos--;
+        }
+        let max_pos = Math.min(text.length - 1, place(hi));
+        while (max_pos > from && weight(max_pos) > hi + 1e-9) {
+          max_pos--;
+        }
+        while (max_pos + 1 < text.length && weight(max_pos + 1) <= hi + 1e-9) {
+          max_pos++;
+        }
         const p = place(Math.min(hi, Math.max(lo, want)));
+        const win_start = Math.max(0, min_pos - 2);
+        const win = min_pos <= max_pos ? text.slice(win_start, max_pos) : "";
         const nl_cut = () => {
-          const back = text.lastIndexOf("\n", p - 1);
-          const on = text.indexOf("\n", p);
-          return nearest([back, on].filter((x) => x >= 0).map((x) => x + 1), fits);
+          if (min_pos > max_pos) {
+            return undefined;
+          }
+          const found: number[] = [];
+          const left_end = Math.min(p - 2, max_pos - 1) - win_start;
+          if (left_end >= 0) {
+            const back = win.lastIndexOf("\n", left_end);
+            if (back >= 0) {
+              found.push(win_start + back + 1);
+            }
+          }
+          const right_start = Math.max(p - 1, min_pos - 1) - win_start;
+          if (right_start < win.length) {
+            const on = win.indexOf("\n", right_start);
+            if (on >= 0) {
+              found.push(win_start + on + 1);
+            }
+          }
+          return nearest(found, fits);
         };
         const esc_cut = () => {
+          if (min_pos > max_pos) {
+            return undefined;
+          }
           const odd_slashes = (idx: number) => {
             let slashes = 1;
             while (idx - slashes >= 0 && text[idx - slashes] === "\\") {
@@ -458,24 +490,26 @@ export namespace Memory {
             return (slashes & 1) === 1;
           };
           const found: number[] = [];
-          for (let i = p - 2; i >= 0; ) {
-            const hit = text.lastIndexOf("\\n", i);
-            if (hit < 0 || hit + 2 <= from || weight(hit + 2) < lo - 1e-9) {
+          for (let i = Math.min(p - 3, max_pos - 2) - win_start; i >= 0; ) {
+            const hit = win.lastIndexOf("\\n", i);
+            if (hit < 0) {
               break;
             }
-            if (fits(hit + 2) && odd_slashes(hit)) {
-              found.push(hit + 2);
+            const at = win_start + hit;
+            if (fits(at + 2) && odd_slashes(at)) {
+              found.push(at + 2);
               break;
             }
             i = hit - 1;
           }
-          for (let i = Math.max(0, p - 1); i < text.length; ) {
-            const hit = text.indexOf("\\n", i);
-            if (hit < 0 || hit + 2 >= text.length || weight(hit + 2) > hi + 1e-9) {
+          for (let i = Math.max(0, Math.max(p - 2, min_pos - 2) - win_start); i <= win.length - 2; ) {
+            const hit = win.indexOf("\\n", i);
+            if (hit < 0) {
               break;
             }
-            if (fits(hit + 2) && odd_slashes(hit)) {
-              found.push(hit + 2);
+            const at = win_start + hit;
+            if (fits(at + 2) && odd_slashes(at)) {
+              found.push(at + 2);
               break;
             }
             i = hit + 2;
@@ -483,30 +517,25 @@ export namespace Memory {
           return nearest(found, fits);
         };
         const ws_cut = () => {
+          if (min_pos > max_pos) {
+            return undefined;
+          }
           const found: number[] = [];
-          for (let i = Math.min(p - 1, text.length - 1); i >= 0; i--) {
-            const pos = i + 1;
-            if (pos <= from || weight(pos) < lo - 1e-9) {
-              break;
-            }
-            if (fits(pos) && /\s/.test(text[i])) {
-              found.push(pos);
+          for (let i = Math.min(p - 2, max_pos - 1); i >= min_pos - 1; i--) {
+            if (/\s/.test(text[i])) {
+              found.push(i + 1);
               break;
             }
           }
-          for (let i = Math.max(0, p); i < text.length; i++) {
-            const pos = i + 1;
-            if (pos >= text.length || weight(pos) > hi + 1e-9) {
-              break;
-            }
-            if (fits(pos) && /\s/.test(text[i])) {
-              found.push(pos);
+          for (let i = Math.max(p - 1, min_pos - 1); i <= max_pos - 1; i++) {
+            if (/\s/.test(text[i])) {
+              found.push(i + 1);
               break;
             }
           }
           return nearest(found, fits);
         };
-        const hard = () => [p, p - 1, p + 1].filter((x) => fits(x) && !(text.charCodeAt(x) >> 10 === 0x37 && text.charCodeAt(x - 1) >> 10 === 0x36))[0];
+        const hard = () => nearest([p, p - 1, p + 1], (x) => fits(x) && !(text.charCodeAt(x) >> 10 === 0x37 && text.charCodeAt(x - 1) >> 10 === 0x36));
         const cut = nearest(edges, in_range(fl, fh)) ?? nl_cut() ?? esc_cut() ?? ws_cut() ?? hard();
         if (lo > hi || cut === undefined) {
           return null;
