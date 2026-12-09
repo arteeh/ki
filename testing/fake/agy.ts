@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { get, list, rec, str } from "../../Json.ts";
 import { agy_quota_warning } from "./cases.ts";
 import { CONTROL, type Order } from "./server.ts";
@@ -59,6 +60,80 @@ function chunks(text: string): string[] {
   return text.match(/(\S+\s*){1,3}|\s+/g) ?? [""];
 }
 
+type HookMedia = { mimeType: string; uri: string; size: number; sha256: string };
+type HookStep = { systemMessage: string; media: HookMedia[] };
+
+async function run_hooks(cwd: string, sessionId: string, model: string, lastUserInput: string, invocationNum: number, alive_uris: Set<string>): Promise<{ steps: HookStep[]; missing: string[] }> {
+  const missing: string[] = [];
+  for (const uri of alive_uris) {
+    try {
+      const p = fileURLToPath(uri);
+      if (!fs.statSync(p).isFile()) {
+        missing.push(uri);
+      }
+    } catch {
+      missing.push(uri);
+    }
+  }
+  const hooks_dir = path.join(cwd, ".agents");
+  const hooks_file = path.join(hooks_dir, "hooks.json");
+  if (!fs.existsSync(hooks_file)) {
+    return { steps: [], missing };
+  }
+  const raw: unknown = JSON.parse(fs.readFileSync(hooks_file, "utf8"));
+  if (!rec(raw)) {
+    return { steps: [], missing };
+  }
+  const payload = JSON.stringify({
+    conversationId : sessionId,
+    workspacePaths : [cwd],
+    modelName      : model,
+    lastUserInput,
+    hookEventName  : "PreInvocation",
+    cwd,
+    invocationNum,
+  });
+  const steps: HookStep[] = [];
+  for (const cfg of Object.values(raw)) {
+    if (!rec(cfg) || cfg.enabled === false) {
+      continue;
+    }
+    for (const h of list(cfg.PreInvocation)) {
+      const cmd = str(get(h, "command"));
+      if (cmd === undefined || cmd === "") {
+        continue;
+      }
+      const proc = Bun.spawn(["sh", "-c", cmd], { cwd: hooks_dir, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+      await proc.stdin.write(payload);
+      await proc.stdin.end();
+      const out = await new Response(proc.stdout).text();
+      await proc.exited;
+      let parsed: unknown = {};
+      try {
+        parsed = JSON.parse(out.trim() || "{}");
+      } catch {}
+      for (const step of list(get(parsed, "injectSteps"))) {
+        const sm = get(step, "systemMessage");
+        if (!rec(sm)) {
+          continue;
+        }
+        const media: HookMedia[] = [];
+        for (const m of list(sm.media)) {
+          const mimeType = str(get(m, "mimeType")) ?? "";
+          const uri = str(get(m, "uri")) ?? "";
+          const p = fileURLToPath(uri);
+          const buf = fs.readFileSync(p);
+          const sha256 = new Bun.CryptoHasher("sha256").update(buf).digest("hex");
+          alive_uris.add(uri);
+          media.push({ mimeType, uri, size: buf.length, sha256 });
+        }
+        steps.push({ systemMessage: str(sm.systemMessage) ?? "", media });
+      }
+    }
+  }
+  return { steps, missing };
+}
+
 async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<void> {
   const s = sessions.get(sessionId);
   if (s === undefined) {
@@ -85,6 +160,9 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
   const history: string[] = parts.map((p) => str(get(p, "text")) ?? JSON.stringify(p));
   let step_parts = parts;
   let latest = (texts.at(-1)?.replace(/<chat>[\s\S]*<\/chat>/, "").split(/^A new message from [^:\n]+:$/m).pop() ?? "").trim();
+  let last_user_input = texts.join("\n");
+  let invocation_num = 0;
+  const alive_uris = new Set<string>();
   const usage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 0 };
   const take_steers = () => {
     const got = live.steers.splice(0);
@@ -93,7 +171,13 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
   };
   try {
     for (;;) {
-      const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, latest, first: texts[0] ?? "", parts: step_parts, segs: [system, tools.join(), ...history] }) });
+      invocation_num += 1;
+      const hooked = await run_hooks(s.cwd, sessionId, s.model, last_user_input, invocation_num, alive_uris);
+      if (hooked.missing.length > 0) {
+        send({ id: live.id, error: { code: -32000, message: "Previously injected media URI missing: " + hooked.missing.join(", ") } });
+        return;
+      }
+      const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, latest, first: texts[0] ?? "", parts: step_parts, hook_steps: hooked.steps, alive_uris: alive_uris.size, segs: [system, tools.join(), ...history] }) });
       const { order, used } = (await res.json()) as { order: Order; used: { input: number; read: number; write: number } };
       if (order.what === "error") {
         if (order.kind === "usage-limit") {
@@ -198,6 +282,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
         if (steered.parts.length > 0 && !stop.signal.aborted) {
           step_parts = steered.parts;
           latest = steered.texts.join("\n\n");
+          last_user_input = steered.texts.join("\n");
           continue;
         }
         usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
@@ -251,6 +336,9 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
       const steered = take_steers();
       step_parts = [...seen, ...steered.parts];
       latest = [...results, ...steered.texts].join("\n");
+      if (steered.texts.length > 0) {
+        last_user_input = steered.texts.join("\n");
+      }
     }
   } finally {
     if (s.live === live) {

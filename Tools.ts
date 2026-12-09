@@ -355,10 +355,15 @@ export namespace Tools {
             return { content: [{ type: "text", text: bad }], isError: true };
           }
         }
-        const note = imgs.length === 0 || hand === undefined ? null : await hand(name, imgs, signal);
-        const text = note === null ? out.text : out.text === "" ? note : out.text + "\n" + note;
-        const parts = note === null ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
+        const img_note = imgs.length === 0 || hand === undefined ? null : await hand.imgs(name, imgs, signal);
         const media = out.media ?? [];
+        const handed = media.length === 0 || hand === undefined ? null : await hand.media(name, media, signal);
+        if (handed !== null && "error" in handed) {
+          return { content: [{ type: "text", text: handed.error }], isError: true };
+        }
+        const notes = [img_note, handed?.note ?? null].filter((n): n is string => n !== null && n !== "");
+        const text = notes.length === 0 ? out.text : [out.text, ...notes].filter((s) => s !== "").join("\n");
+        const parts = img_note === null ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
         const meta = vendor === "openrouter-api" && media.length > 0 ? { _meta: { media } } : {};
         return { content: [{ type: "text", text }, ...parts], isError: out.fail, ...meta };
       }
@@ -404,6 +409,9 @@ export namespace Tools {
         ...(mods.includes("audio") ? ["audio/wav", "audio/mpeg"] : []),
         ...(mods.includes("file") ? ["application/pdf"] : []),
       ];
+    }
+    if (vendor === "google-sub") {
+      return Agy.media_accept(model);
     }
     return [];
   }

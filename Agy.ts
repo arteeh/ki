@@ -1,7 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { Subprocess } from "bun";
-import { AskAI, type Ask, type Block, type End, type Event, type Img, type Say, type Try } from "./AskAI.ts";
+import { HOOK_NAME, type QueueBatch } from "./AgyHook.ts";
+import { AskAI, type Ask, type Block, type End, type Event, type Img, type Media, type Say, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import { Limit } from "./Limit.ts";
@@ -9,7 +11,7 @@ import { OpenAI } from "./OpenAI.ts";
 import type { Listed } from "./Pick.ts";
 import { live_push, type Live } from "./View.ts";
 import * as config from "./Config.ts";
-import { err_why } from "./Err.ts";
+import { err_code, err_why } from "./Err.ts";
 import { get, list, rec, str, text_of } from "./Json.ts";
 import { Gone, json_rpc, Refused, type Msg, type Peer } from "./JsonRpc.ts";
 import { Machine } from "./Machine.ts";
@@ -37,8 +39,28 @@ const AGENT = "ki";
 // URL names (hand=, on that call's route only) and sent as a prompt of their
 // own: agy keeps a tool result's image only up to about 10 KB, and puts a
 // bigger one in a file the model never sees (#264); null: the call took none
-export type Hand = (tool: string, imgs: Img[], signal: AbortSignal) => Promise<string | null>;
+export type Hand = {
+  imgs  : (tool: string, imgs: Img[], signal: AbortSignal) => Promise<string | null>;
+  media : (tool: string, media: Media[], signal: AbortSignal) => Promise<{ note: string } | { error: string } | null>;
+};
 const HANDS = new Map<string, { route: string; hand: Hand }>();
+
+const AGY_MEDIA: ReadonlyMap<string, string> = new Map([
+  ["video/mp4",       "mp4"],
+  ["video/webm",      "webm"],
+  ["audio/wav",       "wav"],
+  ["audio/mpeg",      "mp3"],
+  ["audio/ogg",       "ogg"],
+  ["audio/mp4",       "m4a"],
+  ["application/pdf", "pdf"],
+]);
+
+type Staged = { id: string; name: string; mimeType: string; path: string };
+
+type Stage = {
+  enqueue : (kind: "init" | "steer" | "tool", media: Media[], marker: string | null) => { items: Staged[]; failed: string[] };
+  problem : () => string | null;
+};
 
 // how long the tool's result waits for agy to queue that prompt, so the
 // model sees the images before it answers
@@ -209,14 +231,123 @@ export namespace Agy {
     return "---\nname: " + AGENT + "\ndescription: Ki\nmainAgent: true\nsubagent: false\ntools:" + yaml(tools) + "\ndisabledTools:" + yaml(off) + "\n---\n" + system + "\n";
   }
 
+  export function supports_media(model: string): boolean {
+    return /^gemini-/i.test(model);
+  }
+
+  export function media_accept(model: string): string[] {
+    return Agy.supports_media(model) ? [...AGY_MEDIA.keys()] : [];
+  }
+
+  export function hook_cmd(): string {
+    const bun = /^bun(\.exe)?$/i.test(path.basename(process.execPath));
+    const args = bun ? [process.execPath, path.join(import.meta.dir, "Cli.ts"), "agy-hook"] : [process.execPath, "agy-hook"];
+    return process.platform === "win32"
+      ? args.map((a) => '"' + a.replaceAll('"', '""') + '"').join(" ")
+      : args.map((a) => "'" + a.replaceAll("'", "'\\''") + "'").join(" ");
+  }
+
+  export function authorized_path(file: string): string | null {
+    try {
+      const real = fs.realpathSync(file);
+      const root = fs.realpathSync(config.DIR);
+      const rel = path.relative(root, real);
+      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        return null;
+      }
+      const segs = rel.split(path.sep);
+      const ok = (segs[0] === "tmp" && segs[1] === "view" && segs.length === 3)
+        || (segs[0] === "agents" && segs[2] === "docs" && segs[3] === "media" && segs.length === 5);
+      if (!ok) {
+        return null;
+      }
+      const stat = fs.statSync(real);
+      return stat.isFile() && stat.size > 0 ? real : null;
+    } catch {
+      return null;
+    }
+  }
+
+  export function stage(dir: string): Stage {
+    const media_dir = path.join(dir, ".agents", "media");
+    const files_dir = path.join(media_dir, "files");
+    const queue_dir = path.join(media_dir, "queue");
+    const error_log = path.join(media_dir, "error.log");
+    let seq = 0;
+    let next_id = 0;
+    const enqueue: Stage["enqueue"] = (kind, media, marker) => {
+      const seen = new Set<string>();
+      const items: Staged[] = [];
+      const failed: string[] = [];
+      const batch_items: QueueBatch["items"] = [];
+      for (const m of media) {
+        const ext = AGY_MEDIA.get(m.type);
+        if (ext === undefined || seen.has(m.path)) {
+          continue;
+        }
+        seen.add(m.path);
+        const real = Agy.authorized_path(m.path);
+        if (real === null) {
+          failed.push(m.name + ": unreadable or unauthorized media file");
+          continue;
+        }
+        const id = "m" + (++next_id);
+        const dst = path.join(files_dir, id + "." + ext);
+        try {
+          fs.mkdirSync(files_dir, { recursive: true, mode: 0o700 });
+          try {
+            fs.linkSync(real, dst);
+          } catch (err) {
+            const code = err_code(err);
+            if (code === "EXDEV" || code === "EPERM" || code === "EACCES" || code === "ENOTSUP") {
+              fs.copyFileSync(real, dst);
+            } else {
+              throw err;
+            }
+          }
+          const uri = pathToFileURL(dst).href;
+          items.push({ id, name: m.name, mimeType: m.type, path: m.path });
+          batch_items.push({ id, mimeType: m.type, uri });
+        } catch (err) {
+          failed.push(m.name + ": " + err_why(err));
+        }
+      }
+      if (batch_items.length > 0) {
+        fs.mkdirSync(queue_dir, { recursive: true, mode: 0o700 });
+        seq += 1;
+        const batch: QueueBatch = { seq, kind, marker, items: batch_items };
+        const tmp = path.join(queue_dir, ".tmp-" + crypto.randomUUID());
+        fs.writeFileSync(tmp, JSON.stringify(batch));
+        fs.renameSync(tmp, path.join(queue_dir, String(seq).padStart(6, "0") + ".json"));
+      }
+      return { items, failed };
+    };
+    const problem: Stage["problem"] = () => {
+      const errs = fs.existsSync(error_log) ? fs.readFileSync(error_log, "utf8").trim() : "";
+      if (errs !== "") {
+        return errs.split("\n")[0];
+      }
+      const left = fs.existsSync(queue_dir) ? fs.readdirSync(queue_dir).filter((f) => /^\d+\.json$/.test(f)) : [];
+      return left.length > 0 ? "PreInvocation hook did not claim " + left.length + " staged media batch" + (left.length === 1 ? "" : "es") : null;
+    };
+    return { enqueue, problem };
+  }
+
   // agy for one call, started in a folder of its own with Ki's agent; till
   // it's up, halt (going quiet, a stop) ends it
-  export async function start(system: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt: Promise<never> = new Promise(() => {})): Promise<Session> {
+  export async function start(system: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt: Promise<never> = new Promise(() => {}), hooks = false): Promise<Session> {
     const bin = await Harness.bin("agy", say);
     Agy.clean();
     const dir = path.join(Agy.home(), "calls", process.pid + "-" + crypto.randomUUID());
     fs.mkdirSync(path.join(dir, ".agents", "agents"), { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(dir, ".agents", "agents", AGENT + ".md"), Agy.agent(system, search));
+    if (hooks) {
+      fs.writeFileSync(path.join(dir, ".agents", "hooks.json"), JSON.stringify({
+        [HOOK_NAME]: {
+          PreInvocation: [{ type: "command", command: Agy.hook_cmd(), timeout: 10 }],
+        },
+      }, null, 2));
+    }
     const proc = Bun.spawn([bin, "acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry", "--agent", AGENT], { cwd: dir, env: Agy.env(), stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
     const s: Session = { peer: json_rpc(proc, (m) => {
       const u = get(m.params, "update");
@@ -246,8 +377,8 @@ export namespace Agy {
   }
 
   // and its session, with Ki's tools if it has a server (Agy.mcp)
-  export async function open(system: string, server: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt?: Promise<never>): Promise<Session> {
-    const s = await Agy.start(system, search, heard, say, halt);
+  export async function open(system: string, server: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt?: Promise<never>, hooks = false): Promise<Session> {
+    const s = await Agy.start(system, search, heard, say, halt, hooks);
     try {
       const mcpServers = server === "" ? [] : [{ type: "http", name: MCP, url: server, headers: [] }];
       const made = await Promise.race([s.peer.call<unknown>("session/new", { cwd: s.dir, mcpServers }), halt ?? new Promise<never>(() => {})]);
@@ -342,9 +473,9 @@ export namespace Agy {
     };
     const acted = { v: false };
     const say = await AskAI.steered(ask);
-    const keep = (b: Block) => b.text !== "" || (b.imgs?.length ?? 0) > 0;
+    const keep = (b: Block) => b.text !== "" || (b.imgs?.length ?? 0) > 0 || (b.media?.length ?? 0) > 0;
     const base = ask.blocks.filter(keep);
-    const extra_init = [...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs }])].filter(keep);
+    const extra_init = [...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs, ...(say.media === undefined ? {} : { media: say.media }) }])].filter(keep);
     try {
       for (;;) {
         if (signal.aborted) {
@@ -396,8 +527,10 @@ export namespace Agy {
     if (signal.aborted) {
       stop();
     }
+    const media_ok = Agy.supports_media(ask.model);
+    const eligible = (m: Media) => media_ok && AGY_MEDIA.has(m.type);
     const max = Math.max(0, blocks.length - 1);
-    const img = blocks.findIndex((b) => (b.imgs?.length ?? 0) > 0);
+    const img = blocks.findIndex((b) => (b.imgs?.length ?? 0) > 0 || (b.media ?? []).some(eligible));
     const split = img < 0 ? max : Math.min(img, max);
     const prefix = blocks.slice(0, split).map((b) => b.text).join("");
     const tail = [...blocks.slice(split), ...extra];
@@ -408,7 +541,8 @@ export namespace Agy {
       s = await Agy.open(system, ask.server === "" ? "" : Agy.mcp(ask.server, key, ask.model), ask.searches, (m) => {
         Agy.update(t, m);
         arm(IDLE);
-      }, undefined, halted);
+      }, undefined, halted, media_ok);
+      const stage = media_ok ? Agy.stage(s.dir) : null;
       const id = s.id;
       const peer = s.peer;
       const set = (configId: string, value: string) => Promise.race([peer.call<unknown>("session/set_config_option", { sessionId: id, configId, value }), halted]);
@@ -505,7 +639,20 @@ export namespace Agy {
               break;
             }
             t.steered_at = ask.context?.at() ?? t.step_at;
-            send([{ text: say.text, mark: false, imgs: say.imgs }]);
+            const steer_media = (say.media ?? []).filter(eligible);
+            let steer_text = say.text;
+            if (stage !== null && steer_media.length > 0) {
+              const marker = "ki-media-" + crypto.randomUUID().slice(0, 12);
+              const staged = stage.enqueue("steer", steer_media, marker);
+              if (staged.failed.length > 0) {
+                console.error("google-sub: steer media stage failed: " + staged.failed.join("; "));
+              }
+              if (staged.items.length > 0) {
+                const ref = "[Attached media (" + marker + "): " + staged.items.map((i) => i.id + " (" + i.name + ", " + i.mimeType + ")").join(", ") + "]";
+                steer_text = steer_text === "" ? ref : steer_text + "\n" + ref;
+              }
+            }
+            send([{ text: steer_text, mark: false, imgs: say.imgs }]);
             arm(IDLE);
           }
         } catch (err) {
@@ -543,22 +690,64 @@ export namespace Agy {
       };
       // (sent alongside the prompt as a steer is: agy takes it before the
       // model's next step)
-      const hand: Hand = async (tool, imgs, signal) => {
-        if (closed || why !== null || signal.aborted) {
-          return null;
-        }
-        const images = imgs.length === 1 ? "an image" : imgs.length + " images";
-        const mark = crypto.randomUUID().slice(0, 8);
-        send([{ text: Prompts.prompt("tool-images", { tool, images, mark }), mark: false, imgs }]);
-        await Promise.race([Machine.nap(HAND_WAIT, signal), finished, halted]).catch(() => {});
-        const note = Prompts.prompt("tool-images-next", { images, mark });
-        t.handed.add(note);
-        return note;
+      const hand: Hand = {
+        imgs: async (tool, imgs, call_signal) => {
+          if (closed || why !== null || call_signal.aborted) {
+            return null;
+          }
+          const images = imgs.length === 1 ? "an image" : imgs.length + " images";
+          const mark = crypto.randomUUID().slice(0, 8);
+          send([{ text: Prompts.prompt("tool-images", { tool, images, mark }), mark: false, imgs }]);
+          await Promise.race([Machine.nap(HAND_WAIT, call_signal), finished, halted]).catch(() => {});
+          const note = Prompts.prompt("tool-images-next", { images, mark });
+          t.handed.add(note);
+          return note;
+        },
+        media: (_tool, items, call_signal) => {
+          if (closed || why !== null || call_signal.aborted || stage === null) {
+            return Promise.resolve({ error: "google-sub session is not accepting media." });
+          }
+          const staged = stage.enqueue("tool", items, null);
+          if (staged.failed.length > 0 || staged.items.length === 0) {
+            return Promise.resolve({ error: "Failed to stage media: " + (staged.failed.join("; ") || "unsupported media format") });
+          }
+          const note = "Attached media: " + staged.items.map((i) => i.id + " (" + i.name + ", " + i.mimeType + ")").join(", ") + ".";
+          t.handed.add(note);
+          return Promise.resolve({ note });
+        },
       };
       if (ask.server !== "") {
         HANDS.set(key, { route: new URL(ask.server).pathname, hand });
       }
-      send(tail);
+      const init_media = stage === null ? [] : tail.flatMap((b) => (b.media ?? []).filter(eligible));
+      let init_tail = tail;
+      if (stage !== null && init_media.length > 0) {
+        const staged = stage.enqueue("init", init_media, null);
+        if (staged.failed.length > 0) {
+          console.error("google-sub: init media stage failed: " + staged.failed.join("; "));
+        }
+        const by_path = new Map(staged.items.map((i) => [i.path, i]));
+        const used_paths = new Set<string>();
+        init_tail = tail.map((b) => {
+          const mine = (b.media ?? []).flatMap((m) => {
+            if (used_paths.has(m.path)) {
+              return [];
+            }
+            const hit = by_path.get(m.path);
+            if (hit === undefined) {
+              return [];
+            }
+            used_paths.add(m.path);
+            return [hit];
+          });
+          if (mine.length === 0) {
+            return b;
+          }
+          const ref = "[Attached media: " + mine.map((i) => i.id + " (" + i.name + ", " + i.mimeType + ")").join(", ") + "]";
+          return { ...b, text: b.text === "" ? ref : b.text + "\n" + ref };
+        });
+      }
+      send(init_tail);
       steer.wake = kick;
       if (ask.steer?.pending() === true) {
         kick();
@@ -604,6 +793,11 @@ export namespace Agy {
         }
         Agy.flush_mind(t);
         Agy.flush(t);
+        const problem = stage?.problem() ?? null;
+        if (problem !== null) {
+          console.error("google-sub: " + problem);
+          return { text: "google-sub media delivery failed: " + problem, why: problem, stop: "fail" };
+        }
         return { ok: true, text: t.replies.join("\n\n") };
       }
       return stopped === "cancelled" ? {} : { text: "Antigravity CLI stopped: " + text_of(stopped, "no reason given"), why: "stopReason " + text_of(stopped), stop: "down" };

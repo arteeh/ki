@@ -218,6 +218,9 @@ const MEDIA_ATTACH: ReadonlyMap<string, { kind: Modality; type: string }> = new 
   ["mov",  { kind: "video", type: "video/quicktime" }],
   ["wav",  { kind: "audio", type: "audio/wav" }],
   ["mp3",  { kind: "audio", type: "audio/mpeg" }],
+  ["ogg",  { kind: "audio", type: "audio/ogg" }],
+  ["oga",  { kind: "audio", type: "audio/ogg" }],
+  ["m4a",  { kind: "audio", type: "audio/mp4" }],
   ["pdf",  { kind: "file",  type: "application/pdf" }],
 ]);
 
