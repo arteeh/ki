@@ -1,4 +1,4 @@
-// Codex 0.172.0's app server protocol, the types Codex.ts uses: made by release/harnesses.js from `codex app-server generate-ts --experimental`
+// Codex 0.175.0's app server protocol, the types Codex.ts uses: made by release/harnesses.js from `codex app-server generate-ts --experimental`
 export type ClientInfo = { name: string, title: string | null, version: string, };
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 export type InitializeCapabilities = {
@@ -14,7 +14,11 @@ export type PlanType = "free" | "go" | "plus" | "pro" | "prolite" | "promax" | "
 export type CreditsSnapshot = { hasCredits: boolean, unlimited: boolean, balance: string | null, };
 export type RateLimitReachedType = "rate_limit_reached" | "workspace_owner_credits_depleted" | "workspace_member_credits_depleted" | "workspace_owner_usage_limit_reached" | "workspace_member_usage_limit_reached";
 export type RateLimitWindow = { usedPercent: number, windowDurationMins: number | null, resetsAt: number | null, };
-export type SpendControlLimitSnapshot = { limit: string, used: string, remainingPercent: number, resetsAt: number, };
+export type SpendControlUnit = "credit" | "usd";
+export type SpendControlLimitSnapshot = {
+unit: SpendControlUnit,
+limit: string, used: string,
+remainingPercent: number, resetsAt: number, };
 export type RateLimitSnapshot = { limitId: string | null, limitName: string | null,
 normalModelSlug: string | null, primary: RateLimitWindow | null, secondary: RateLimitWindow | null, credits: CreditsSnapshot | null, individualLimit: SpendControlLimitSnapshot | null,
 spendControlReached: boolean | null, planType: PlanType | null, rateLimitReachedType: RateLimitReachedType | null, };
@@ -84,7 +88,8 @@ export type ImageGenerationInputImage = { path: AbsolutePathBuf,
 sha256: string, };
 export type ImageGenerationItem = { id: string, status: string, revisedPrompt: string | null, transparentBackground?: boolean, failure: ImageGenerationFailure | null, savedPath?: AbsolutePathBuf,
 inputImages?: Array<ImageGenerationInputImage>,
-generationId: string | null, } & ({ fileId: string, } | { result: string, });
+generationId: string | null,
+imageMetadata?: { [key in string]?: JsonValue }, } & ({ fileId: string, } | { result: string, });
 export type MessagePhase = "commentary" | "partial_answer" | "final_answer";
 export type SleepItem = { id: string, durationMs: number, };
 export type WebSearchAction = { "type": "search", query: string | null, queries: Array<string> | null, } | { "type": "openPage", url: string | null, } | { "type": "findInPage", url: string | null, pattern: string | null, } | { "type": "other" };
@@ -98,7 +103,8 @@ export type BlockReason = { "kind": "protection",
 protectionType: string, } | { "kind": "cyber", trustedAccess?: boolean, };
 export type TrustedContacts = "check" | "skip";
 export type AgentMessageDisplay = { "mode": "show", version: 1, annotation?: AnswerAnnotation, trustedContacts: TrustedContacts, } | { "mode": "hide", version: 1, replacement: AnswerReplacement, } | { "mode": "block", version: 1, reason: BlockReason, };
-export type AgentMessageModeration = { moderated: boolean, display: AgentMessageDisplay | null, };
+export type PromptWellbeingResult = { inputItemId: string, scores: Record<string, number>, labels: Array<string>, };
+export type AgentMessageModeration = { promptWellbeingResults: Array<PromptWellbeingResult> | null, moderated: boolean, display: AgentMessageDisplay | null, };
 export type AsyncUserInputQuestion = { title: string, options: Array<string> | null, };
 export type CollabAgentStatus = "pendingInit" | "running" | "interrupted" | "completed" | "errored" | "shutdown" | "notFound";
 export type CollabAgentState = { status: CollabAgentStatus, message: string | null, };
@@ -269,7 +275,9 @@ export type TokenUsageBreakdown = { totalTokens: number, inputTokens: number, ca
 export type ThreadTokenUsage = { total: TokenUsageBreakdown, last: TokenUsageBreakdown, modelContextWindow: number | null, };
 export type ThreadTokenUsageUpdatedNotification = { threadId: string, turnId: string, tokenUsage: ThreadTokenUsage, };
 export type ErrorNotification = { error: TurnError, willRetry: boolean, threadId: string, turnId: string, };
-export type DynamicToolCallParams = { threadId: string, turnId: string, callId: string, namespace: string | null, tool: string, arguments: JsonValue, };
+export type DynamicToolResultFormat = "structuredContent";
+export type DynamicToolCallParams = {
+supportedResultFormat?: DynamicToolResultFormat, threadId: string, turnId: string, callId: string, namespace: string | null, tool: string, arguments: JsonValue, };
 export type DynamicToolCallResponse = { contentItems: Array<DynamicToolCallOutputContentItem>, success: boolean, };
 export type RateLimitResetCreditStatus = "available" | "redeeming" | "redeemed" | "unknown";
 export type RateLimitResetType = "codexRateLimits" | "unknown";
