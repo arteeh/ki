@@ -153,8 +153,8 @@ export namespace Tools {
   }
 
   // each skill name once over the devices open now: the newest SKILL.md's,
-  // the first device by name's on a tie, so the user's / list, the skill
-  // the server puts before a message and the agent's mean one file (#203)
+  // the first device by name's on a tie, so the user's / list and the skill
+  // the server puts before a message mean one file (#203)
   export function skills_found(tools: Tools): Array<{ device: string; skill: Skill }> {
     const found = new Map<string, { device: string; skill: Skill }>();
     for (const [device, d] of Tools.opened(tools)) {
@@ -167,9 +167,30 @@ export namespace Tools {
     return [...found.values()].sort((a, b) => Mcp.by_name(a.skill.name, b.skill.name));
   }
 
-  // the agent's: its device and file to read it by, none it may not use
+  // the agent's: every open device that has the skill (in name order), its
+  // description from the newest copy, none with disable-model-invocation
   export function skills(tools: Tools): Block {
-    const lines = Tools.skills_found(tools).filter(({ skill }) => skill.model).map(({ device, skill }) => "- " + device + ": " + skill.name + ": " + skill.description.replace(/\s+/g, " ") + " (" + skill.file + ")");
+    const found = new Map<string, { name: string; description: string; at: number; places: Array<{ device: string; file: string }> }>();
+    for (const [device, d] of Tools.opened(tools)) {
+      for (const skill of d.skills) {
+        if (!skill.model) {
+          continue;
+        }
+        const cur = found.get(skill.name);
+        if (cur === undefined) {
+          found.set(skill.name, { name: skill.name, description: skill.description, at: skill.at, places: [{ device, file: skill.file }] });
+        } else {
+          cur.places.push({ device, file: skill.file });
+          if (cur.at < skill.at) {
+            cur.description = skill.description;
+            cur.at = skill.at;
+          }
+        }
+      }
+    }
+    const lines = [...found.values()]
+      .sort((a, b) => Mcp.by_name(a.name, b.name))
+      .map((s) => "- " + s.name + ": " + s.description.replace(/\s+/g, " ") + " (" + s.places.map((p) => p.device + ": " + p.file).join("; ") + ")");
     return { text: lines.length === 0 ? "" : Prompts.prompt("skills") + "\n" + lines.join("\n") + "\n\n", mark: false };
   }
 
