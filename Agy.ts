@@ -386,7 +386,7 @@ export namespace Agy {
     halted.catch(() => {});
     const arm = (ms: number) => {
       clearTimeout(timer);
-      // (agy says nothing while one of Ki's tools runs for it, up to an hour)
+      // (agy says nothing while one of Ki's tools runs for it)
       const running = [...t.tools.values()].some((search) => !search);
       timer = running ? undefined : setTimeout(() => halt("quiet"), ms);
     };

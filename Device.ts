@@ -23,6 +23,7 @@ const FAST = 250;
 const BYE = 2000;
 
 const SENDABLE = FRAME - 1024;
+const CHUNK    = FRAME / 2;
 
 export async function signin(given: string | undefined): Promise<{ url: string; token: string; name: string; work: string }> {
   const conf = Client.read("device");
@@ -46,7 +47,22 @@ export async function run(given: string | undefined): Promise<void> {
   let ws: WebSocket | null = null;
   let quitting = false;
   let refused: boolean | null = null;
-  const send = (msg: object) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(msg));
+  const send_on = (sock: WebSocket | null, msg: object) => {
+    if (sock?.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const raw = JSON.stringify(msg);
+    if ("$" in msg && msg.$ === "out" && "id" in msg && "job" in msg && "out" in msg && Buffer.byteLength(raw) > SENDABLE) {
+      const b64 = Buffer.from(JSON.stringify(msg.out), "utf8").toString("base64");
+      const parts = Math.max(1, Math.ceil(b64.length / CHUNK));
+      for (let part = 0; part < parts; part++) {
+        sock.send(JSON.stringify({ $: "out_part", id: msg.id, job: msg.job, part, parts, data: b64.slice(part * CHUNK, (part + 1) * CHUNK) }));
+      }
+      return;
+    }
+    sock.send(raw);
+  };
+  const send = (msg: object) => send_on(ws, msg);
   let told = "";
   const tell = () => {
     const mcp = servers();
@@ -68,7 +84,7 @@ export async function run(given: string | undefined): Promise<void> {
       up = true;
       opened = Date.now();
       Service.ready("device");
-      outs.forEach((msg) => sock.send(JSON.stringify(msg)));
+      outs.forEach((msg) => send_on(sock, msg));
       told = "";
       tell();
       JOBS.changed();
@@ -132,7 +148,7 @@ export async function run(given: string | undefined): Promise<void> {
     jobs.set(id, abort);
     const out = await run_job(job, url, token, abort.signal);
     jobs.delete(id);
-    const act = { $: "out" as const, id: crypto.randomUUID(), job: id, out: sendable_or_its_size(out) };
+    const act = { $: "out" as const, id: crypto.randomUUID(), job: id, out };
     outs.set(act.id, act);
     send(act);
   };
@@ -166,11 +182,6 @@ function run_job(job: Job, url: string, token: string, signal: AbortSignal): Pro
     return Mcp.here(job.input, signal).catch((err: unknown) => ({ text: err_why(err), fail: true }));
   }
   return Machine.run(job, signal);
-}
-
-function sendable_or_its_size(out: Out): Out {
-  const size = Buffer.byteLength(JSON.stringify(out));
-  return size <= SENDABLE ? out : { text: "The output, " + size + " bytes, is over the " + SENDABLE + " a tool may send.", fail: true };
 }
 
 function on_stop(stop: () => void): void {

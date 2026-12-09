@@ -54,7 +54,6 @@ const LIST_MS = 5e3;
 const KEEP_MS = 3600e3;
 const RETRY_FAILED_START_MS = 30e3;
 const KILL_AFTER_TERM_MS = 3e3;
-const MESSAGE_MAX_CHARS = 16 * 2 ** 20;
 
 const EXPIRED = "ended its session (HTTP 404)";
 
@@ -490,18 +489,12 @@ export namespace Mcp {
     };
     (async () => {
       let rest: string[] = [];
-      let size = 0;
       for await (const chunk of Mcp.texts(proc.stdout)) {
         const parts = chunk.split("\n");
         rest.push(parts[0]);
-        size += parts[0].length;
         const lines = parts.length === 1 ? [] : [rest.join(""), ...parts.slice(1, -1)];
         if (parts.length > 1) {
-          const last = parts[parts.length - 1];
-          [rest, size] = [[last], last.length];
-        }
-        if (size > MESSAGE_MAX_CHARS || lines.some((line) => line.length > MESSAGE_MAX_CHARS)) {
-          throw new Error("sent a message over " + MESSAGE_MAX_CHARS + " characters");
+          rest = [parts[parts.length - 1]];
         }
         lines.forEach((line) => line.trim() !== "" && heard(line));
       }
@@ -710,9 +703,6 @@ export namespace Mcp {
       let text = "";
       for await (const chunk of Mcp.texts(res.body)) {
         text += chunk;
-        if (text.length > MESSAGE_MAX_CHARS) {
-          throw new Error("sent a message over " + MESSAGE_MAX_CHARS + " characters");
-        }
         const events = sse ? text.split(/\r\n\r\n|\n\n|\r\r/) : [];
         text = sse ? events.pop() ?? "" : text;
         for (const msg of events.map(event)) {

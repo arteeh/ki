@@ -8,7 +8,7 @@ import { Pick, type Modality } from "./Pick.ts";
 
 export type MediaCache = Map<string, string | null>;
 
-type MediaSeen = { seen: Set<string>; cache: MediaCache };
+type MediaState = { paths: Set<string>; cache: MediaCache };
 
 type Content = { type: string; text?: string; refusal?: string };
 
@@ -29,9 +29,6 @@ type State = { res: Res | null; error: Fail };
 // model then fills one it would leave out (#207)
 const LOOSE = ["zoom", "spawn", "schedule", "view_image"];
 const VIDEO_MIMES = new Set(["video/mp4", "video/webm", "video/mpeg"]);
-// OpenRouter multimodal limits are provider- and model-dependent
-// (https://openrouter.ai/docs/guides/overview/multimodal/images); do not
-// impose Ki-made count or byte caps here—surface the provider's error.
 const MEDIA_CHUNK = 256 * 1024;
 
 export namespace OpenAI {
@@ -47,10 +44,10 @@ export namespace OpenAI {
     const reasoning = ask.effort === "" && ask.minds !== true ? undefined : { effort: ask.effort === "" ? undefined : ask.effort, summary: ask.minds === true ? "auto" : undefined };
     const sid = OpenAI.session(ask);
     const modalities = ask.vendor === "openrouter-api" ? Pick.modalities(ask, config.OFFER.catalog) : [];
-    const seen: MediaSeen = { seen: new Set(), cache };
+    const state: MediaState = { paths: new Set(), cache };
     const input: unknown[] = [system];
     for (const item of items) {
-      input.push(...await OpenAI.input(item, modalities, seen));
+      input.push(...await OpenAI.input(item, modalities, state));
     }
     return {
       model            : ask.model,
@@ -74,7 +71,7 @@ export namespace OpenAI {
     return "ki-" + Bun.hash(JSON.stringify([ask.chat, ask.agent === true, ask.who])).toString(36);
   }
 
-  export async function input(item: Item, modalities: Modality[], seen: MediaSeen): Promise<unknown[]> {
+  export async function input(item: Item, modalities: Modality[], state: MediaState): Promise<unknown[]> {
     switch (item.$) {
       case "User": {
         const content: unknown[] = [];
@@ -84,7 +81,7 @@ export namespace OpenAI {
             content.push(OpenAI.image(img));
           }
           for (const m of p.media ?? []) {
-            content.push(...await OpenAI.media(m, modalities, seen));
+            content.push(...await OpenAI.media(m, modalities, state));
           }
         }
         return [{ role: "user", content }];
@@ -101,7 +98,7 @@ export namespace OpenAI {
     }
   }
 
-  export async function media(m: Media, modalities: Modality[], seen: MediaSeen): Promise<unknown[]> {
+  export async function media(m: Media, modalities: Modality[], state: MediaState): Promise<unknown[]> {
     if (!modalities.includes(m.kind)) {
       return [];
     }
@@ -116,16 +113,16 @@ export namespace OpenAI {
     if (m.kind === "file" && m.type !== "application/pdf") {
       return [];
     }
-    if (seen.seen.has(m.path)) {
+    if (state.paths.has(m.path)) {
       return [];
     }
-    seen.seen.add(m.path);
+    state.paths.add(m.path);
     let b64: string | null;
-    if (seen.cache.has(m.path)) {
-      b64 = seen.cache.get(m.path) ?? null;
+    if (state.cache.has(m.path)) {
+      b64 = state.cache.get(m.path) ?? null;
     } else {
       b64 = await OpenAI.read_media(m.path);
-      seen.cache.set(m.path, b64);
+      state.cache.set(m.path, b64);
     }
     if (b64 === null) {
       return [];

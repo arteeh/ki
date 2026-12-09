@@ -164,7 +164,7 @@ export namespace AskAI {
       seen_steers = taken.length;
     };
     // what a turn (Run's) did so far goes into the next call's request; a
-    // summary or a check starts over
+    // summary starts over
     const turn = ask.steer !== undefined;
     const carry = () => {
       remember_steers();

@@ -11,7 +11,7 @@ import { Sub, type How, type Role, type Row as SubRow, type Spawn, type Told } f
 import { Disk } from "./Disk.ts";
 import * as Import from "./Import.ts";
 import * as Md from "./Md.ts";
-import { Memory, type Msg as Log, type Pair, type Room, type Root, type Share } from "./Memory.ts";
+import { Memory, type Msg as Log, type Pair, type Room, type Root } from "./Memory.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Owner } from "./Owner.ts";
 import { Catalog } from "./Catalog.ts";
@@ -49,7 +49,8 @@ import icon_apple from "./web/apple-touch-icon.png" with { type: "file" };
 import badge from "./web/badge.png" with { type: "file" };
 
 // agent: the chat a browser shows, by its agent's id
-type Sock = ServerWebSocket<{ who: string; tab: string; wire: string | null; host: string | null; work: string; scratch: string | null; shell: string | null; device: string | null; seen: Set<string>; notes: Map<number, string[]>; active: number; agent: string }>;
+type OutParts = { job: string; parts: number; got: number; chunks: Array<string | undefined> };
+type Sock = ServerWebSocket<{ who: string; tab: string; wire: string | null; host: string | null; work: string; scratch: string | null; shell: string | null; device: string | null; seen: Set<string>; notes: Map<number, string[]>; parts: Map<string, OutParts>; active: number; agent: string }>;
 
 // where a chat's messages go: a link, or a page being made (#185)
 type To = { data: { seen: Set<string>; notes: Map<number, string[]> }; send: (text: string) => unknown };
@@ -171,7 +172,6 @@ const PAIR       = 200;
 
 const PAGE_CSP   = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-same-origin allow-popups";
 const PAGE_BASE  = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>:root { color-scheme: light dark; } body { margin: 10px 12px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color: #111111; background: #ffffff; } a { color: inherit; } @media (prefers-color-scheme: dark) { body { color: #e3e3e6; background: #171719; } }</style>\n`;
-
 
 const READ       = 2 ** 20;
 
@@ -346,10 +346,6 @@ namespace Chat {
     return { system: shared.join("\n\n"), own: own.join("\n\n") };
   }
 
-  export function share(chat: Chat, system: { system: string; own?: string }): Share {
-    return { ...Pick.ask(chat.pick, config.OFFER.catalog), ...system, chat: chat.id, searches: false, server: "" };
-  }
-
   // in the order they came, a message whose skill is read from its device
   // no later than the next; cmd: the command or skill the page took its
   // first word for (#203)
@@ -398,8 +394,7 @@ namespace Chat {
   }
 
   // skills named in cmd that appear as standalone /name tokens (#203, #238)
-  // go with their SKILL.md before the message; one not found or read, with a
-  // note
+  // go with their SKILL.md before the message; one not found gets a note
   export async function led(chat: Chat, text: string, cmd: string | null): Promise<{ text: string; lead?: number; cmds?: string[] }> {
     const wanted = cmd === null ? [] : [...new Set(cmd.split(" ").filter(Boolean))];
     if (wanted.length === 0) {
@@ -699,7 +694,7 @@ namespace Chat {
       }
     };
     const context = talking ? { at: () => chat.mem.count, bytes: (from: number, to: number) => Memory.talk_size(chat.mem, to, from) } : undefined;
-    const ask = { ...Chat.share(chat, Chat.system(chat)), searches: true, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, used, context, minds: config.THINKING };
+    const ask = { ...Pick.ask(chat.pick, config.OFFER.catalog), ...Chat.system(chat), chat: chat.id, searches: true, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, used, context, minds: config.THINKING };
     chat.model = model;
     chat.asked = true;
     return ask;
@@ -1021,7 +1016,7 @@ namespace Chat {
   export function guess(chat: Chat): number {
     const mem = chat.mem;
     const blocks = [...Memory.view(mem, mem.count, mem.view.parts, mem.talk, mem.talk_cuts, mem.talk_head), Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(Chat.leader(chat))];
-    const texts = [...Object.values(Chat.system(chat)), JSON.stringify(Tools.list()), ...blocks.map((b) => b.text)];
+    const texts = [...Object.values(Chat.system(chat)), JSON.stringify(Tools.list(false, chat.pick.vendor)), ...blocks.map((b) => b.text)];
     return Math.ceil(texts.reduce((n, text) => n + Memory.bytes(text), 0) / TOKEN);
   }
 
@@ -2599,6 +2594,7 @@ namespace Main {
   }
 
   export function leave(sock: Sock, quit: boolean): void {
+    sock.data.parts.clear();
     Main.socks.delete(sock);
     Main.chats.get(sock.data.agent)?.socks.delete(sock);
     if (quit && sock.data.device !== null) {
@@ -2611,6 +2607,38 @@ namespace Main {
   // a device's acts go to the chat of the agent that ran them (else the
   // oldest active agent's); a browser's to the chat it was made in (else the
   // one it shows), or open another
+  export function out_part(sock: Sock, msg: Record<string, unknown>): Record<string, unknown> | { error: string } | null {
+    const [id, job, part, parts, data] = [text_of(msg.id), text_of(msg.job), msg.part, msg.parts, msg.data];
+    if (id === "" || job === "" || typeof part !== "number" || typeof parts !== "number" || !Number.isInteger(part) || !Number.isInteger(parts) || parts < 1 || part < 0 || part >= parts || typeof data !== "string") {
+      if (id !== "") {
+        sock.data.parts.delete(id);
+      }
+      return { error: "bad out_part" };
+    }
+    let buf = sock.data.parts.get(id);
+    if (buf === undefined) {
+      buf = { job, parts, got: 0, chunks: new Array<string | undefined>(parts) };
+      sock.data.parts.set(id, buf);
+    } else if (buf.job !== job || buf.parts !== parts) {
+      sock.data.parts.delete(id);
+      return { error: "mismatched out_part" };
+    }
+    if (buf.chunks[part] === undefined) {
+      buf.got += 1;
+    }
+    buf.chunks[part] = data;
+    if (buf.got < buf.parts) {
+      return null;
+    }
+    sock.data.parts.delete(id);
+    try {
+      const out: unknown = JSON.parse(Buffer.from(buf.chunks.join(""), "base64").toString("utf8"));
+      return { $: "out", id, job, out };
+    } catch (err) {
+      return { error: err_why(err) };
+    }
+  }
+
   export function heard(sock: Sock, text: string): void {
     let msg: Record<string, unknown> = {};
     try {
@@ -2620,6 +2648,16 @@ namespace Main {
       return Chat.send(sock, { $: "ack", id: "", ...Chat.fail(err) });
     }
     if (sock.data.device !== null) {
+      if (msg.$ === "out_part") {
+        const assembled = Main.out_part(sock, msg);
+        if (assembled === null) {
+          return;
+        }
+        if ("error" in assembled) {
+          return Chat.send(sock, { $: "ack", id: text_of(msg.id), error: assembled.error });
+        }
+        return void Chat.answer(Main.first(), sock, assembled);
+      }
       const who = msg.$ === "done" ? text_of(msg.agent) : "";
       const chat = (who === "" ? undefined : Main.by_who(who)) ?? Main.first();
       return void Chat.answer(chat, sock, msg);
@@ -3046,7 +3084,7 @@ namespace Main {
       if (p === "/ws") {
         const q    = new URL(req.url).searchParams;
         const who  = Owner.hash(Owner.token(req));
-        const data = { who, tab: q.get("tab") ?? "", wire: q.get("wire"), host: q.get("device"), work: q.get("work") ?? "~/.ki/work", scratch: q.get("scratch"), shell: q.get("shell") === "PowerShell" ? "PowerShell" : null, device: null, seen: new Set<string>(), notes: new Map<number, string[]>(), active: 0, agent: Main.chat_of(q.get("agent")).id };
+        const data = { who, tab: q.get("tab") ?? "", wire: q.get("wire"), host: q.get("device"), work: q.get("work") ?? "~/.ki/work", scratch: q.get("scratch"), shell: q.get("shell") === "PowerShell" ? "PowerShell" : null, device: null, seen: new Set<string>(), notes: new Map<number, string[]>(), parts: new Map<string, OutParts>(), active: 0, agent: Main.chat_of(q.get("agent")).id };
         return server.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
       }
       return await Main.page(p, req);

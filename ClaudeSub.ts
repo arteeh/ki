@@ -49,7 +49,7 @@ const MODEL_SLOTS = ["ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_M
 
 const HOUR = { type: "ephemeral", ttl: "1h" };
 
-const OUTLASTS_CLAUDE_CODES_MCP_TIMEOUT = 1e8;
+const OUTLASTS_CLAUDE_CODES_MCP_TIMEOUT = 2 ** 31 - 1;
 
 // Ki's one MCP server in Claude Code, which names each of its tools for
 // the model mcp__ki__<name> (#190)
@@ -76,6 +76,7 @@ type Code = {
   exit    : Promise<void>;
   gone    : () => void;
   steered : boolean;
+  imgs    : number;
 };
 
 type Out = Partial<End> & { limit?: { until: number | null; text: string; usage: boolean }; steered?: boolean };
@@ -202,12 +203,12 @@ export namespace ClaudeSub {
     };
   }
 
-  export function mcp(server: string): Parameters<Query["setMcpServers"]>[0] {
-    return server ? { [MCP]: { type: "http", url: ClaudeSub.url(server), alwaysLoad: true, timeout: OUTLASTS_CLAUDE_CODES_MCP_TIMEOUT } } : {};
+  export function mcp(server: string, input: number): Parameters<Query["setMcpServers"]>[0] {
+    return server ? { [MCP]: { type: "http", url: ClaudeSub.url(server, input), alwaysLoad: true, timeout: OUTLASTS_CLAUDE_CODES_MCP_TIMEOUT } } : {};
   }
 
-  export function url(server: string): string {
-    return server + "?prefix=mcp__" + MCP + "__&vendor=claude-sub";
+  export function url(server: string, input: number): string {
+    return server + "?prefix=mcp__" + MCP + "__&vendor=claude-sub&input=" + input;
   }
 
 
@@ -251,7 +252,7 @@ export namespace ClaudeSub {
     if (held) {
       void exit.then(ClaudeSub.free);
     }
-    const code = { box, proc: null, exit, gone, steered: false } as Omit<Code, "q"> as Code;
+    const code = { box, proc: null, exit, gone, steered: false, imgs: 0 } as Omit<Code, "q"> as Code;
     const spawn = (o: SpawnOptions) => {
       const proc = child.spawn(o.command, o.args, { cwd: o.cwd, env: o.env, signal: o.signal, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
       code.proc = proc;
@@ -291,11 +292,11 @@ export namespace ClaudeSub {
     return next;
   }
 
-  export async function connect(code: Code, server: string, signal: AbortSignal): Promise<string | null> {
+  export async function connect(code: Code, server: string, input: number, signal: AbortSignal): Promise<string | null> {
     if (server === "") {
       return null;
     }
-    const out = await Agent.unless_stopped(code.q.setMcpServers(ClaudeSub.mcp(server)), signal);
+    const out = await Agent.unless_stopped(code.q.setMcpServers(ClaudeSub.mcp(server, input)), signal);
     const err = out?.errors?.ki;
     return err === undefined ? null : "claude-sub couldn't reach Ki's tools: " + err;
   }
@@ -333,29 +334,33 @@ export namespace ClaudeSub {
     let lead: string[] = [];
     try {
       for (let tries = 0; !signal.aborted; ) {
+        const input_tokens = Pick.input(Pick.named(ask, config.OFFER.catalog), config.OFFER.catalog);
         if (code === null) {
           await AskAI.steered(ask);
-          const parts = [...ask.blocks.filter((b) => b.text !== ""), ...(ask.handoff ?? []), ...(ask.taken ?? [])];
+          const blocks = ask.blocks.filter((b) => b.text !== "");
+          const parts = [...blocks, ...(ask.handoff ?? []), ...(ask.taken ?? [])];
+          const mark = blocks.slice(0, -1).findLastIndex((b) => b.mark);
           const text_bytes = Buffer.byteLength(ask.system) + Buffer.byteLength(ask.own ?? "") + parts.reduce((n, p) => n + Buffer.byteLength(p.text), 0);
-          const bad = await Limit.check_media(ask.vendor, Pick.input(Pick.named(ask, config.OFFER.catalog), config.OFFER.catalog), parts.flatMap((p) => p.imgs ?? []), text_bytes);
-          if (bad !== null) {
-            return { text: bad, stop: "fail" };
+          const fit = await Limit.fit_claude_parts(input_tokens, parts, text_bytes);
+          if (typeof fit === "string") {
+            return { text: fit, stop: "fail" };
           }
           const held = ask.patient === true;
           if (held && !(await ClaudeSub.slot(ask, signal))) {
             return {};
           }
           code = ClaudeSub.start(sdk, bin, ask, held);
-          const fail = await ClaudeSub.connect(code, ask.server, signal);
+          const fail = await ClaudeSub.connect(code, ask.server, input_tokens, signal);
           if (fail !== null) {
             return { text: fail, stop: "down" };
           }
           if (signal.aborted) {
             return {};
           }
-          await ClaudeSub.first_message(code, ask);
+          code.imgs = fit.reduce((n, p) => n + (p.imgs?.length ?? 0), 0);
+          code.box.put(fit, mark);
         } else {
-          await ClaudeSub.go_on(code, ask, lead);
+          await ClaudeSub.go_on(code, ask, lead, input_tokens);
         }
         let got: Out | null;
         try {
@@ -399,19 +404,17 @@ export namespace ClaudeSub {
     }
   }
 
-  // a new Claude Code's message: the call's blocks, the turn's progress
-  // before it and every message steered into the call so far (AskAI.steered)
-  export async function first_message(code: Code, ask: Ask): Promise<void> {
-    await AskAI.steered(ask);
-    const blocks = ask.blocks.filter((b) => b.text !== "");
-    code.box.put([...blocks, ...(ask.handoff ?? []), ...(ask.taken ?? [])], blocks.slice(0, -1).findLastIndex((b) => b.mark));
-  }
-
   // a kept Claude Code's turn goes on (after a limit's reset: lead), with
   // the messages steered in since, in one message: two would start two turns
-  export async function go_on(code: Code, ask: Ask, lead: string[]): Promise<void> {
+  export async function go_on(code: Code, ask: Ask, lead: string[], input_tokens: number): Promise<void> {
     const say = await AskAI.steered(ask);
-    const parts = [...lead.map((text) => ({ text: AskAI.labeled({ text, imgs: [], from: Prompts.sender("ki") }) })), ...(say === null ? [] : [say])];
+    let steered = say;
+    if (say !== null && say.imgs.length > 0) {
+      const imgs = await Limit.fit_claude_images(say.imgs, input_tokens, code.imgs);
+      code.imgs += imgs.length;
+      steered = { ...say, imgs };
+    }
+    const parts = [...lead.map((text) => ({ text: AskAI.labeled({ text, imgs: [], from: Prompts.sender("ki") }) })), ...(steered === null ? [] : [steered])];
     code.box.put(parts.length === 0 ? [{ text: AskAI.labeled({ text: Prompts.prompt("continue"), imgs: [], from: Prompts.sender("ki") }) }] : parts);
   }
 

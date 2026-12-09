@@ -192,6 +192,7 @@ export type Client =
   | { $: "mcp"; name: string; on: boolean }
   | { $: "talk"; on: boolean }
   | { $: "out"; job: string; out: object }
+  | { $: "out_part"; job: string; part: number; parts: number; data: string }
   | { $: "done"; agent: string; text: string }
   | { $: "running"; jobs: Bg[] }
   | { $: "unschedule"; id: string }

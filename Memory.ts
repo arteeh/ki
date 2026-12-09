@@ -44,7 +44,7 @@ type View = { parts: Part[]; size: number; batch: boolean; high: number };
 type Sum = Part & { kind: Served };
 type Served = "compactor" | "import";
 
-export type Share = Omit<Asked, "blocks">;
+type Share = Omit<Asked, "blocks">;
 
 export type Room = { take: (n: number) => string | null; wrote: (n: number) => void; end: () => void };
 

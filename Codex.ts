@@ -6,7 +6,6 @@ import { Agent, BUSY, type Emit, type Tool } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import * as config from "./Config.ts";
 import { Limit, type Off } from "./Limit.ts";
-import { Pick } from "./Pick.ts";
 import { OpenAI } from "./OpenAI.ts";
 import type { Listed } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
@@ -269,11 +268,6 @@ export namespace Codex {
   export async function on_thread(app: App, ask: Ask, tools: Tool[], emit: Emit, log: (ev: Event) => void, signal: AbortSignal, limit: Limit, acted: { v: boolean }, fresh: () => void): Promise<Partial<End>> {
     const say = await AskAI.steered(ask);
     const whole = [...ask.blocks, ...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs }])].filter((b) => b.text !== "");
-    const text_bytes = Buffer.byteLength(OpenAI.system(ask)) + whole.reduce((n, p) => n + Buffer.byteLength(p.text), 0);
-    const bad = await Limit.check_media(ask.vendor, Pick.input(Pick.named(ask, config.OFFER.catalog), config.OFFER.catalog), whole.flatMap((p) => p.imgs ?? []), text_bytes);
-    if (bad !== null) {
-      return { text: bad, stop: "fail" };
-    }
     const thread = await Codex.thread(app, ask, tools);
     let input = Codex.input(whole);
     let first: string | null = null;

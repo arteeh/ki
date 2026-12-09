@@ -24,24 +24,10 @@ const STAGGER_LOOK = 1e3;
 
 const MB = 1024 * 1024;
 
-// Documented per-vendor media/request limits:
-// - claude-sub: first-party Messages API
-//   https://platform.claude.com/docs/en/build-with-claude/vision
-//   https://platform.claude.com/docs/en/api/overview#request-size-limits
-//   100 images on <=200K-context models, 600 on larger context; 10 MB per
-//   base64 image; 8000x8000 px (3000x3000 px with >20 images); 128 MB request.
-// - openai-sub: OpenAI API figures (Codex app-server may enforce tighter
-//   limits; its own errors pass through)
-//   https://developers.openai.com/api/docs/guides/images-vision
-//   https://developers.openai.com/api/docs/guides/pdf-files
-//   1500 images, 20 MB per image, 512 MB total payload.
-// - google-sub: Gemini API image limits do not apply to agy ACP (#261, #264);
-//   no published image ceiling (10240-byte inline MCP threshold is an offload
-//   boundary, not a model max).
-// - openrouter-api: provider/model dependent; no verified universal ceiling
-//   (https://openrouter.ai/docs/guides/overview/multimodal/images).
+// Verified first-party Messages API limits for claude-sub:
+// https://platform.claude.com/docs/en/build-with-claude/vision
+// https://platform.claude.com/docs/en/api/overview#request-size-limits
 const CLAUDE_MEDIA = { images_200k: 100, images: 600, image_b64: 10 * MB, request: 128 * MB, side: 8000, side_many: 3000, many: 20 };
-const OPENAI_MEDIA = { images: 1500, image_raw: 20 * MB, request: 512 * MB };
 
 let ANSWERING: () => { queued: boolean; busy: boolean } = () => ({ queued: false, busy: false });
 
@@ -126,60 +112,109 @@ export namespace Limit {
   }
 
   export function media_note(vendor: string): string {
-    if (vendor === "claude-sub") {
-      return " claude-sub limits: up to 10 MB/image (base64), 8000x8000 px (3000x3000 px with >20 images), 100 images on 200K-context models (600 on larger context), 128 MB/request.";
+    if (vendor !== "claude-sub") {
+      return "";
     }
-    if (vendor === "openai-sub") {
-      return " openai-sub API limits: up to 20 MB/image, 1500 images and 512 MB/request.";
+    const c = CLAUDE_MEDIA;
+    return " claude-sub limits: up to " + (c.image_b64 / MB) + " MB/image (base64), " + c.side + "x" + c.side + " px (" + c.side_many + "x" + c.side_many + " px with >" + c.many + " images), " + c.images_200k + " images on 200K-context models (" + c.images + " on larger context), " + (c.request / MB) + " MB/request.";
+  }
+
+  export function claude_max_images(input_tokens: number): number {
+    return input_tokens <= 200_000 ? CLAUDE_MEDIA.images_200k : CLAUDE_MEDIA.images;
+  }
+
+  export async function fit_claude_image(img: Img, max_side: number): Promise<Img> {
+    const buf = Buffer.from(img.data, "base64");
+    const size = await new Bun.Image(buf).metadata().catch(() => null);
+    if (size === null || (size.width <= max_side && size.height <= max_side && img.data.length <= CLAUDE_MEDIA.image_b64)) {
+      return img;
     }
-    return "";
+    const k = Math.min(1, max_side / Math.max(size.width, size.height));
+    let w = Math.max(1, Math.round(size.width * k));
+    let h = Math.max(1, Math.round(size.height * k));
+    const encode = async (rw: number, rh: number, fmt: "png" | "jpeg" | "webp", q = 85): Promise<Img | null> => {
+      const im = new Bun.Image(buf).resize(rw, rh);
+      const out = await (fmt === "png" ? im.png() : fmt === "webp" ? im.webp({ quality: q }) : im.jpeg({ quality: q })).bytes().catch(() => null);
+      return out === null ? null : { type: "image/" + fmt, data: Buffer.from(out).toString("base64") };
+    };
+    const orig = img.type === "image/jpeg" ? "jpeg" : img.type === "image/webp" ? "webp" : "png";
+    const first = await encode(w, h, orig, 85);
+    if (first !== null && first.data.length <= CLAUDE_MEDIA.image_b64) {
+      return first;
+    }
+    for (let step = 0; step < 12; step++) {
+      for (const q of step === 0 ? [85, 75, 60] : [75, 60]) {
+        if (step === 0 && orig === "jpeg" && q === 85) {
+          continue;
+        }
+        const out = await encode(w, h, "jpeg", q);
+        if (out !== null && out.data.length <= CLAUDE_MEDIA.image_b64) {
+          return out;
+        }
+      }
+      if (Math.max(w, h) <= 64) {
+        break;
+      }
+      w = Math.max(1, Math.round(w * 0.75));
+      h = Math.max(1, Math.round(h * 0.75));
+    }
+    return img;
+  }
+
+  export async function fit_claude_images(imgs: Img[], input_tokens: number, prior = 0): Promise<Img[]> {
+    const total = prior + imgs.length;
+    if (total > Limit.claude_max_images(input_tokens)) {
+      return imgs;
+    }
+    const max_side = total > CLAUDE_MEDIA.many ? CLAUDE_MEDIA.side_many : CLAUDE_MEDIA.side;
+    return Promise.all(imgs.map((img) => Limit.fit_claude_image(img, max_side)));
+  }
+
+  export async function fit_claude_parts<T extends { text: string; imgs?: Img[] }>(input_tokens: number, parts: T[], text_bytes: number): Promise<T[] | string> {
+    const total_imgs = parts.reduce((n, p) => n + (p.imgs?.length ?? 0), 0);
+    if (total_imgs > Limit.claude_max_images(input_tokens)) {
+      return (await Limit.check_media("claude-sub", input_tokens, parts.flatMap((p) => p.imgs ?? []), text_bytes)) ?? "";
+    }
+    const max_side = total_imgs > CLAUDE_MEDIA.many ? CLAUDE_MEDIA.side_many : CLAUDE_MEDIA.side;
+    const out: T[] = [];
+    for (const part of parts) {
+      const imgs = part.imgs;
+      out.push(imgs === undefined || imgs.length === 0 ? part : { ...part, imgs: await Promise.all(imgs.map((img) => Limit.fit_claude_image(img, max_side))) });
+    }
+    const bad = await Limit.check_media("claude-sub", input_tokens, out.flatMap((p) => p.imgs ?? []), text_bytes);
+    return bad ?? out;
   }
 
   export async function check_media(vendor: string, input_tokens: number, imgs: Img[], text_bytes: number): Promise<string | null> {
-    if (vendor === "claude-sub") {
-      const max_imgs = input_tokens <= 200_000 ? CLAUDE_MEDIA.images_200k : CLAUDE_MEDIA.images;
-      if (imgs.length > max_imgs) {
-        return "claude-sub allows at most " + max_imgs + " images per request" + (input_tokens <= 200_000 ? " on 200K-context models" : "") + " (got " + imgs.length + ").";
-      }
-      const max_side = imgs.length > CLAUDE_MEDIA.many ? CLAUDE_MEDIA.side_many : CLAUDE_MEDIA.side;
-      let total = text_bytes;
-      for (const img of imgs) {
-        if (img.data.length > CLAUDE_MEDIA.image_b64) {
-          return "claude-sub allows at most 10 MB per base64 image (got " + (img.data.length / MB).toFixed(1) + " MB).";
-        }
-        total += img.data.length;
-        const size = await new Bun.Image(Buffer.from(img.data, "base64")).metadata().catch(() => null);
-        if (size !== null && (size.width > max_side || size.height > max_side)) {
-          return "claude-sub allows at most " + max_side + "x" + max_side + " px per image" + (imgs.length > CLAUDE_MEDIA.many ? " when a request has more than 20 images" : "") + " (got " + size.width + "x" + size.height + ").";
-        }
-      }
-      if (total > CLAUDE_MEDIA.request) {
-        return "claude-sub allows at most 128 MB per request (got " + (total / MB).toFixed(1) + " MB).";
-      }
+    if (vendor !== "claude-sub") {
       return null;
     }
-    if (vendor === "openai-sub") {
-      if (imgs.length > OPENAI_MEDIA.images) {
-        return "openai-sub allows at most " + OPENAI_MEDIA.images + " images per request (got " + imgs.length + ").";
+    const c = CLAUDE_MEDIA;
+    const max_imgs = Limit.claude_max_images(input_tokens);
+    if (imgs.length > max_imgs) {
+      return "claude-sub allows at most " + max_imgs + " images per request" + (input_tokens <= 200_000 ? " on 200K-context models" : "") + " (got " + imgs.length + ").";
+    }
+    const max_side = imgs.length > c.many ? c.side_many : c.side;
+    let total = text_bytes;
+    for (const img of imgs) {
+      if (img.data.length > c.image_b64) {
+        return "claude-sub allows at most " + (c.image_b64 / MB) + " MB per base64 image (got " + (img.data.length / MB).toFixed(1) + " MB).";
       }
-      let total = text_bytes;
-      for (const img of imgs) {
-        const raw = Math.floor(img.data.length * 3 / 4);
-        if (raw > OPENAI_MEDIA.image_raw) {
-          return "openai-sub allows at most 20 MB per image (got " + (raw / MB).toFixed(1) + " MB).";
-        }
-        total += img.data.length;
+      total += img.data.length;
+      const size = await new Bun.Image(Buffer.from(img.data, "base64")).metadata().catch(() => null);
+      if (size !== null && (size.width > max_side || size.height > max_side)) {
+        return "claude-sub allows at most " + max_side + "x" + max_side + " px per image" + (imgs.length > c.many ? " when a request has more than " + c.many + " images" : "") + " (got " + size.width + "x" + size.height + ").";
       }
-      if (total > OPENAI_MEDIA.request) {
-        return "openai-sub allows at most 512 MB per request (got " + (total / MB).toFixed(1) + " MB).";
-      }
-      return null;
+    }
+    if (total > c.request) {
+      return "claude-sub allows at most " + (c.request / MB) + " MB per request (got " + (total / MB).toFixed(1) + " MB).";
     }
     return null;
   }
 
-  export function check_tool_images(vendor: string, imgs: Img[]): Promise<string | null> {
-    return Limit.check_media(vendor, Infinity, imgs, 0);
+  // per-call check; Claude's own error covers cumulative multi-call limits
+  export function check_tool_images(vendor: string, input_tokens: number, imgs: Img[]): Promise<string | null> {
+    return Limit.check_media(vendor, input_tokens, imgs, 0);
   }
 
 }

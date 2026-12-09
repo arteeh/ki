@@ -67,7 +67,7 @@ const LIST = 60;
 // ran (win: null if Windows gave none). pid: its group's (on Windows its
 // relay's); proc: while this device runs it, null for one a restarted
 // device took up again (#228)
-type Group = { pid: number; proc: Bun.Subprocess | null; mark: string; win: WinJob | null };
+type Group = { pid: number; proc: Bun.Subprocess | null; mark: string; win: WinJob | null; keep_log?: boolean };
 
 // ours: a process of it runs; none: none does; unknown: what runs can't
 // be told to be its own
@@ -269,12 +269,13 @@ export namespace Machine {
     const code = signal.aborted ? "stopped" : Machine.exit(exit, proc) ?? "ended";
     let saved: string | null = null;
     if (out.cut()) {
-      const kept_log = path.join(jobs, "out-" + mark.slice(0, 8) + ".log");
+      const kept_log = path.join(jobs, "out-" + mark + ".log");
       try {
         fs.renameSync(log.file, kept_log);
         saved = kept_log;
       } catch {
-        fs.rm(log.file, { force: true }, () => {});
+        saved = log.file;
+        group.keep_log = true;
       }
     } else {
       fs.rm(log.file, { force: true }, () => {});
@@ -306,7 +307,7 @@ export namespace Machine {
     if (g.win !== null) {
       Win.close(g.win);
     }
-    Machine.release(g.mark);
+    Machine.release(g.mark, g.keep_log === true);
   }
 
   export function shown(out: { text: () => string }): string {
@@ -356,20 +357,20 @@ export namespace Machine {
   }
 
   // a record gone, with its exit file, and a call's log no job named
-  export function forget(mark: string): void {
+  export function forget(mark: string, keep_log = false): void {
     const kept = Machine.kept_of(mark);
     fs.rmSync(path.join(Machine.records(), mark + ".json"), { force: true });
     fs.rmSync(Machine.exit_of(mark), { force: true });
-    if (kept !== null && kept.job === undefined) {
+    if (!keep_log && kept !== null && kept.job === undefined) {
       fs.rmSync(Machine.log_of(kept), { force: true });
     }
   }
 
   // a record no longer needed, unless it holds a report the server doesn't
   // have yet
-  export function release(mark: string): void {
+  export function release(mark: string, keep_log = false): void {
     if (Machine.kept_of(mark)?.report === undefined) {
-      Machine.forget(mark);
+      Machine.forget(mark, keep_log);
     }
   }
 
