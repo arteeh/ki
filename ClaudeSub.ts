@@ -532,7 +532,16 @@ export namespace ClaudeSub {
       queue.push({ type: "user", message: { role: "user", content: content as Exclude<SDKUserMessage["message"]["content"], string> }, parent_tool_use_id: null });
       wake();
     };
-    const put = (parts: Array<{ text: string; imgs?: Img[] }>, mark = -1) => push(parts.flatMap((p, k) => [{ type: "text", text: p.text, ...(k === mark ? { cache_control: HOUR } : {}) }, ...(p.imgs ?? []).map(ClaudeSub.image)]));
+    const put = (parts: Array<{ text: string; imgs?: Img[] }>, mark = -1) => push(parts.flatMap((p, k) => {
+      const imgs = (p.imgs ?? []).map(ClaudeSub.image);
+      if (k !== mark) {
+        return [{ type: "text", text: p.text }, ...imgs];
+      }
+      if (imgs.length > 0) {
+        return [{ type: "text", text: p.text }, ...imgs.slice(0, -1), { ...imgs[imgs.length - 1], cache_control: HOUR }];
+      }
+      return [{ type: "text", text: p.text, cache_control: HOUR }];
+    }));
     const close = () => {
       shut = true;
       wake();

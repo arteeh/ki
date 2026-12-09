@@ -1,1 +1,1 @@
-Conversation mode is on from line {id}: from there on, every message is whole, word for word, under the id of the line it is in (zoom on one only to see an image it names).
+Conversation mode is on from line {id}: from there on, every message is whole, word for word, under the id of the line it is in. Past images and media stay in view up to the route's limit (oldest dropped first); zoom only for one that is no longer attached.

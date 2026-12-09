@@ -678,7 +678,7 @@ namespace Chat {
     // a turn carried on after a limit or a failure took its own note again
     const kept = msgs.filter((m, k) => (m.note === undefined ? m.end > from : msgs.findIndex((x) => x.note === m.note) === k));
     const says = kept.map((m) => Chat.told(mem, m, from));
-    const view = snap.talk === null ? Memory.view(mem, from, Memory.fitted(mem)) : Memory.view(mem, from, mem.view.parts, snap.talk, cuts, head);
+    const view = snap.talk === null ? Memory.view(mem, from, Memory.fitted(mem)) : Memory.view(mem, from, mem.view.parts, snap.talk, cuts, head, true, Main.media_in);
     const text = (chat.stopped ? STOPPED_TOLD + "\n\n" : "") + says.map((say) => AskAI.labeled(say)).join("\n\n");
     const turn_date = kept.reduce<string | null>((d, m) => (m.note === undefined ? Memory.at(mem, m.end - 1).date : m.date ?? d), null) ?? (mem.count > 0 ? Memory.at(mem, mem.count - 1).date : null);
     const turn = Prompts.prompt("turn") + (turn_date === null ? "" : " " + Memory.clock(turn_date));

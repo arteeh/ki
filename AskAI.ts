@@ -25,7 +25,7 @@ export type Say = { text: string; imgs: Img[]; media?: Media[] };
 // a message with who sent it, as the prompts name them (prompts/prompt.md)
 export type Said = Say & { from: string };
 
-export type Block = { text: string; mark: boolean; imgs?: Img[]; media?: Media[] };
+export type Block = { text: string; mark: boolean; imgs?: Img[]; media?: Media[]; past?: boolean };
 
 type Context = {
   at    : () => number;

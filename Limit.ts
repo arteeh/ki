@@ -170,16 +170,47 @@ export namespace Limit {
     return Promise.all(imgs.map((img) => Limit.fit_claude_image(img, max_side)));
   }
 
-  export async function fit_claude_parts<T extends { text: string; imgs?: Img[] }>(input_tokens: number, parts: T[], text_bytes: number): Promise<T[] | string> {
-    const total_imgs = parts.reduce((n, p) => n + (p.imgs?.length ?? 0), 0);
-    if (total_imgs > Limit.claude_max_images(input_tokens)) {
-      return (await Limit.check_media("claude-sub", input_tokens, parts.flatMap((p) => p.imgs ?? []), text_bytes)) ?? "";
+  export async function fit_claude_parts<T extends { text: string; imgs?: Img[]; past?: boolean }>(input_tokens: number, parts: T[], text_bytes: number): Promise<T[] | string> {
+    const max_imgs = Limit.claude_max_images(input_tokens);
+    const cur_imgs = parts.reduce((n, p) => n + (p.past === true ? 0 : p.imgs?.length ?? 0), 0);
+    if (cur_imgs > max_imgs) {
+      return (await Limit.check_media("claude-sub", input_tokens, parts.flatMap((p) => (p.past === true ? [] : p.imgs ?? [])), text_bytes)) ?? "";
     }
+    const total_raw = parts.reduce((n, p) => n + (p.imgs?.length ?? 0), 0);
+    let drop = Math.max(0, total_raw - max_imgs);
+    const trimmed: T[] = parts.map((part) => {
+      const imgs = part.imgs;
+      if (drop <= 0 || part.past !== true || imgs === undefined || imgs.length === 0) {
+        return part;
+      }
+      if (drop >= imgs.length) {
+        drop -= imgs.length;
+        return { ...part, imgs: [] };
+      }
+      const kept = imgs.slice(drop);
+      drop = 0;
+      return { ...part, imgs: kept };
+    });
+    const total_imgs = trimmed.reduce((n, p) => n + (p.imgs?.length ?? 0), 0);
     const max_side = total_imgs > CLAUDE_MEDIA.many ? CLAUDE_MEDIA.side_many : CLAUDE_MEDIA.side;
     const out: T[] = [];
-    for (const part of parts) {
+    for (const part of trimmed) {
       const imgs = part.imgs;
       out.push(imgs === undefined || imgs.length === 0 ? part : { ...part, imgs: await Promise.all(imgs.map((img) => Limit.fit_claude_image(img, max_side))) });
+    }
+    let bytes = text_bytes + out.reduce((n, p) => n + (p.imgs ?? []).reduce((s, img) => s + img.data.length, 0), 0);
+    for (let k = 0; k < out.length && bytes > CLAUDE_MEDIA.request; k++) {
+      const part = out[k];
+      const imgs = part.imgs;
+      if (part.past !== true || imgs === undefined || imgs.length === 0) {
+        continue;
+      }
+      let cut = 0;
+      while (cut < imgs.length && bytes > CLAUDE_MEDIA.request) {
+        bytes -= imgs[cut].data.length;
+        cut += 1;
+      }
+      out[k] = { ...part, imgs: imgs.slice(cut) };
     }
     const bad = await Limit.check_media("claude-sub", input_tokens, out.flatMap((p) => p.imgs ?? []), text_bytes);
     return bad ?? out;

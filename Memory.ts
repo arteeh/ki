@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { AskAI, type Again, type Asked, type Block, type Call, type End as Answered, type Event, type Img, type Kind, type Say } from "./AskAI.ts";
+import { AskAI, type Again, type Asked, type Block, type Call, type End as Answered, type Event, type Img, type Kind, type Media, type Say } from "./AskAI.ts";
 import { tool_name } from "./Call.ts";
 import { clip_page, text_pages } from "./Clip.ts";
 import * as config from "./Config.ts";
@@ -1660,8 +1660,8 @@ export namespace Memory {
   }
 
   // the view before message end
-  export function view(mem: Memory, end = mem.count, parts = mem.view.parts, talk: number | null = null, cuts: number[] = [], head: string | null = null): Block[] {
-    return talk !== null ? Memory.talking(mem, end, parts, talk, cuts, head) : Memory.blocks(mem, Memory.leaf_at(mem, end), parts);
+  export function view(mem: Memory, end = mem.count, parts = mem.view.parts, talk: number | null = null, cuts: number[] = [], head: string | null = null, attach = false, media_of?: (text: string) => Media[]): Block[] {
+    return talk !== null ? Memory.talking(mem, end, parts, talk, cuts, head, attach, media_of) : Memory.blocks(mem, Memory.leaf_at(mem, end), parts);
   }
 
   // the view of the parts before leaf end, and lines after them
@@ -1709,9 +1709,9 @@ export namespace Memory {
     return "<chat>\n" + lines.join("") + Prompts.prompt("talking", { id: String(Memory.leaf_of(mem, talk)) }) + "\n";
   }
 
-  export function talking(mem: Memory, end: number, parts: Part[], talk: number, cuts: number[], head: string | null = null): Block[] {
+  export function talking(mem: Memory, end: number, parts: Part[], talk: number, cuts: number[], head: string | null = null, attach = false, media_of?: (text: string) => Media[]): Block[] {
     const prefix = head ?? Memory.talk_prefix(mem, end, parts, talk);
-    const texts = [prefix];
+    const segs: Array<{ text: string; imgs?: Img[]; media?: Media[]; past?: boolean }> = [{ text: prefix }];
     const stops = [...new Set(cuts.filter((c) => c > talk && c < end))].sort((a, b) => a - b);
     if (end > talk) {
       stops.push(end);
@@ -1720,16 +1720,31 @@ export namespace Memory {
     let at = talk;
     for (const to of stops) {
       let text = "";
+      const imgs: Img[] = [];
+      const media: Media[] = [];
+      const seen = new Set<string>();
       for (let i = at; i < to; i++) {
-        const [day_head, time_at, next] = day_step(Memory.at(mem, i).date, prev);
+        const msg = Memory.at(mem, i);
+        const [day_head, time_at, next] = day_step(msg.date, prev);
         prev = next;
         text += day_head + Memory.talk_line(mem, i, time_at) + "\n";
+        if (attach) {
+          imgs.push(...Memory.images(mem, i));
+          if (media_of !== undefined) {
+            for (const m of media_of(msg.text)) {
+              if (!seen.has(m.path)) {
+                seen.add(m.path);
+                media.push(m);
+              }
+            }
+          }
+        }
       }
-      texts.push(text);
+      segs.push({ text, ...(imgs.length > 0 ? { imgs } : {}), ...(media.length > 0 ? { media } : {}), ...(imgs.length > 0 || media.length > 0 ? { past: true } : {}) });
       at = to;
     }
-    const last = texts.length - 1;
-    const blocks: Block[] = texts.map((text, k) => ({ text, mark: k === last }));
+    const last = segs.length - 1;
+    const blocks: Block[] = segs.map((s, k) => ({ ...s, mark: k === last }));
     blocks.push({ text: "</chat>\n", mark: false });
     return blocks;
   }
