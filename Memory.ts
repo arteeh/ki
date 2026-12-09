@@ -335,8 +335,8 @@ export namespace Memory {
 
   // the work of messages s to e as leaves: one, or as few as hold at most
   // LEAF units each, preferring a message boundary in the feasible range
-  // (nearest the target share), else a newline or character cut within a
-  // quarter share of it
+  // (nearest the target share), else a literal newline, escaped \n,
+  // whitespace, or character cut within a quarter share of it
   export function chunks(mem: Memory, s: number, e: number): Leaf[] {
     const starts: number[] = [];
     const srcs: Source[] = [];
@@ -442,10 +442,70 @@ export namespace Memory {
         const nearest = (list: number[], ok: (pos: number) => boolean) => list.filter(ok).sort((x, y) => Math.abs(weight(x) - want) - Math.abs(weight(y) - want))[0];
         const fits = in_range(lo, hi);
         const p = place(Math.min(hi, Math.max(lo, want)));
-        const back = text.lastIndexOf("\n", p - 1);
-        const on = text.indexOf("\n", p);
-        const hard = [p, p - 1, p + 1].filter((x) => fits(x) && !(text.charCodeAt(x) >> 10 === 0x37 && text.charCodeAt(x - 1) >> 10 === 0x36));
-        const cut = nearest(edges, in_range(fl, fh)) ?? nearest([back, on].filter((x) => x >= 0).map((x) => x + 1), fits) ?? hard[0];
+        const nl_cut = () => {
+          const back = text.lastIndexOf("\n", p - 1);
+          const on = text.indexOf("\n", p);
+          return nearest([back, on].filter((x) => x >= 0).map((x) => x + 1), fits);
+        };
+        const esc_cut = () => {
+          const odd_slashes = (idx: number) => {
+            let slashes = 1;
+            while (idx - slashes >= 0 && text[idx - slashes] === "\\") {
+              slashes++;
+            }
+            return (slashes & 1) === 1;
+          };
+          const found: number[] = [];
+          for (let i = p - 2; i >= 0; ) {
+            const hit = text.lastIndexOf("\\n", i);
+            if (hit < 0 || hit + 2 <= from || weight(hit + 2) < lo - 1e-9) {
+              break;
+            }
+            if (fits(hit + 2) && odd_slashes(hit)) {
+              found.push(hit + 2);
+              break;
+            }
+            i = hit - 1;
+          }
+          for (let i = Math.max(0, p - 1); i < text.length; ) {
+            const hit = text.indexOf("\\n", i);
+            if (hit < 0 || hit + 2 >= text.length || weight(hit + 2) > hi + 1e-9) {
+              break;
+            }
+            if (fits(hit + 2) && odd_slashes(hit)) {
+              found.push(hit + 2);
+              break;
+            }
+            i = hit + 2;
+          }
+          return nearest(found, fits);
+        };
+        const ws_cut = () => {
+          const found: number[] = [];
+          for (let i = Math.min(p - 1, text.length - 1); i >= 0; i--) {
+            const pos = i + 1;
+            if (pos <= from || weight(pos) < lo - 1e-9) {
+              break;
+            }
+            if (fits(pos) && /\s/.test(text[i])) {
+              found.push(pos);
+              break;
+            }
+          }
+          for (let i = Math.max(0, p); i < text.length; i++) {
+            const pos = i + 1;
+            if (pos >= text.length || weight(pos) > hi + 1e-9) {
+              break;
+            }
+            if (fits(pos) && /\s/.test(text[i])) {
+              found.push(pos);
+              break;
+            }
+          }
+          return nearest(found, fits);
+        };
+        const hard = () => [p, p - 1, p + 1].filter((x) => fits(x) && !(text.charCodeAt(x) >> 10 === 0x37 && text.charCodeAt(x - 1) >> 10 === 0x36))[0];
+        const cut = nearest(edges, in_range(fl, fh)) ?? nl_cut() ?? esc_cut() ?? ws_cut() ?? hard();
         if (lo > hi || cut === undefined) {
           return null;
         }
