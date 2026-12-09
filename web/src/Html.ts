@@ -136,14 +136,9 @@ export function slash_html(s: View.Slash, k: number, on: boolean): string {
   return `<button type="button" role="option" id="${slash_id(k)}" tabindex="-1" class="${on ? "on" : ""}" aria-selected="${String(on)}" data-name="${esc(s.name)}"><b>/${esc(s.name)}</b>${hint}<span class="about">${esc(s.about.replace(/\s+/g, " "))}</span></button>`;
 }
 
-// matched commands or skills in a user message, in the accent (#203, #238):
-// leading /goal only at the start; skills as standalone /name tokens
+// matched skills in a user message, in the accent (#203, #238), as
+// standalone /name tokens
 function cmd_blocks(blocks: Md.Block[], cmds: string[]): string[] {
-  if (cmds.length === 1 && cmds[0] === "goal") {
-    const rendered = blocks.map(block_kept);
-    const at = "<p>/goal";
-    return rendered.length === 0 || !rendered[0].startsWith(at) ? rendered : [`<p><span class="cmd">/goal</span>` + rendered[0].slice(at.length), ...rendered.slice(1)];
-  }
   const set = new Set(cmds);
   return blocks.map((b) => block_html(b, set));
 }

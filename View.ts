@@ -15,14 +15,14 @@ export type Part = [number, number, string?];
 // pages: a message split in memory comes whole, under its first page's id
 // (#151); echo: a tool call's result, logged in the call's message (#188);
 // mind: the reasoning that came before it (#204); cmds: skills invoked
-// anywhere in the message or a leading /goal (#203, #238)
+// anywhere in the message (#203, #238)
 type Entry = { kind: Kind; text: string; echo?: string; date?: string; images?: string[]; of?: string; tool?: string; from?: string; pages?: number; mind?: string; cmds?: string[] };
 
 export type Queued = { kind: Kind; text: string };
 
 // hop and from: another agent's message, the hop it is on and whose it is;
 // origin: the chat its chain of messages started in
-export type Pending = Queued & { images: string[]; act?: string; hop?: number; from?: string; origin?: string; lead?: number; cmds?: string[]; starter?: "goal-no" | "go-on" | "restarted" };
+export type Pending = Queued & { images: string[]; act?: string; hop?: number; from?: string; origin?: string; lead?: number; cmds?: string[]; starter?: "go-on" | "restarted" };
 
 type Of = { tool: string; apart: boolean };
 
@@ -102,17 +102,8 @@ export type Talk = { from: number; used: number; tokens: number; input: number; 
 export type Plug = { name: string; on: boolean };
 
 // what the composer's / list offers (#203): a skill on the devices open
-// now, or one of Ki's commands; hint: its argument-hint
+// now; hint: its argument-hint
 export type Slash = { name: string; about: string; hint?: string };
-
-// Ki's own commands, for the / list and the composer's send alike: what
-// one sends, or why it sends nothing
-type Command = Slash & { act: (rest: string, say: Client) => Client[] | string };
-
-const COMMANDS: Command[] = [
-  { name: "goal", about: "Set a goal for the chat, checked after each turn until it is met, and send the message", act: (rest, say) => (rest === "" ? "/goal needs one: /goal <message>." : [{ $: "goal", text: rest }, say]) },
-  { name: "halt", about: "Drop the chat's goal", act: () => [{ $: "goal", text: null }] },
-];
 
 // a shell call's command that outlasted its call and still runs on its
 // device, as job id (#198)
@@ -196,7 +187,6 @@ export type Client =
   | { $: "import"; body: Body; agent: string }
   | { $: "voice"; type: string; body: Body }
   | { $: "stop" }
-  | { $: "goal"; text: string | null }
   | { $: "go"; on: boolean }
   | { $: "pick"; to: Pick; move?: Move }
   | { $: "mcp"; name: string; on: boolean }
@@ -243,7 +233,7 @@ export type Choice = { text: string; to: string; move: Move; here: boolean; vend
 
 export const TURN = "the main turn";
 
-export const WIRE = 10;
+export const WIRE = 11;
 
 export const PING  = 10000;
 export const RETRY = 1000;
@@ -691,20 +681,12 @@ export function view_act(v: View, act: Act): Client[] {
       if (text === "" && images.length === 0) {
         return view_stoppable(v) ? [{ $: "stop" }] : [];
       }
-      const word = act.text.startsWith("/") ? /^\/(\S+)(?:\s|$)/.exec(text) : null;
-      const command = COMMANDS.find((c) => c.name === word?.[1]);
       const picked = new Set(act.picked ?? []);
-      const skills = command !== undefined ? [] : [...new Set(slash_tokens(text)
-        .filter((n) => !COMMANDS.some((c) => c.name === n) && (picked.has(n) || v.skills?.some((s) => s.name === n) === true)))];
-      const cmd = command?.name ?? (skills.length > 0 ? skills.join(" ") : undefined);
+      const skills = [...new Set(slash_tokens(text)
+        .filter((n) => picked.has(n) || v.skills?.some((s) => s.name === n) === true))];
+      const cmd = skills.length > 0 ? skills.join(" ") : undefined;
       const blob = new Blob([...images, text]);
-      const say: Client = { $: "say", sizes: images.map((b) => b.size), body: () => blob, ...(cmd === undefined ? {} : { cmd }) };
-      const sent = command === undefined || word === null ? [say] : command.act(text.slice(word[0].length).trim(), say);
-      if (typeof sent === "string") {
-        v.notes.push(sent);
-        return [];
-      }
-      return sent;
+      return [{ $: "say", sizes: images.map((b) => b.size), body: () => blob, ...(cmd === undefined ? {} : { cmd }) }];
     }
     case "Move": {
       const from = v.out.flatMap((p) => (p.msg.$ === "pick" ? [p.msg.to] : [])).at(-1) ?? v.pick;
@@ -1484,10 +1466,10 @@ function cmd_rows(entry: Entry, rows: Row[]): Row[] {
   return cmds === undefined || cmds.length === 0 ? rows : rows.map((r) => (r.$ === "Msg" ? { ...r, cmds } : r));
 }
 
-export type SlashAt = { start: number; end: number; query: string; first: boolean };
+export type SlashAt = { start: number; end: number; query: string };
 
 // active /token at a collapsed caret: preceded by start or whitespace,
-// holding no second / (#238); first: at the draft's start (/goal, /halt)
+// holding no second / (#238)
 export function slash_at(text: string, [a, b]: [number, number]): SlashAt | null {
   if (a !== b) {
     return null;
@@ -1506,7 +1488,7 @@ export function slash_at(text: string, [a, b]: [number, number]): SlashAt | null
   if (text.slice(start + 1, end).includes("/")) {
     return null;
   }
-  return { start, end, query: text.slice(start + 1, a), first: start === 0 };
+  return { start, end, query: text.slice(start + 1, a) };
 }
 
 const TIGHT_END = /\S$/;
@@ -1585,18 +1567,15 @@ export function slash_tokens(text: string): string[] {
   return out;
 }
 
-// the / list for the composer's text at its caret (#203, #238): Ki's
-// commands only at the draft's start, skills anywhere a standalone /token
-// is typed, those starting with the query first
+// the / list for the composer's text at its caret (#203, #238): skills
+// anywhere a standalone /token is typed, those starting with the query first
 export function view_slash(v: View, text: string, caret: [number, number] = [text.length, text.length]): Slash[] {
   const hit = slash_at(text, caret);
   if (hit === null) {
     return [];
   }
   const typed = hit.query.toLowerCase();
-  const cmds = hit.first ? COMMANDS.map(({ name, about }) => ({ name, about })) : [];
-  const skills = (v.skills ?? []).filter((s) => !COMMANDS.some((c) => c.name === s.name));
-  const all = [...cmds, ...skills];
+  const all = v.skills ?? [];
   const name = (s: Slash) => s.name.toLowerCase();
   return [...all.filter((s) => name(s).startsWith(typed)), ...all.filter((s) => !name(s).startsWith(typed) && name(s).includes(typed))];
 }

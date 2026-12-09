@@ -62,7 +62,7 @@ type InboxHooks<Q, M> = {
 type CallHooks<Q, M> = {
   pick   : () => Pick;
   ask    : (run: Run<Q, M>, take: () => M[]) => Asked | null | Promise<Asked | null>;
-  ended  : (run: Run<Q, M>, end: End) => boolean | Promise<boolean>;
+  ended  : (run: Run<Q, M>, end: End) => boolean;
   on     : (run: Run<Q, M>, ev: Heard) => void;
 };
 
@@ -116,7 +116,7 @@ export namespace Run {
         live = false;
         run.call = null;
         kind.on(run, { $: "Ended" });
-        go = await kind.ended(run, end);
+        go = kind.ended(run, end);
         // messages a failed call took and didn't answer, of any kind, go into
         // the next call whole
         if (go && !kind.parked(run)) {

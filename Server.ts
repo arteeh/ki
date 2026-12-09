@@ -5,7 +5,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import type { ServerWebSocket } from "bun";
 import type { Out as Done } from "./Agent.ts";
-import { AskAI, type Asked, type Block, type Call, type End, type Event, type Kind, type Media, type Parked, type Said, type Vendor } from "./AskAI.ts";
+import { AskAI, type Asked, type Block, type End, type Event, type Kind, type Media, type Parked, type Said, type Vendor } from "./AskAI.ts";
 import { call_parse, call_text, report_read, tool_name } from "./Call.ts";
 import { Sub, type How, type Role, type Row as SubRow, type Spawn, type Told } from "./Sub.ts";
 import { Disk } from "./Disk.ts";
@@ -56,15 +56,13 @@ type To = { data: { seen: Set<string>; notes: Map<number, string[]> }; send: (te
 
 type Body = { fh: fs.promises.FileHandle; size: number };
 
-// note: the app's own message that starts a turn (go-on, restarted,
-// goal-no), which only that turn's requests say, never kept (#223)
+// note: the app's own message that starts a turn (go-on, restarted),
+// which only that turn's requests say, never kept (#223)
 type Msg = { id: number; end: number; note?: string };
 
 type Talk = Run<Pending, Msg> | Run<Told, Msg>;
 
 type Eye = { parts: Part[]; from: number };
-
-type Check = { call: Call; goal: string };
 
 type Kept  = { a: number; b: number; said: number; spent: number };
 // from: the leaf the import's first page is
@@ -98,9 +96,8 @@ type Doing = {
 type Turn = {
   model : string;
   asked : boolean;
-  check : Check | null;
   sums  : { from: number; total: number } | null;
-  resume: { wake: AbortController; goal: string | null } | null;
+  resume: AbortController | null;
   limits: { vendor: Vendor; n: number } | null;
   fresh : boolean;
   told  : boolean;
@@ -286,7 +283,7 @@ namespace Chat {
     });
     const pick = Pick.load(mem.pick, config.OFFER, config.PICK);
     const chat: Chat = {
-      id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", check: null, asked: false,
+      id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", asked: false,
       eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), gone: new Map(), leader: null,
       talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, cut: defer ? cut : null, resumed_turn: false,
     };
@@ -404,17 +401,14 @@ namespace Chat {
 
   // skills named in cmd that appear as standalone /name tokens (#203, #238)
   // go with their SKILL.md before the message; one not found or read, with a
-  // note; leading /goal as written, its word marked
+  // note
   export async function led(chat: Chat, text: string, cmd: string | null): Promise<{ text: string; lead?: number; cmds?: string[] }> {
     const wanted = cmd === null ? [] : [...new Set(cmd.split(" ").filter(Boolean))];
     if (wanted.length === 0) {
       return { text };
     }
-    if (wanted.length === 1 && wanted[0] === "goal" && /^\/goal(?:\s|$)/.test(text)) {
-      return { text, lead: 0, cmds: ["goal"] };
-    }
     const present = new Set(slash_tokens(text));
-    const names = wanted.filter((n) => n !== "goal" && n !== "halt" && present.has(n));
+    const names = wanted.filter((n) => present.has(n));
     if (names.length === 0) {
       return { text };
     }
@@ -441,7 +435,7 @@ namespace Chat {
   }
 
   // the turn's hop and origin, kept with the memory, so a turn cut and
-  // continued (a restart, a usage limit, the goal) keeps them: the message
+  // continued (a restart, a usage limit) keeps them: the message
   // that starts a turn sets them, another agent's to its own, a timer's or
   // job's to 0 and this chat (null), the app's own note leaves them;
   // mid-turn only the user's sets them, to 0 and this chat. The app's note
@@ -478,7 +472,6 @@ namespace Chat {
   }
 
   export function queued(chat: Chat, run: Run<Pending, Msg>): void {
-    chat.check?.call.stop();
     chat.mem.queue = run.queue.map((x) => x.q);
     Memory.save_queue(chat.mem);
     Chat.all(chat, Chat.state(chat));
@@ -712,7 +705,7 @@ namespace Chat {
   }
 
   // the work of the call that ended goes into memory (#252)
-  export async function ended(chat: Chat, end: End): Promise<boolean> {
+  export function ended(chat: Chat, end: End): boolean {
     Memory.close(chat.mem);
     const main = chat.main;
     const halt = main.halt;
@@ -742,46 +735,11 @@ namespace Chat {
     if (end.ok) {
       Chat.phone(chat, false);
     }
-    const goal = chat.mem.goal;
-    if (end.ok && !halt.signal.aborted && !Run.waiting(main) && goal !== null) {
-      return Chat.checked(chat, Chat.check(chat, goal), halt);
-    }
-    return !halt.signal.aborted;
-  }
-
-  export function check(chat: Chat, goal: string): Check {
-    const mem  = chat.mem;
-    const at   = Memory.leaf_at(mem, Memory.whole(mem, 0));
-    const tail = Array.from({ length: mem.leaves.length - at }, (_, k) => at + k).map((j) => Memory.line({ l: 0, i: j }, Memory.leaf_text(mem, j)) + "\n");
-    const blocks = [...Memory.blocks(mem, at, Memory.fitted(mem)), ...Chat.leader_block(chat.leader), { text: tail.join("") + "\n" + Prompts.prompt("goal-ask") + "\n\n" + goal, mark: true }];
-    return { call: AskAI.ask({ ...Chat.share(chat, { system: Prompts.prompt("goal", { Name: Chat.name(chat) }) }), blocks, no_wait: true, limits: Chat.limits(chat), who: "goal" }, () => {}), goal };
-  }
-
-  export async function checked(chat: Chat, check: Check, halt: AbortController): Promise<boolean> {
-    const { call, goal } = (chat.check = check);
-    halt.signal.addEventListener("abort", () => call.stop(), { once: true });
-    const end = await call.done;
-    const mem = chat.mem;
-    const on = !halt.signal.aborted && mem.goal === goal && !Run.waiting(chat.main);
-    chat.check = null;
-    if (end.ok) {
-      chat.limits = null;
-    }
-    if (on && !end.ok && end.limits !== undefined) {
-      Chat.park(chat, end, goal);
-    } else if (on && !end.ok) {
-      Chat.note(chat, "No goal check: " + end.text.replace(/\.$/, "") + ". The goal stays; /halt drops it.");
-    } else if (on && /^\W*yes\b/i.test(end.text)) {
-      mem.goal = null;
-      Memory.save(mem);
-    } else if (on) {
-      void Run.take(chat.main, { kind: "note", text: "", starter: "goal-no", images: [] });
-    }
     return !halt.signal.aborted;
   }
 
   // messages a to b, sent by who their kind says: a report or a timer's
-  // message is work, the app's own (a go-on, a restart, the goal) a note
+  // message is work, the app's own (a go-on, a restart) a note
   export function said(mem: Memory, a: number, b: number): Said {
     const { kind, text } = Memory.at(mem, a);
     const sender = Memory.at(mem, a).from;
@@ -835,7 +793,7 @@ namespace Chat {
     return chat.limits?.vendor === chat.pick.vendor ? chat.limits.n : 0;
   }
 
-  export function park(chat: Chat, end: End, goal: string | null = null): void {
+  export function park(chat: Chat, end: End): void {
     const n = end.limits ?? 0;
     const vendor = end.vendor ?? chat.pick.vendor;
     const { ms, known } = Limit.wait_for(end.until ?? null, n, LIMIT);
@@ -843,35 +801,23 @@ namespace Chat {
     const first = chat.limits?.vendor !== vendor;
     Chat.unpark(chat);
     const wake = new AbortController();
-    chat.resume = { wake, goal };
+    chat.resume = wake;
     chat.limits = { vendor, n };
     chat.main.limit = { until, known, vendor, why: Limit.reason(end.why) };
-    void Machine.nap(ms, wake.signal).then(() => Chat.go_on(chat, wake, goal));
+    void Machine.nap(ms, wake.signal).then(() => Chat.go_on(chat, wake));
     Chat.change(chat);
     if (first) {
       Chat.ring(chat, limit_note(chat.main.limit, known ? "resumes" : "tries again"), true);
     }
   }
 
-  export function go_on(chat: Chat, wake: AbortController, goal: string | null): void {
+  export function go_on(chat: Chat, wake: AbortController): void {
     if (wake.signal.aborted) {
       return;
     }
-    if (goal === null || chat.mem.goal !== goal) {
-      Chat.unpark(chat);
-      if (goal === null) {
-        void Run.take(chat.main, { kind: "note", text: "", starter: "go-on", images: [] });
-      }
-      return Chat.change(chat);
-    }
-    chat.main.limit = null;
+    Chat.unpark(chat);
+    void Run.take(chat.main, { kind: "note", text: "", starter: "go-on", images: [] });
     Chat.change(chat);
-    void Chat.checked(chat, Chat.check(chat, goal), wake).then(() => {
-      if (chat.resume?.wake === wake) {
-        chat.resume = null;
-        Chat.change(chat);
-      }
-    });
   }
 
   export function unpark(chat: Chat): boolean {
@@ -881,7 +827,7 @@ namespace Chat {
     }
     chat.resume = null;
     chat.main.limit = null;
-    parked.wake.abort();
+    parked.abort();
     return true;
   }
 
@@ -2208,19 +2154,6 @@ namespace Chat {
 
   export function set_state(chat: Chat, msg: Record<string, unknown>, device: string): Answer | Promise<Answer> {
     switch (msg.$) {
-      case "goal": {
-        const goal = msg.text === null ? null : text_of(msg.text, "undefined");
-        if (goal === chat.mem.goal) {
-          return {};
-        }
-        chat.mem.goal = goal;
-        Memory.save(chat.mem);
-        chat.check?.call.stop();
-        if (chat.resume !== null && chat.resume.goal !== null && Chat.unpark(chat)) {
-          Chat.change(chat);
-        }
-        return {};
-      }
       case "go": {
         return Chat.go(chat, msg.on === true || msg.on === "true");
       }
