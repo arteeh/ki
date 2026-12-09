@@ -216,6 +216,9 @@ export namespace Codex {
     let seen: Live[] = [];
     let said = false;
     const emit: Emit = (kind, text, fresh, at) => {
+      if (signal.aborted) {
+        return;
+      }
       said = true;
       live_push(seen, kind, text, fresh, at);
       on({ $: "Delta", kind, text, fresh, at });
@@ -225,12 +228,18 @@ export namespace Codex {
       on(ev);
     };
     const acted = { v: false };
+    let ended_ok = false;
+    let fail_why = "";
     try {
       for (let tries = 0; ; tries++) {
         try {
-          return await Codex.thread_run(ask, emit, log, signal, limit, acted, () => (seen = []));
+          const out = await Codex.thread_run(ask, emit, log, signal, limit, acted, () => (seen = []));
+          ended_ok = out.ok === true;
+          fail_why = out.text ?? out.why ?? "";
+          return out;
         } catch (err) {
           if (!(err instanceof Gone) || said || signal.aborted || tries > 0) {
+            fail_why = err_why(err);
             throw err;
           }
         }
@@ -238,6 +247,8 @@ export namespace Codex {
     } finally {
       if (signal.aborted) {
         Agent.fail("stopped", seen).entries.forEach((e) => on({ $: "Entry", ...e }));
+      } else if (!ended_ok && seen.length > 0) {
+        Agent.fail(fail_why || "failed", seen).entries.forEach((e) => on({ $: "Entry", ...e }));
       }
     }
   }
@@ -299,6 +310,7 @@ export namespace Codex {
         if (off !== null) {
           return Codex.off(ask, off, acted.v);
         }
+        fresh();
         if (acted.v) {
           input = Codex.input([{ text: AskAI.labeled({ text: Prompts.prompt("go-on"), imgs: [], from: Prompts.sender("ki") }), mark: false }]);
         } else {

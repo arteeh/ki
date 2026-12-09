@@ -450,6 +450,9 @@ export namespace Agy {
     }
     let seen: Live[] = [];
     const emit: Emit = (kind, text, fresh, at) => {
+      if (signal.aborted) {
+        return;
+      }
       live_push(seen, kind, text, fresh, at);
       on({ $: "Delta", kind, text, fresh, at });
     };
@@ -476,6 +479,8 @@ export namespace Agy {
     const keep = (b: Block) => b.text !== "" || (b.imgs?.length ?? 0) > 0 || (b.media?.length ?? 0) > 0;
     const base = ask.blocks.filter(keep);
     const extra_init = [...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs, ...(say.media === undefined ? {} : { media: say.media }) }])].filter(keep);
+    let ended_ok = false;
+    let fail_why = "";
     try {
       for (;;) {
         if (signal.aborted) {
@@ -484,17 +489,26 @@ export namespace Agy {
         const extra = [...extra_init, ...AskAI.handoff(done, started).filter(keep)];
         const got = await Agy.call(ask, base, extra, emit, log, signal, acted, () => (seen = []), steer, steered);
         if (got.limit === undefined) {
+          ended_ok = got.ok === true;
+          fail_why = got.text ?? got.why ?? "";
           return { ...got, acted: acted.v };
         }
         limit.n += 1;
         const off = await Limit.hit(limit, got.limit.until, acted.v, got.limit.why, true);
         if (off !== null) {
+          fail_why = off.say;
           return { text: off.say, why: off.why, stop: "down", off: true, acted: acted.v, until: off.until, limits: off.limits, cap: "usage" };
         }
+        seen = [];
       }
+    } catch (err) {
+      fail_why = err_why(err);
+      throw err;
     } finally {
       if (signal.aborted) {
         Agent.fail("stopped", seen).entries.forEach((e) => on({ $: "Entry", ...e }));
+      } else if (!ended_ok && seen.length > 0) {
+        Agent.fail(fail_why || "failed", seen).entries.forEach((e) => on({ $: "Entry", ...e }));
       }
     }
   }

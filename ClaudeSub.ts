@@ -321,6 +321,9 @@ export namespace ClaudeSub {
     let seen: Live[] = [];
     let said = false;
     const emit: Emit = (kind, text, fresh) => {
+      if (signal.aborted) {
+        return;
+      }
       said = true;
       live_push(seen, kind, text, fresh);
       on({ $: "Delta", kind, text, fresh });
@@ -332,6 +335,8 @@ export namespace ClaudeSub {
     const acted = { v: false };
     let code: Code | null = null;
     let lead: string[] = [];
+    let ended_ok = false;
+    let fail_why = "";
     try {
       for (let tries = 0; !signal.aborted; ) {
         const input_tokens = Pick.input(Pick.named(ask, config.OFFER.catalog), config.OFFER.catalog);
@@ -379,6 +384,8 @@ export namespace ClaudeSub {
           continue;
         }
         if (got === null || got.limit === undefined) {
+          ended_ok = got?.ok === true;
+          fail_why = got?.text ?? got?.why ?? "";
           return got === null ? {} : { ...got, acted: acted.v };
         }
         lead = [Prompts.prompt("go-on")];
@@ -390,16 +397,23 @@ export namespace ClaudeSub {
         }
         const off = await Limit.hit(limit, got.limit.until, acted.v, got.limit.text, got.limit.usage);
         if (off !== null) {
+          fail_why = off.say;
           return ClaudeSub.off(ask, off, acted.v, got.limit.usage ? "usage" : "rate");
         }
+        seen = [];
       }
       return {};
+    } catch (err) {
+      fail_why = err_why(err);
+      throw err;
     } finally {
       if (code !== null) {
         void ClaudeSub.close(code);
       }
       if (signal.aborted) {
         Agent.fail("stopped", seen).entries.forEach((e) => on({ $: "Entry", ...e }));
+      } else if (!ended_ok && seen.length > 0) {
+        Agent.fail(fail_why || "failed", seen).entries.forEach((e) => on({ $: "Entry", ...e }));
       }
     }
   }

@@ -72,6 +72,7 @@ function order(what: string | undefined, args: string[], reset: string | undefin
       const prefix = flag(args, "--prefix");
       const meta = flag(args, "--meta");
       const text = flag(args, "--text");
+      const think = flag(args, "--think");
       const split_at = args.indexOf("--split");
       const split = split_at >= 0;
       if (split) {
@@ -92,6 +93,7 @@ function order(what: string | undefined, args: string[], reset: string | undefin
         ...(meta === undefined ? {} : { meta }),
         ...(split ? { split } : {}),
         ...(text === undefined ? {} : { text }),
+        ...(think === undefined ? {} : { think }),
       };
     }
     case "stall":

@@ -30,7 +30,7 @@ import * as Timer from "./Timer.ts";
 import { Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -50,10 +50,10 @@ import badge from "./web/badge.png" with { type: "file" };
 
 // agent: the chat a browser shows, by its agent's id
 type OutParts = { job: string; parts: number; got: number; chunks: Array<string | undefined> };
-type Sock = ServerWebSocket<{ who: string; tab: string; wire: string | null; host: string | null; work: string; scratch: string | null; shell: string | null; device: string | null; seen: Set<string>; notes: Map<number, string[]>; parts: Map<string, OutParts>; active: number; agent: string }>;
+type Sock = ServerWebSocket<{ who: string; tab: string; wire: string | null; host: string | null; work: string; scratch: string | null; shell: string | null; device: string | null; seen: Set<string>; notes: Map<number, Aside[]>; parts: Map<string, OutParts>; active: number; agent: string }>;
 
 // where a chat's messages go: a link, or a page being made (#185)
-type To = { data: { seen: Set<string>; notes: Map<number, string[]> }; send: (text: string) => unknown };
+type To = { data: { seen: Set<string>; notes: Map<number, Aside[]> }; send: (text: string) => unknown };
 
 type Body = { fh: fs.promises.FileHandle; size: number };
 
@@ -839,10 +839,23 @@ namespace Chat {
     Chat.behind(chat, run, () => (run === chat.main ? Chat.aside(chat, text) : Chat.sub_put(chat, run, { kind: "note", text, aside: true }, false)), { kind: "note", text });
   }
 
-  export function aside(chat: Chat, text: string): void {
-    const at = Memory.note(chat.mem, text);
-    chat.noted = true;
+  export function aside(chat: Chat, text: string, kind: "note" | "mind" = "note"): void {
+    const at = Memory.note(chat.mem, text, kind);
+    if (kind === "note") {
+      chat.noted = true;
+    }
     chat.socks.forEach((sock) => Chat.noted_to(chat, sock, [at]));
+  }
+
+  export function minded(chat: Chat, run: Talk, text: string): void {
+    Chat.behind(chat, run, () => (run === chat.main ? Chat.aside(chat, text, "mind") : Chat.sub_put(chat, run, { kind: "mind", text, aside: true }, false)), { kind: "mind", text });
+  }
+
+  export function mind_keep(chat: Chat, run: Talk): void {
+    const mind = Chat.mind_take(run).mind;
+    if (mind !== undefined) {
+      Chat.hold(chat, () => Chat.minded(chat, run, mind));
+    }
   }
 
   // a message that comes while calls written before it have no result
@@ -1035,8 +1048,8 @@ namespace Chat {
     const agent = run === chat.main ? undefined : run.name;
     if (ev.$ === "Ended") {
       run.limit = null;
-      run.mind = [];
       Chat.unanswered(chat, run);
+      Chat.mind_keep(chat, run);
       Chat.live(chat, run, []);
       return;
     }
@@ -1108,8 +1121,8 @@ namespace Chat {
 
   export function ran(chat: Chat, run: Talk, ev: Extract<Event, { $: "Run" }>): void {
     if (ev.from !== null) {
-      run.mind = [];
       Chat.unanswered(chat, run);
+      Chat.mind_keep(chat, run);
     }
     if (run === chat.main) {
       chat.model = ev.run.model;
@@ -1570,7 +1583,7 @@ namespace Chat {
     chat.told = false;
     const k = chat.mem.count - 1;
     const last = Memory.message(chat.mem, k);
-    const note = chat.noted ? chat.mem.notes.get(chat.mem.count)?.at(-1) : undefined;
+    const note = chat.noted ? chat.mem.notes.get(chat.mem.count)?.findLast((a) => a.kind === "note")?.text : undefined;
     if (done && note !== undefined) {
       return Chat.ring(chat, note, true);
     }
@@ -2085,7 +2098,7 @@ namespace Chat {
   // the script element they are in
   export function opening(chat: Chat): string {
     const texts: string[] = [];
-    const to = { data: { seen: new Set<string>(), notes: new Map<number, string[]>() }, send: (text: string) => texts.push(text) };
+    const to = { data: { seen: new Set<string>(), notes: new Map<number, Aside[]>() }, send: (text: string) => texts.push(text) };
     Chat.send(to, { $: "team", agents: Main.mates() });
     Chat.greet(chat, to);
     return "[" + texts.join(",").replaceAll("<", "\\u003c") + "]";
@@ -3136,7 +3149,7 @@ namespace Main {
       if (p === "/ws") {
         const q    = new URL(req.url).searchParams;
         const who  = Owner.hash(Owner.token(req));
-        const data = { who, tab: q.get("tab") ?? "", wire: q.get("wire"), host: q.get("device"), work: q.get("work") ?? "~/.ki/work", scratch: q.get("scratch"), shell: q.get("shell") === "PowerShell" ? "PowerShell" : null, device: null, seen: new Set<string>(), notes: new Map<number, string[]>(), parts: new Map<string, OutParts>(), active: 0, agent: Main.chat_of(q.get("agent")).id };
+        const data = { who, tab: q.get("tab") ?? "", wire: q.get("wire"), host: q.get("device"), work: q.get("work") ?? "~/.ki/work", scratch: q.get("scratch"), shell: q.get("shell") === "PowerShell" ? "PowerShell" : null, device: null, seen: new Set<string>(), notes: new Map<number, Aside[]>(), parts: new Map<string, OutParts>(), active: 0, agent: Main.chat_of(q.get("agent")).id };
         return server.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
       }
       return await Main.page(p, req);

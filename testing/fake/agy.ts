@@ -180,6 +180,10 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
       const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, latest, first: texts[0] ?? "", parts: step_parts, hook_steps: hooked.steps, alive_uris: alive_uris.size, segs: [system, tools.join(), ...history] }) });
       const { order, used } = (await res.json()) as { order: Order; used: { input: number; read: number; write: number } };
       if (order.what === "error") {
+        if (order.think !== undefined) {
+          chunks(order.think || "Thinking it over.").forEach((text) => update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }));
+          await Bun.sleep(30);
+        }
         if (order.kind === "usage-limit") {
           // real agy 1.5.21 sends the quota warning as normal text chunks and
           // ends with end_turn (no JSON-RPC error), keeping prior step usage if any
@@ -261,8 +265,21 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
       }
       const think = order.what === "reply" ? order.think : undefined;
       if (think !== undefined) {
-        await Bun.sleep(3000);
+        const pace = order.what === "reply" ? order.pace ?? 0 : 0;
+        if (pace === 0) {
+          await Bun.sleep(3000);
+        }
         chunks(think || "Thinking it over.").forEach((text) => update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }));
+        if (pace > 0) {
+          await new Promise((ok) => {
+            setTimeout(ok, pace);
+            stop.signal.addEventListener("abort", ok);
+          });
+        }
+        if (stop.signal.aborted) {
+          send({ id: live.id, result: { stopReason: "cancelled", usage } });
+          return;
+        }
       }
       if (order.what !== "tool") {
         const reply_text = order.what === "reply" ? order.text : "ok";

@@ -8,7 +8,7 @@ export type UsageMode = "none" | "zero" | "late" | "dup" | "after";
 export type Order =
   | { what: "reply"; text: string; think?: string; pace?: number; usage?: UsageMode }
   | { what: "tool"; calls: Array<[string, unknown]>; pace?: number; usage?: UsageMode }
-  | { what: "error"; kind: Kind; reset: number; prefix?: string; meta?: "update" | "result"; split?: boolean; text?: string }
+  | { what: "error"; kind: Kind; reset: number; prefix?: string; meta?: "update" | "result"; split?: boolean; text?: string; think?: string }
   | { what: "stall"; ms: number }
   | { what: "cut" };
 
@@ -190,8 +190,13 @@ function anthropic(vendor: Vendor, model: string, sent: Sent, used: Used): Respo
   sent.blocks.forEach((b, index) => {
     if ("think" in b) {
       events.push(["content_block_start", { type: "content_block_start", index, content_block: { type: "thinking", thinking: "", signature: "" } }]);
-      events.push(["pause", { ms: 5000 }]);
+      if (sent.pace === 0) {
+        events.push(["pause", { ms: 5000 }]);
+      }
       (!sent.minds ? [""] : b.think === "" ? [] : chunks(b.think)).forEach((thinking) => events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "thinking_delta", thinking } }]));
+      if (sent.pace > 0) {
+        events.push(["pause", { ms: sent.pace }]);
+      }
       events.push(["content_block_delta", { type: "content_block_delta", index, delta: { type: "signature_delta", signature: "fake-signature" } }]);
     } else if ("text" in b) {
       events.push(["content_block_start", { type: "content_block_start", index, content_block: { type: "text", text: "" } }]);
@@ -250,11 +255,16 @@ function openai(vendor: Vendor, model: string, sent: Sent, used: Used): Response
       const item = { id: hex("rs_"), type: "reasoning", summary: [], encrypted_content: "gAAAAB" + id("", 64) };
       const think = sent.minds ? b.think : "";
       ev("response.output_item.added", { output_index, item });
-      events.push(["pause", { ms: 5000 }]);
+      if (sent.pace === 0) {
+        events.push(["pause", { ms: 5000 }]);
+      }
       if (think !== "") {
         const part = { type: "summary_text", text: "" };
         ev("response.reasoning_summary_part.added", { item_id: item.id, output_index, summary_index: 0, part });
         chunks(think).forEach((delta) => ev("response.reasoning_summary_text.delta", { item_id: item.id, output_index, summary_index: 0, delta }));
+      }
+      if (sent.pace > 0) {
+        events.push(["pause", { ms: sent.pace }]);
       }
       const whole = { ...item, summary: think === "" ? [] : [{ type: "summary_text", text: think }] };
       ev("response.output_item.done", { output_index, item: whole });
@@ -488,6 +498,32 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
     if (order.kind === "auth-expired") {
       REFUSE.add(vendor);
     }
+    if (order.think !== undefined) {
+      const minds = claude ? get(get(body, "thinking"), "display") === "summarized" : get(get(body, "reasoning"), "summary") !== undefined;
+      const think = minds ? order.think : "";
+      const c = CASES[order.kind][vendor];
+      const headers: Record<string, string> = { [claude ? "request-id" : "x-request-id"]: id("req_"), ...limits(vendor), ...c.headers?.({ model: name, reset: order.reset }) };
+      if (claude) {
+        const events: Array<[string, object]> = [
+          ["message_start", { type: "message_start", message: { model: name, id: id("msg_01"), type: "message", role: "assistant", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } }],
+          ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } }],
+          ...(think === "" ? [] : chunks(think).map((thinking): [string, object] => ["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking } }])),
+          ["error", { type: "error", error: { type: order.kind === "overloaded" ? "overloaded_error" : order.kind === "rate-limit" ? "rate_limit_error" : "invalid_request_error", message: "Mid-thinking " + order.kind } }],
+        ];
+        return sse(events, 0, false, headers);
+      }
+      const item = { id: hex("rs_"), type: "reasoning", summary: [], encrypted_content: "gAAAAB" + id("", 64) };
+      const events: Array<[string, object]> = [
+        ["response.created", { type: "response.created", sequence_number: 0, response: response(name, "in_progress", [], null) }],
+        ["response.output_item.added", { type: "response.output_item.added", sequence_number: 1, output_index: 0, item }],
+        ...(think === "" ? [] : [
+          ["response.reasoning_summary_part.added", { type: "response.reasoning_summary_part.added", sequence_number: 2, item_id: item.id, output_index: 0, summary_index: 0, part: { type: "summary_text", text: "" } }] as [string, object],
+          ...chunks(think).map((delta, k): [string, object] => ["response.reasoning_summary_text.delta", { type: "response.reasoning_summary_text.delta", sequence_number: 3 + k, item_id: item.id, output_index: 0, summary_index: 0, delta }]),
+        ]),
+        ["response.failed", { type: "response.failed", sequence_number: 99, response: { ...response(name, "failed", [], null), error: { code: order.kind === "rate-limit" ? "rate_limit_exceeded" : order.kind === "overloaded" ? "server_error" : "invalid_prompt", message: "Mid-thinking " + order.kind } } }],
+      ];
+      return sse(events, 0, false, headers);
+    }
     return failure(vendor, name, order.kind, order.reset);
   }
   const named = (n: string) => tools.find((t) => t === n || t.endsWith("__" + n)) ?? n;
@@ -504,7 +540,7 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
   const blocks: Sent["blocks"] = order.what === "tool" ? [...calls, ...answer] : [...think, { text: order.what === "reply" ? order.text : "ok" }];
   const minds = claude ? get(get(body, "thinking"), "display") === "summarized" : get(get(body, "reasoning"), "summary") !== undefined;
   const sources = list(get(body, "include")).includes("web_search_call.action.sources");
-  const sent: Sent = { blocks, stall: order.what === "stall" ? order.ms : 0, cut: order.what === "cut", pace: order.what === "tool" ? order.pace ?? 0 : 0, minds, sources };
+  const sent: Sent = { blocks, stall: order.what === "stall" ? order.ms : 0, cut: order.what === "cut", pace: order.what === "tool" || order.what === "reply" ? order.pace ?? 0 : 0, minds, sources };
   const used = cache(got.segs, got.marks);
   return claude ? anthropic(vendor, name, sent, used) : openai(vendor, name, sent, used);
 }

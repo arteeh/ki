@@ -138,7 +138,7 @@ export type View = State & {
   kids  : Map<string, Part[]>;
   live  : Live[];
   minds : Map<number, string[]>;
-  asides: Map<number, string[]>;
+  asides: Map<number, Aside[]>;
   notes : string[];
   refused : { text: string; old: boolean } | null;
   tab   : string;
@@ -155,8 +155,13 @@ export type View = State & {
   reopen: () => void;
 };
 
-// notes: the app's notes, by the message they came before (#223)
-type Pack = { nodes?: Record<string, Node>; whole?: Record<string, Entry>; notes?: Record<string, string[]> };
+// an app note or unclaimed thinking stored beside the tree by the message it
+// came before (#223, #277)
+export type Aside = { kind: "note" | "mind"; text: string };
+
+// notes: side records (app notes and unclaimed thinking), by the message they
+// came before (#223, #277)
+type Pack = { nodes?: Record<string, Node>; whole?: Record<string, Entry>; notes?: Record<string, Aside[]> };
 
 export type Server =
   | ({ $: "know" } & Pack)
@@ -712,7 +717,13 @@ export function view_copy(v: View, from: number): Server[] {
   }
   const last = parts.at(-1);
   const end = last === undefined ? 0 : last[0] + last[1];
-  const notes = Object.fromEntries([...v.asides].filter(([at]) => at === end || Object.hasOwn(whole, at)));
+  const notes = Object.fromEntries([...v.asides].flatMap(([at, items]) => {
+    if (at !== end && !Object.hasOwn(whole, at)) {
+      return [];
+    }
+    const kept = v.thinking === false ? items.filter((a) => a.kind !== "mind") : items;
+    return kept.length > 0 ? [[at, kept]] : [];
+  }));
   const { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, voice, skills } = v;
   const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, voice, skills };
   return [{ $: "state", agent: v.agent, ...state }, { $: "know", nodes, whole, notes }, { $: "view", parts, turn: v.turn }, { $: "live", live: copy_live(v.live, thinking !== false) }];
@@ -1073,8 +1084,12 @@ function view_learn(v: View, pack: Pack): void {
   for (const [id, entry] of Object.entries(pack.whole ?? {})) {
     view_whole(v, Number(id), entry);
   }
-  for (const [at, texts] of Object.entries(pack.notes ?? {})) {
-    v.asides.set(Number(at), texts);
+  for (const [at, items] of Object.entries(pack.notes ?? {})) {
+    const n = Number(at);
+    v.asides.set(n, items);
+    if (items.some((a) => a.kind === "mind")) {
+      v.minds.delete(n - 1);
+    }
   }
 }
 
@@ -1523,9 +1538,11 @@ function part_rows(v: View, [id, n, ref]: Part, drawn: Set<number>, inside = fal
   return [sum_row(id, ref, node, rows)];
 }
 
-const ROWS  = new WeakMap<Entry | Node | string[], Row[]>();
-const APART = new WeakMap<Entry, Row[]>();
-const MINDS = new WeakMap<Entry, Row[]>();
+const ROWS          = new WeakMap<Entry | Node, Row[]>();
+const APART         = new WeakMap<Entry, Row[]>();
+const MINDS         = new WeakMap<Entry, Row[]>();
+const ASIDES        = new WeakMap<Aside[], Row[]>();
+const ASIDES_NOMIND = new WeakMap<Aside[], Row[]>();
 
 // the reasoning a message keeps, before it (#204), made once
 function mind_rows(entry: Entry): Row[] {
@@ -1536,14 +1553,21 @@ function mind_rows(entry: Entry): Row[] {
   return rows;
 }
 
-// the app's notes that came before message at, made once (#223)
+// the app's notes and unclaimed thinking that came before message at (#223, #277)
 function aside_rows(v: View, at: number): Row[] {
-  const texts = v.asides.get(at);
-  if (texts === undefined) {
+  const items = v.asides.get(at);
+  if (items === undefined) {
     return [];
   }
-  const rows = ROWS.get(texts) ?? texts.flatMap((text) => entry_rows(null, "note", text));
-  ROWS.set(texts, rows);
+  const shown = v.thinking !== false;
+  const cache = shown ? ASIDES : ASIDES_NOMIND;
+  const cached = cache.get(items);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const list = shown ? items : items.filter((a) => a.kind !== "mind");
+  const rows = list.flatMap((a) => entry_rows(null, a.kind, a.text));
+  cache.set(items, rows);
   return rows;
 }
 

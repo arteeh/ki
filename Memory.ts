@@ -10,7 +10,7 @@ import * as Names from "./Names.ts";
 import { Pick } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import type { Timer } from "./Timer.ts";
-import { HEAD, image_kind, LINES, MEDIA, media_ext, STORED, TOKEN, type Pending } from "./View.ts";
+import { HEAD, image_kind, LINES, MEDIA, media_ext, STORED, TOKEN, type Aside, type Pending } from "./View.ts";
 import { move_over, write_whole } from "./Write.ts";
 
 export type Root = Msg & { i: number; size: number; date: string };
@@ -77,7 +77,7 @@ type Logs = {
   count  : number;
   open   : number;
   ends   : Record<Stream, End>;
-  notes  : Map<number, string[]>;
+  notes  : Map<number, Aside[]>;
 };
 
 // leader: each turn sees lines of the other agents' memories, this many (#168)
@@ -221,9 +221,9 @@ export namespace Memory {
     mem.turn_at = typeof saved?.turn_at === "number" ? Math.min(Math.max(0, saved.turn_at), mem.count) : Memory.last_turn(mem);
     if (fs.existsSync(dir + NOTES)) {
       for (const note of Memory.lines(dir + NOTES)) {
-        const [at, text] = [get(note, "at"), get(note, "text")];
+        const [at, text, kind] = [get(note, "at"), get(note, "text"), get(note, "kind")];
         if (typeof at === "number" && typeof text === "string") {
-          mem.notes.set(at, [...(mem.notes.get(at) ?? []), text]);
+          mem.notes.set(at, [...(mem.notes.get(at) ?? []), { kind: kind === "mind" ? "mind" : "note", text }]);
         }
       }
     }
@@ -923,11 +923,11 @@ export namespace Memory {
     return "";
   }
 
-  // a note of the app's for the chat page, before the message to come
-  export function note(mem: Memory, text: string): number {
+  // an app note or unclaimed thinking for the chat page, before the message to come
+  export function note(mem: Memory, text: string, kind: "note" | "mind" = "note"): number {
     const at = mem.count;
-    Memory.append(mem.dir + NOTES, [JSON.stringify({ at, text })]);
-    mem.notes.set(at, [...(mem.notes.get(at) ?? []), text]);
+    Memory.append(mem.dir + NOTES, [JSON.stringify(kind === "mind" ? { at, kind, text } : { at, text })]);
+    mem.notes.set(at, [...(mem.notes.get(at) ?? []), { kind, text }]);
     return at;
   }
 
