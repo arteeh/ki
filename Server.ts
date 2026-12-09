@@ -576,7 +576,7 @@ namespace Chat {
   // the first message the turn tells whole, at a leaf's start, so the
   // view's leaves hold none of what it tells (#252)
   export function from(chat: Chat): number {
-    return Memory.edge(chat.mem, Memory.whole(chat.mem, chat.main.wait[0].id, true));
+    return Memory.edge(chat.mem, Memory.whole(chat.mem, chat.main.wait[0].id));
   }
 
   export async function call(chat: Chat, take: () => Msg[]): Promise<Asked | null> {
@@ -1362,7 +1362,7 @@ namespace Chat {
   }
 
   export function sub_bytes(root: Root): number {
-    return Memory.agent_heard(root) ? Memory.bytes(root.i + "|" + Memory.show(root)) + 2 : 0;
+    return Memory.agent_heard(root) ? Memory.bytes(root.i + " · 00:00|" + Memory.show(root)) + 2 : 0;
   }
 
   // a chat's subagents share one prompt and one cache ("sub"): what is
@@ -1370,16 +1370,17 @@ namespace Chat {
   export function sub_ask(chat: Chat, sub: Sub<Msg>, msgs: Msg[]): Asked {
     const start = msgs.find((m) => m.note !== undefined);
     const log = Memory.agent(chat.mem, sub.name) ?? [];
-    const before = start === undefined ? log : log.filter((root) => root.i < start.id);
-    const after = start === undefined ? "" : Memory.agent_text(log.filter((root) => root.i >= start.id));
+    const parts = Memory.agent_view(start === undefined ? log : log.filter((root) => root.i < start.id), start === undefined ? [] : log.filter((root) => root.i >= start.id));
     const taken = new Set(msgs.filter((m) => m.note === undefined).flatMap((m) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k)));
     const media = log.filter((root) => taken.has(root.i)).flatMap((root) => Main.media_in(root.text));
-    const history = { text: Prompts.prompt("sub-folder", { Name: sub.name }) + "\n\n" + Memory.agent_text(before) + "\n\n", mark: true, ...(after === "" && media.length > 0 ? { media } : {}) };
+    const history = { text: Prompts.prompt("sub-folder", { Name: sub.name }) + "\n\n" + parts.before + "\n\n", mark: true, ...(parts.after === "" && media.length > 0 ? { media } : {}) };
     const agent = Team.get(chat.id);
     const own = agent === null ? "" : Prompts.prompt("sub-prompt", { prompt: Team.prompt(agent) });
+    const turn_date = msgs.reduce<string | null>((d, m) => (m.note === undefined ? log[m.end - 1]?.date ?? d : m.date ?? d), null) ?? log.at(-1)?.date ?? null;
+    const turn = turn_date === null ? [] : [{ text: Prompts.prompt("turn") + " " + Memory.clock(turn_date) + "\n\n", mark: false }];
     const starter = start?.note === undefined ? [] : [{ text: AskAI.labeled({ text: start.note, imgs: [], from: Prompts.sender("ki") }), mark: false }];
     // (what is at work changes by the minute: it goes after the cached chat)
-    const blocks = [...sub.view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), history, Tools.at_work(chat.tools, sub.name), ...starter, ...(after === "" ? [] : [{ text: after, mark: false, ...(media.length > 0 ? { media } : {}) }])];
+    const blocks = [...sub.view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), history, Tools.at_work(chat.tools, sub.name), ...turn, ...starter, ...(parts.after === "" ? [] : [{ text: parts.after, mark: false, ...(media.length > 0 ? { media } : {}) }])];
     const used = (tokens: number, by: Pick, at?: number) => {
       if (Number.isFinite(tokens) && tokens > 0) {
         sub.used[Chat.used_key(by)] = { tokens: Math.round(tokens), at: Math.min(Math.max(0, at ?? sub.bytes), sub.bytes) };

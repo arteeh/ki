@@ -20,8 +20,8 @@ export type Root = Msg & { i: number; size: number; date: string };
 // before a reply or tool call, for the chat page only: nothing shows it the
 // model, nor counts it in a size (#204); lead: characters of inserted skill
 // text before the message as written (#203, #238, #240); cmds: skills
-// invoked in the message; aside: a subagent's note, for
-// its page only: nothing shows it the model, nor counts it in a size (#223)
+// invoked in the message; aside: a subagent's note, for its page only:
+// nothing shows it the model, nor counts it in a size (#223)
 export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; imported?: boolean; line?: string; more?: boolean; page?: boolean; act?: string; from?: string; copy?: number; mind?: string; lead?: number; cmds?: string[]; aside?: true } & Pair;
 
 // result: a tool call's message holds its result too, after the newline
@@ -57,8 +57,9 @@ type Kept = { parts: Array<[number, number]>; batch: boolean };
 export type Used = { tokens: number; at: number };
 
 type TalkWas = { talk: number; cuts: number[]; head: string | null; used: Record<string, Used> };
+type Talked = { bytes: number; day: string; weekday: string; zone: string };
 
-type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; used?: unknown } | null; turn_at?: number; leader?: boolean; lines?: number; used?: unknown; hop?: number; origin?: string | null };
+type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_head_tag?: string; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; head_tag?: unknown; used?: unknown } | null; turn_at?: number; leader?: boolean; lines?: number; used?: unknown; hop?: number; origin?: string | null };
 
 // main: the run's inbox, as it was last; held: what came for an archived
 // agent, delivered on its restore
@@ -89,7 +90,7 @@ type Chosen = {
   turn_at  : number;
   leader   : boolean;
   lines    : number;
-  talked   : Map<number, number>;
+  talked   : Map<number, Talked>;
   used     : Record<string, Used>;
   work     : string[];
   timers   : Timer[];
@@ -193,7 +194,8 @@ export namespace Memory {
     mem.pick = saved?.pick ?? null;
     mem.talk = saved?.talk ?? null;
     mem.talk_cuts = Array.isArray(saved?.talk_cuts) ? saved.talk_cuts.filter((n) => typeof n === "number") : [];
-    mem.talk_head = typeof saved?.talk_head === "string" ? saved.talk_head : null;
+    const tag = head_tag();
+    mem.talk_head = typeof saved?.talk_head === "string" && saved.talk_head_tag === tag ? saved.talk_head : null;
     mem.leader = saved?.leader ?? false;
     mem.lines = saved?.lines ?? LINES;
     mem.work = saved?.work ?? [];
@@ -214,7 +216,7 @@ export namespace Memory {
     Memory.leaves_load(mem);
     mem.used = saved?.talk != null && saved.talk_cuts === undefined ? {} : Memory.read_used(saved?.used, mem.talk, mem.count);
     mem.talk_was = saved?.talk_was != null && typeof saved.talk_was.talk === "number"
-      ? { talk: saved.talk_was.talk, cuts: Array.isArray(saved.talk_was.cuts) ? saved.talk_was.cuts.filter((n) => typeof n === "number") : [], head: typeof saved.talk_was.head === "string" ? saved.talk_was.head : null, used: Memory.read_used(saved.talk_was.used, saved.talk_was.talk, mem.count) }
+      ? { talk: saved.talk_was.talk, cuts: Array.isArray(saved.talk_was.cuts) ? saved.talk_was.cuts.filter((n) => typeof n === "number") : [], head: typeof saved.talk_was.head === "string" && saved.talk_was.head_tag === tag ? saved.talk_was.head : null, used: Memory.read_used(saved.talk_was.used, saved.talk_was.talk, mem.count) }
       : null;
     mem.turn_at = typeof saved?.turn_at === "number" ? Math.min(Math.max(0, saved.turn_at), mem.count) : Memory.last_turn(mem);
     if (fs.existsSync(dir + NOTES)) {
@@ -670,7 +672,9 @@ export namespace Memory {
   export function save(mem: Memory): void {
     const file = mem.dir + "/view.json";
     const [chat, seen] = [mem.view, mem.seen].map((view): Kept => ({ parts: view.parts.map((part) => [part.l, part.i]), batch: view.batch }));
-    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, talk_was: mem.talk_was, turn_at: mem.turn_at, leader: mem.leader, lines: mem.lines, used: mem.used, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...mem.ends }));
+    const tag = head_tag();
+    const talk_was = mem.talk_was === null ? null : { ...mem.talk_was, ...(mem.talk_was.head === null ? {} : { head_tag: tag }) };
+    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, ...(mem.talk_head === null ? {} : { talk_head_tag: tag }), talk_was, turn_at: mem.turn_at, leader: mem.leader, lines: mem.lines, used: mem.used, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...mem.ends }));
     move_over(file + ".new", file);
     void Disk.wrote(file);
   }
@@ -937,11 +941,11 @@ export namespace Memory {
     });
   }
 
-  export function whole(mem: Memory, from: number, keep_lead = false): number {
+  export function whole(mem: Memory, from: number): number {
     let [k, size] = [mem.count, 0];
     for (; k > from; k--) {
       const root = Memory.at(mem, k - 1);
-      size += keep_lead && root.lead !== undefined && root.lead > 0 ? Memory.bytes(Memory.show(Memory.without_lead(root))) : root.size;
+      size += root.lead !== undefined && root.lead > 0 ? Memory.bytes(Memory.show(Memory.without_lead(root))) : root.size;
       if (k < mem.count && size > VIEW_HIGH) {
         return k;
       }
@@ -1578,21 +1582,29 @@ export namespace Memory {
   // after it begins, at most a level above that one; a leaf with no line
   // yet, and the work not laid yet, is its start (#168, #252)
   export function tail(mem: Memory, n: number): string[] {
-    const out: string[] = [];
-    for (let j = mem.leaves.length + Memory.pending(mem).length - 1; j >= mem.leaves.length && out.length < n; j--) {
-      out.push(Memory.raw_line(mem, j));
+    const items: Array<{ date: string; text: (at: string) => string }> = [];
+    for (let j = mem.leaves.length + Memory.pending(mem).length - 1; j >= mem.leaves.length && items.length < n; j--) {
+      items.push({ date: Memory.leaf_date(mem, j), text: (at) => Memory.raw_line(mem, j, undefined, at) });
     }
-    for (let [end, l] = [mem.leaves.length, -1]; out.length < n && end > 0; ) {
+    for (let [end, l] = [mem.leaves.length, -1]; items.length < n && end > 0; ) {
       let up = l + 1;
       while (up > 0 && (end % 2 ** up !== 0 || Memory.node(mem, { l: up, i: end / 2 ** up - 1 }) === null)) {
         up--;
       }
       const part = { l: up, i: end / 2 ** up - 1 };
       const node = Memory.node(mem, part);
-      out.push(node === null ? Memory.raw_line(mem, end - 1) : Memory.entry(mem, part, node));
+      const j = end - 1;
+      items.push(node === null
+        ? { date: Memory.leaf_date(mem, j), text: (at) => Memory.raw_line(mem, j, undefined, at) }
+        : { date: Memory.part_date(mem, part), text: (at) => Memory.entry(mem, part, node, at) });
       [end, l] = [end - 2 ** up, up];
     }
-    return out.reverse();
+    let prev: Day | null = null;
+    return items.reverse().map(({ date, text }) => {
+      const [head, at, next] = day_step(date, prev);
+      prev = next;
+      return head + text(at);
+    });
   }
 
   export function before(view: Part[], end: number): Part[] {
@@ -1640,13 +1652,9 @@ export namespace Memory {
       }
     }
     for (const item of more) {
-      if (dated) {
-        const [head, at, next] = day_step(Memory.leaf_date(mem, item.j), prev);
-        prev = next;
-        lines.push(head + Memory.raw_line(mem, item.j, item.text, at) + "\n");
-      } else {
-        lines.push(Memory.raw_line(mem, item.j, item.text) + "\n");
-      }
+      const [head, at, next] = day_step(Memory.leaf_date(mem, item.j), prev);
+      prev = next;
+      lines.push(head + Memory.raw_line(mem, item.j, item.text, at) + "\n");
     }
     const whole = Math.floor(lines.length / BLOCK);
     const blocks: Block[] = [{ text: "<chat>\n", mark: whole === 0 }];
@@ -1709,12 +1717,16 @@ export namespace Memory {
   }
 
   // a message whole, under the id of the leaf it starts in: bare if it is
-  // that leaf, whole
-  export function talk_line(mem: Memory, i: number, at = ""): string {
+  // that leaf, whole (unless a line of it would read as a line of the view)
+  export function talk_line(mem: Memory, i: number, at: string): string {
     const root = Memory.at(mem, i);
     const j = Memory.leaf_of(mem, i);
+    const shown = Memory.show(root);
+    if (LISTED.test(shown)) {
+      return Memory.line({ l: 0, i: j }, shown, at).replace(/<\/chat>/gi, "<\\/chat>");
+    }
     const whole = Memory.alone(root) && Memory.leaf_root(mem, j)?.i === i;
-    return (whole ? String(j) : Memory.ref({ l: 0, i: j })) + at + "|" + Memory.show(root).replace(/<\/chat>/gi, "<\\/chat>");
+    return (whole ? String(j) : Memory.ref({ l: 0, i: j })) + at + "|" + shown.replace(/<\/chat>/gi, "<\\/chat>");
   }
 
   export function talk_room(input: number): number {
@@ -1723,13 +1735,20 @@ export namespace Memory {
 
   export function talk_size(mem: Memory, end = mem.count, from = mem.talk ?? end): number {
     let size = 0;
+    let prev: Day | null = from > (mem.talk ?? 0) ? stamp(Memory.at(mem, from - 1).date) : mem.talk_head === null ? null : last_day(mem.talk_head);
     for (let i = from; i < end; i++) {
-      let n = mem.talked.get(i);
-      if (n === undefined) {
-        n = Memory.bytes(Memory.talk_line(mem, i, " · " + stamp(Memory.at(mem, i).date).time)) + 1;
-        mem.talked.set(i, n);
+      let info = mem.talked.get(i);
+      if (info === undefined) {
+        const d = stamp(Memory.at(mem, i).date);
+        info = { bytes: Memory.bytes(Memory.talk_line(mem, i, " · " + d.time)) + 1, day: d.day, weekday: d.weekday, zone: d.zone };
+        mem.talked.set(i, info);
       }
-      size += n;
+      if (prev === null || info.day !== prev.day || info.zone !== prev.zone) {
+        const need_zone = prev === null || info.zone !== prev.zone;
+        size += Memory.bytes("## " + info.day + " " + info.weekday + (need_zone ? " " + info.zone : "") + "\n");
+      }
+      prev = info;
+      size += info.bytes;
     }
     return size;
   }
@@ -1980,7 +1999,7 @@ export namespace Memory {
 
   export function agent_show(mem: Memory, name: string): string {
     const log = Memory.agent(mem, name);
-    return log === null ? "No agent " + name + "." : Memory.agent_text(log, true);
+    return log === null ? "No agent " + name + "." : log.filter(Memory.agent_heard).map((root) => root.i + " · " + Memory.when(root.date) + "|" + Memory.show(root)).join("\n\n");
   }
 
   // before 50, the role and operational notices were all plain notes
@@ -1988,13 +2007,26 @@ export namespace Memory {
     return root.kind !== "note" && root.aside !== true;
   }
 
-  export function agent_text(log: Root[], dated = false): string {
-    return log.filter(Memory.agent_heard).map((root) => root.i + (dated ? " · " + Memory.when(root.date) : "") + "|" + Memory.show(root)).join("\n\n");
+  export function agent_view(before: Root[], after: Root[]): { before: string; after: string } {
+    let prev: Day | null = null;
+    const format = (log: Root[]) => log.filter(Memory.agent_heard).map((root) => {
+      const [head, at, next] = day_step(root.date, prev);
+      prev = next;
+      return head + root.i + at + "|" + Memory.show(root);
+    }).join("\n\n");
+    return { before: format(before), after: format(after) };
   }
 
 }
 
 type Day = { day: string; zone: string };
+
+function head_tag(): string {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const jan = new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset();
+  const jul = new Date(Date.UTC(2026, 6, 1)).getTimezoneOffset();
+  return "v1|" + tz + "|" + jan + "|" + jul;
+}
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
