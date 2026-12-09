@@ -1176,9 +1176,13 @@ export namespace Agy {
         const name = text_of(get(u, "name"));
         const search = get(u, "kind") === "search" || name === "search_web";
         const raw = get(u, "rawInput");
-        const input: Record<string, unknown> = rec(raw) ? { ...raw } : {};
+        const mcp_call = !search && name === "call_mcp_tool" && rec(raw) && raw.ServerName === MCP && typeof raw.ToolName === "string" && raw.ToolName !== ""
+          ? { name: raw.ToolName, args: raw.Arguments }
+          : null;
+        const args = mcp_call !== null ? mcp_call.args : raw;
+        const input: Record<string, unknown> = rec(args) ? { ...args } : {};
         delete input[SUMMARY];
-        const shown = search ? "web_search" : name.replace(new RegExp("^mcp_" + MCP + "_"), "");
+        const shown = search ? "web_search" : (mcp_call?.name ?? name).replace(new RegExp("^mcp_" + MCP + "_"), "");
         Agy.release_held(t);
         if (t.steered_at !== null) {
           const pending = t.pending_used;
