@@ -20,10 +20,12 @@ const openai = (type: string | null, code: string | null, message: string) => ({
 
 const failed = (code: string, message: string) => (at: At) => ({ code, message, model: at.model });
 
-// agy 1.5.21, 2026-12-03 (52.beta5, #249): HTTP 429 ResourceExhausted arrives
-// on ACP as normal agent_message_chunk text with leading/trailing newline,
-// followed by stopReason "end_turn" (no JSON-RPC error), even after tool calls
-// with a usage record
+// agy 1.5.21, 2026-12-03 (52.beta5, #249) and 2026-12-09 (53.beta5, #284,
+// claude-sonnet-5-5: "\n⚠ 5-hour third-party usage limit reached. Switch to
+// Gemini models or wait for your limit to reset. Resets in 3h47m44s.\n"):
+// HTTP 429 ResourceExhausted arrives on ACP as normal agent_message_chunk text
+// with leading/trailing newline, followed by stopReason "end_turn" (no
+// JSON-RPC error), even after tool calls with a usage record
 export function agy_quota_warning(reset: number, now = Date.now()): string {
   const s = Math.max(1, Math.ceil((reset - now) / 1e3));
   const h = Math.floor(s / 3600);

@@ -85,35 +85,51 @@ const SIGNED = ".ki-signed-in";
 // the agent's prompt when Ki only reads agy's models or sign-in
 const KI = "You are Ki.";
 
-const QUOTA = /quota|rate.?limit|resource.?exhausted|usage limit|too many requests/i;
+const QUOTA = /quota|rate.?limit|resource.?exhausted|usage.?limit|too many requests/i;
 
 const WS = "[ \\t\\u00A0]";
 const SPAN_PART = "\\d+(?:\\.\\d+)?(?:" + WS + "*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))(?![a-z])";
-const SPAN = SPAN_PART + "(?:(?:" + WS + "*," + WS + "*|" + WS + "+and" + WS + "+|" + WS + "*)" + SPAN_PART + "){0,4}";
+const SPAN = SPAN_PART + "(?:(?:" + WS + "*," + WS + "*(?:and" + WS + "+)?|" + WS + "+and" + WS + "+|" + WS + "*)" + SPAN_PART + "){0,4}";
 const ISO = "\\d{4}-\\d\\d-\\d\\dT[\\d:.]+(?:Z|[+-]\\d\\d:?\\d\\d)?";
 
-// agy 1.5.21 delivers HTTP 429 ResourceExhausted as normal assistant text
-// followed by end_turn (#249); match only its standalone single-line warning
-const QUOTA_LINE = new RegExp(
-  "^⚠[\\uFE0E\\uFE0F]?" + WS + "+"
-  + "(?:(?:individual|model|account|daily|weekly|hourly|monthly|usage|plan|subscription)" + WS + "+)?"
-  + "(?:quota" + WS + "+(?:reached|exceeded|exhausted)|usage" + WS + "+limit" + WS + "+reached)\\."
-  + "(?:" + WS + "+please" + WS + "+upgrade\\b[^.\\n]*\\.)?"
-  + "(?:" + WS + "+(?:"
-  + "(?:(?:your" + WS + "+quota" + WS + "+will" + WS + "+|it" + WS + "+will" + WS + "+)?reset(?:s|ting)?" + WS + "+(?:(?:in|after)" + WS + "+" + SPAN + "|at" + WS + "+" + ISO + ")\\.?)"
-  + "|(?:please" + WS + "+try" + WS + "+again" + WS + "+(?:in" + WS + "+" + SPAN + "|later)\\.?)"
-  + "))?$",
+// agy delivers HTTP 429 ResourceExhausted as normal assistant text followed by
+// end_turn (#249, #284); match only standalone trailing warning lines
+const QUOTA_PREFIX = new RegExp("^⚠[\\uFE0E\\uFE0F]?" + WS + "+");
+const QUOTA_SUBJECT = new RegExp(
+  "(?:"
+  + "\\b(?:quota(?:[ \\t\\u00A0_-]+limit)?|(?:usage|rate)[ \\t\\u00A0_-]+limit)\\b(?:" + WS + "+(?:has" + WS + "+been|is|was))?" + WS + "+(?:reached|exceeded|exhausted)\\b"
+  + "|\\b(?:reached|exceeded|exhausted)\\b[^.!?\\r\\n]{0,60}\\b(?:quota(?:[ \\t\\u00A0_-]+limit)?|(?:usage|rate)[ \\t\\u00A0_-]+limit)\\b"
+  + "|\\b(?:insufficient|out" + WS + "+of)" + WS + "+quota\\b"
+  + "|\\bresource[ \\t\\u00A0_-]+exhausted\\b"
+  + "|\\btoo" + WS + "+many" + WS + "+requests\\b"
+  + ")",
   "i",
 );
-const QUOTA_CLAUSE = new RegExp("(?:please" + WS + "+upgrade|reset(?:s|ting)?|try" + WS + "+again)", "i");
-const QUOTA_RESET_SPAN = new RegExp("(?:reset(?:s|ting)?|try" + WS + "+again)(?:" + WS + "+(?:in|after))?[: \\t\\u00A0]+(" + SPAN + ")", "i");
+const QUOTA_CUE = new RegExp(
+  "\\b(?:reset(?:s|ting)?|try" + WS + "+again|retr(?:y|ying)|wait(?:ing)?|upgrad(?:e|ing)|switch(?:ing)?)\\b",
+  "i",
+);
+const QUOTA_LIMIT = new RegExp(
+  "(?:"
+  + "\\blimit\\b(?:" + WS + "+(?:has" + WS + "+been|is|was))?" + WS + "+(?:reached|exceeded|exhausted)\\b"
+  + "|\\b(?:reached|exceeded|exhausted)\\b[^.!?\\r\\n]{0,60}\\blimit\\b"
+  + ")",
+  "i",
+);
+const QUOTA_RESET_CUE = new RegExp(
+  "(?:\\b(?:will|to)" + WS + "+reset\\b|\\breset(?:s|ting)?:?" + WS + "+(?:in|after|at)\\b|\\btry" + WS + "+again" + WS + "+(?:in|after|later)\\b|\\bretr(?:y|ying)" + WS + "+(?:in|after|later)\\b)",
+  "i",
+);
+const QUOTA_RESET_SPAN = new RegExp(
+  "\\b(?:reset(?:s|ting)?|try" + WS + "+again|retr(?:y|ying))(?::?" + WS + "+(?:in|after))?[: \\t\\u00A0]+(" + SPAN + ")",
+  "i",
+);
+const QUOTA_RESET_ISO = new RegExp(
+  "\\b(?:reset(?:s|ting)?|try" + WS + "+again|retr(?:y|ying))(?::?" + WS + "+(?:at|after|until))?[: \\t\\u00A0]+(" + ISO + ")",
+  "i",
+);
 const QUOTA_ISO = new RegExp(ISO);
-const QUOTA_MAX = 300;
-const QUOTA_SCOPES = ["individual", "model", "account", "daily", "weekly", "hourly", "monthly", "usage", "plan", "subscription"];
-const QUOTA_HEADS = [...QUOTA_SCOPES, "quota"];
-const QUOTA_ENDINGS = ["reached.", "exceeded.", "exhausted."];
-const QUOTA_CLAUSES = ["please upgrade", "your quota will reset", "it will reset", "reset", "please try again"];
-const QUOTA_FIRST = /^(?:(?:individual|model|account|daily|weekly|hourly|monthly|usage|plan|subscription) )?(?:quota (?:reached|exceeded|exhausted)|usage limit reached)\.$/;
+const QUOTA_MAX = 500;
 
 // agy's words for a sign-in it doesn't have, or has no longer
 const SIGNED_OUT = /authentication required|unauthenticated|not (signed|logged) in|please (sign|log) in|(sign|log).?in (has )?expired|invalid_grant/i;
@@ -877,7 +893,7 @@ export namespace Agy {
     if (ms > 0 && Number.isSafeInteger(Math.round(now + ms))) {
       return now + ms;
     }
-    const at = Date.parse(QUOTA_ISO.exec(why)?.[0] ?? "");
+    const at = Date.parse(QUOTA_RESET_ISO.exec(why)?.[1] ?? QUOTA_ISO.exec(why)?.[0] ?? "");
     return at > now ? at : null;
   }
 
@@ -896,10 +912,13 @@ export namespace Agy {
   }
 
   export function quota_line(text: string): string | null {
-    if (text.length > QUOTA_MAX || !QUOTA_LINE.test(text) || !QUOTA_CLAUSE.test(text)) {
+    if (text.length > QUOTA_MAX || /[\r\n]/.test(text) || !QUOTA_PREFIX.test(text)) {
       return null;
     }
-    return text.replace(/^⚠[\uFE0E\uFE0F]?[ \t\u00A0]+/, "");
+    const body = text.replace(QUOTA_PREFIX, "");
+    const ok = (QUOTA_SUBJECT.test(body) && QUOTA_CUE.test(body))
+      || (QUOTA_LIMIT.test(body) && QUOTA_RESET_CUE.test(body));
+    return ok ? body : null;
   }
 
   export function quota_warning(text: string): string | null {
@@ -922,51 +941,10 @@ export namespace Agy {
       return false;
     }
     let body = line.slice(1);
-    if (body === "") {
-      return true;
-    }
-    if (body[0] === "\uFE0E" || body[0] === "\uFE0F") {
+    if (body !== "" && (body[0] === "\uFE0E" || body[0] === "\uFE0F")) {
       body = body.slice(1);
-      if (body === "") {
-        return true;
-      }
     }
-    if (!/^[ \t\u00A0]/.test(body)) {
-      return false;
-    }
-    body = body.replace(/^[ \t\u00A0]+/, "");
-    if (body === "") {
-      return true;
-    }
-    const low = body.toLowerCase();
-    const dot = low.indexOf(".");
-    const head = (dot < 0 ? low : low.slice(0, dot + 1)).replace(/[ \t\u00A0]+/g, " ");
-    if (dot < 0) {
-      const words = head.split(" ");
-      if (words.length === 1) {
-        return QUOTA_HEADS.some((w) => w.startsWith(words[0]));
-      }
-      const has_scope = QUOTA_SCOPES.includes(words[0]) && !(words[0] === "usage" && (words[1] === "" || "limit".startsWith(words[1])));
-      if (!has_scope && !QUOTA_HEADS.includes(words[0])) {
-        return false;
-      }
-      const r = has_scope ? words.slice(1) : words;
-      if (r[0] === "quota") {
-        return r.length === 2 ? QUOTA_ENDINGS.some((e) => e.startsWith(r[1])) : r.length === 3 && r[2] === "" && QUOTA_ENDINGS.includes(r[1]);
-      }
-      if (r[0] === "usage") {
-        if (r.length === 2) {
-          return "limit".startsWith(r[1]);
-        }
-        return r[1] === "limit" && (r.length === 3 ? "reached.".startsWith(r[2]) : r.length === 4 && r[3] === "" && r[2] === "reached.");
-      }
-      return r.length === 1 && ("quota".startsWith(r[0]) || "usage".startsWith(r[0]));
-    }
-    if (!QUOTA_FIRST.test(head.trimEnd())) {
-      return false;
-    }
-    const rest = low.slice(dot + 1).replace(/^[ \t\u00A0]+/, "").replace(/[ \t\u00A0]+/g, " ");
-    return rest === "" || QUOTA_CLAUSES.some((c) => rest.startsWith(c) || c.startsWith(rest));
+    return body === "" || /^[ \t\u00A0]/.test(body);
   }
 
   export function prompt(blocks: Block[]): unknown[] {

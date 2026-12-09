@@ -220,9 +220,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           }
           const parts_out = order.split
             ? [...(prefix === "" ? [] : [prefix]), ...warning.match(/[\r\n]|⚠|[\uFE0E\uFE0F]|[^\r\n⚠\uFE0E\uFE0F]{1,8}/g) ?? [warning]]
-            : prefix !== ""
-              ? [prefix + warning]
-              : chunks(warning);
+            : [prefix + warning];
           for (const text of parts_out) {
             update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
             await Bun.sleep(15);
