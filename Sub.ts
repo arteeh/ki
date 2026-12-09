@@ -178,8 +178,8 @@ export namespace Sub {
     const [role, memory, mcp] = [get(x, "role"), get(x, "memory"), get(x, "mcp")];
     const [raw_vendor, model, effort] = [get(role, "vendor"), get(role, "model"), get(role, "effort")];
     const ok = (y: unknown): y is string | null => y === null || typeof y === "string";
-    const vendor = raw_vendor === undefined || raw_vendor === null ? null : VENDORS.find((v) => v === raw_vendor);
-    return vendor !== undefined && ok(model) && ok(effort) && typeof memory === "boolean" && typeof mcp === "boolean" ? { role: { vendor, model, effort }, memory, mcp } : null;
+    const vendor = VENDORS.find((v) => v === raw_vendor) ?? null;
+    return ok(raw_vendor === undefined ? null : raw_vendor) && ok(model) && ok(effort) && typeof memory === "boolean" && typeof mcp === "boolean" ? { role: { vendor, model, effort }, memory, mcp } : null;
   }
 
   // the spawner's pick, with the task's vendor, model and effort; an effort

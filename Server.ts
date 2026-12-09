@@ -1067,14 +1067,16 @@ namespace Chat {
       return;
     }
     if (ev.kind === "tool" && ev.of !== undefined) {
-      run.calls.set(ev.of, { text: ev.text, tool: ev.text.split(" ", 1)[0], logged: false, started: ev.queued !== true, answered: false, n: SEQ.n++, ...Chat.mind_take(run) });
+      const text = Chat.spawn_call(chat, ev.text);
+      run.calls.set(ev.of, { text, tool: text.split(" ", 1)[0], logged: false, started: ev.queued !== true, answered: false, n: SEQ.n++, ...Chat.mind_take(run) });
     } else if (ev.kind === "mind") {
       if (ev.text.trim() !== "") {
         run.mind.push(ev.text);
       }
       Chat.all(chat, { $: "entry", agent, kind: ev.kind, text: ev.text });
     } else if (ev.kind !== "user") {
-      const { kind, text, of } = ev;
+      const { kind, of } = ev;
+      const text = kind === "tool" ? Chat.spawn_call(chat, ev.text) : ev.text;
       const mind = kind === "reply" ? Chat.mind_take(run) : {};
       const call = of === undefined ? undefined : run.calls.get(of);
       if (call !== undefined) {
@@ -1175,6 +1177,40 @@ namespace Chat {
     const mem = chat.mem;
     const why = await Memory.settle(mem, mem.count, chat.main.halt.signal);
     return why ?? Memory.view_now(mem, Memory.fitted(mem));
+  }
+
+  export function spawn_call(chat: Chat, text: string): string {
+    const m = /^(\S+) (\{[\s\S]*)$/.exec(text);
+    if (m === null || tool_name(m[1]) !== "spawn") {
+      return text;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(m[2]);
+    } catch {
+      return text;
+    }
+    if (!rec(parsed) || !Array.isArray(parsed.tasks)) {
+      return text;
+    }
+    const raw = Sub.spawns(parsed);
+    if (typeof raw === "string") {
+      return text;
+    }
+    const resolved = Sub.resolve(chat.pick, raw);
+    if (typeof resolved === "string") {
+      return text;
+    }
+    let changed = false;
+    const tasks = (parsed.tasks as unknown[]).map((t, k): unknown => {
+      const vendor = resolved[k]?.role.vendor ?? null;
+      if (!rec(t) || vendor === null || typeof t.vendor === "string") {
+        return t;
+      }
+      changed = true;
+      return { ...t, vendor };
+    });
+    return changed ? m[1] + " " + JSON.stringify({ ...parsed, tasks }) : text;
   }
 
   export async function spawn(chat: Chat, raw: Spawn[]): Promise<Done> {

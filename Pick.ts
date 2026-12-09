@@ -45,7 +45,7 @@ export type Company = "anthropic" | "openai" | "google" | "openrouter";
 
 export const VENDORS: Vendor[] = ["claude-sub", "openai-sub", "google-sub", "openrouter-api"];
 
-export const COMPANY: Record<Vendor, Company> = {
+const COMPANY: Record<Vendor, Company> = {
   "claude-sub"     : "anthropic",
   "openai-sub"     : "openai",
   "google-sub"     : "google",
@@ -127,10 +127,18 @@ export namespace Pick {
   // own list has, once it has one; OpenRouter, with zdr on, only models
   // with a Zero Data Retention endpoint
   export function build(lists: Lists, models: string[], vendors: Vendor[], zdr: boolean): Catalog {
-    return Object.fromEntries(vendors.map((v) => [v, models.filter((label) => Pick.company(label, lists) === COMPANY[v]).flatMap((label): Model[] => {
+    return Object.fromEntries(vendors.map((v) => [v, models.flatMap((label): Model[] => {
       const own = lists.own[v];
       const mine = own?.find((m) => m.label === label);
-      if (PLANS.includes(v) && own !== undefined && mine === undefined) {
+      if (PLANS.includes(v)) {
+        if (own !== undefined) {
+          if (mine === undefined) {
+            return [];
+          }
+        } else if (label.includes("/") || (Pick.routed(COMPANY[v], label, lists) === undefined && Pick.company(label, lists) !== COMPANY[v])) {
+          return [];
+        }
+      } else if (v === "openrouter-api" && !label.includes("/")) {
         return [];
       }
       const listed = mine ?? (v === "openrouter-api" ? lists.router.find((m) => m.label === label) : Pick.routed(COMPANY[v], label, lists));

@@ -3,7 +3,7 @@ import { Codex } from "./Codex.ts";
 import { Agy } from "./Agy.ts";
 import * as config from "./Config.ts";
 import { get, list, str } from "./Json.ts";
-import { COMPANY, Pick, type Company, type Listed, type Lists, type Modality, type Pick as Picked, type Stt } from "./Pick.ts";
+import { Pick, type Company, type Listed, type Lists, type Modality, type Pick as Picked, type Stt } from "./Pick.ts";
 import type { Vendor } from "./AskAI.ts";
 import { write_whole } from "./Write.ts";
 
@@ -63,11 +63,10 @@ export namespace Catalog {
 
   // A list that failed to refresh still counts: `now` keeps its last good copy.
   export function gone(was: Lists, now: Lists): string[] {
-    return config.OFFER.models.filter((label) => {
-      const c = Pick.company(label, was);
-      const has = (l: Lists) => (Object.keys(l.own) as Vendor[]).some((v) => COMPANY[v] === c && l.own[v]?.some((m) => m.label === label)) || (c === "openrouter" ? l.router.some((m) => m.label === label) : Pick.routed(c, label, l) !== undefined);
-      return has(was) && !has(now);
-    });
+    const has = (l: Lists, label: string) => label.includes("/")
+      ? l.router.some((m) => m.label === label)
+      : (Object.keys(l.own) as Vendor[]).some((v) => l.own[v]?.some((m) => m.label === label)) || (["anthropic", "openai", "google"] as const).some((c) => Pick.routed(c, label, l) !== undefined);
+    return config.OFFER.models.filter((label) => has(was, label) && !has(now, label));
   }
 
   async function json(url: string, headers: Record<string, string> = {}): Promise<unknown> {
