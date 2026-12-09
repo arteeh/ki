@@ -1,9 +1,9 @@
-import type { Block, End, Kind, Parked, Say } from "./AskAI.ts";
+import type { Block, End, Kind, Parked, Say, Vendor } from "./AskAI.ts";
 import * as config from "./Config.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
 import type { Used } from "./Memory.ts";
 import * as Names from "./Names.ts";
-import { Pick } from "./Pick.ts";
+import { Pick, VENDORS } from "./Pick.ts";
 import type { Run } from "./Run.ts";
 import type { Talk } from "./View.ts";
 
@@ -11,12 +11,14 @@ import type { Talk } from "./View.ts";
 // its own run, its log in its spawner's folder; done once it has reported,
 // never woken again
 
-export type Role = { model: string | null; effort: string | null };
+export type Role = { vendor: Vendor | null; model: string | null; effort: string | null };
 
-export type Spawn = { task: string; role: Role; memory: boolean; mcp: boolean };
+export type Spawn = { task: string; vendor: string | null; model: string | null; effort: string | null; memory: boolean; mcp: boolean };
+
+type ResolvedSpawn = { task: string; role: Role; memory: boolean; mcp: boolean };
 
 // how it runs, as its spawn had it (Memory.agent_role)
-type Spawned = Omit<Spawn, "task">;
+type Spawned = Omit<ResolvedSpawn, "task">;
 
 // starts: the app's own message that starts its turn (restarted.md), sent
 // before this log id, in that turn only, never kept in its log (#223)
@@ -56,51 +58,112 @@ const QUEUED_SHOWN = 4000;
 
 export namespace Sub {
 
-  // the models a task may name: those offered now
-  export function models(): string[] {
-    return [...new Set(Pick.models(config.OFFER.catalog, config.OFFER.vendors, config.OFFER.models).map(([, m]) => m.label))];
+  export function vendors(): Vendor[] {
+    const offered = new Set(Pick.models(config.OFFER.catalog, config.OFFER.vendors, config.OFFER.models).map(([v]) => v));
+    return VENDORS.filter((v) => offered.has(v));
+  }
+
+  // compact configured-model catalog for spawn's description, sorted
+  // deterministically so Settings drag order never busts prompt cache
+  export function catalog(): string {
+    const by_vendor = new Map<Vendor, Map<string, string[]>>();
+    for (const [v, m] of Pick.models(config.OFFER.catalog, config.OFFER.vendors, config.OFFER.models)) {
+      const levels = m.efforts.length === 0 ? "none" : m.efforts.join(", ");
+      const groups = by_vendor.get(v) ?? new Map<string, string[]>();
+      by_vendor.set(v, groups);
+      const list = groups.get(levels) ?? [];
+      if (!list.includes(m.label)) {
+        list.push(m.label);
+      }
+      groups.set(levels, list);
+    }
+    const lines: string[] = [];
+    for (const v of VENDORS) {
+      const groups = by_vendor.get(v);
+      if (groups === undefined || groups.size === 0) {
+        continue;
+      }
+      const parts = [...groups.entries()]
+        .map(([levels, labels]): [string, string] => {
+          const sorted = [...labels].sort();
+          return [sorted[0], sorted.join(", ") + " (" + levels + ")"];
+        })
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([, text]) => text);
+      lines.push("- " + v + ": " + parts.join("; "));
+    }
+    return lines.length === 0 ? "" : "\n\nConfigured models:\n" + lines.join("\n");
   }
 
   export function spawns(args: Record<string, unknown>): Spawn[] | string {
     if (Object.keys(args).some((k) => k !== "tasks")) {
-      return "Give model and effort per task, in each of tasks: { task, model?, effort?, memory?, mcp? }. Nothing started.";
+      return "Give vendor, model, and effort per task, in each of tasks: { task, vendor?, model?, effort?, memory?, mcp? }. Nothing started.";
     }
-    const models = Sub.models();
     const out: Spawn[] = [];
     for (const [k, t] of items(args.tasks).entries()) {
       const x: Record<string, unknown> = typeof t === "string" ? { task: t } : rec(t) ? t : {};
       const task = typeof x.task === "string" ? x.task.trim() : "";
-      const model = x.model === undefined ? null : text_of(x.model, "null");
-      const effort = x.effort === undefined ? null : text_of(x.effort, "null");
-      const bad = task === "" ? "no task text" : model !== null && !models.includes(model) ? "no model " + model + "; one of " + models.join(", ") : null;
-      if (bad !== null) {
-        return Sub.refused(k, task, bad);
+      const vendor = x.vendor === undefined || x.vendor === null ? null : text_of(x.vendor);
+      const model = x.model === undefined || x.model === null ? null : text_of(x.model);
+      const effort = x.effort === undefined || x.effort === null ? null : text_of(x.effort);
+      if (task === "") {
+        return Sub.refused(k, task, "no task text");
       }
-      out.push({ task, role: { model, effort }, memory: x.memory !== false, mcp: x.mcp === true });
+      out.push({ task, vendor, model, effort, memory: x.memory !== false, mcp: x.mcp === true });
     }
     return out.length === 0 ? "No tasks. Nothing started." : out;
   }
 
+  export function resolve(base: Pick, tasks: Spawn[]): ResolvedSpawn[] | string {
+    const offered = Pick.models(config.OFFER.catalog, config.OFFER.vendors, config.OFFER.models);
+    const valid_vendors = Sub.vendors();
+    const out: ResolvedSpawn[] = [];
+    for (const [k, t] of tasks.entries()) {
+      if (t.vendor !== null && t.model === null) {
+        return Sub.refused(k, t.task, "vendor requires model");
+      }
+      let role: Role;
+      let target = Pick.model(config.OFFER.catalog, base.vendor, base.model);
+      if (t.vendor === null && t.model === null) {
+        role = { vendor: null, model: null, effort: t.effort };
+      } else if (t.vendor !== null && t.model !== null) {
+        const vendor = valid_vendors.find((v) => v === t.vendor);
+        if (vendor === undefined) {
+          return Sub.refused(k, t.task, "no configured vendor " + t.vendor + (valid_vendors.length > 0 ? "; one of " + valid_vendors.join(", ") : " (no models configured)"));
+        }
+        const hit = offered.find(([v, m]) => v === vendor && m.label === t.model);
+        if (hit === undefined) {
+          const theirs = [...new Set(offered.filter(([v]) => v === vendor).map(([, m]) => m.label))].sort();
+          return Sub.refused(k, t.task, "vendor " + vendor + " does not offer model " + t.model + "; offered: " + theirs.join(", "));
+        }
+        target = hit[1];
+        role = { vendor: hit[0], model: hit[1].label, effort: t.effort };
+      } else {
+        const matches = valid_vendors.flatMap((v) => {
+          const hit = offered.find(([ov, m]) => ov === v && m.label === t.model);
+          return hit === undefined ? [] : [hit];
+        });
+        if (matches.length === 0) {
+          const all = valid_vendors.map((v) => v + ": " + [...new Set(offered.filter(([ov]) => ov === v).map(([, m]) => m.label))].sort().join(", ")).join("; ");
+          return Sub.refused(k, t.task, "no configured model " + String(t.model) + (all === "" ? " (no models configured)" : "; configured: " + all));
+        }
+        const hit = matches.length === 1 ? matches[0] : matches.find(([v]) => v === base.vendor);
+        if (hit === undefined) {
+          return Sub.refused(k, t.task, "model " + String(t.model) + " is offered by multiple vendors (" + matches.map(([v]) => v).join(", ") + "); specify vendor");
+        }
+        target = hit[1];
+        role = { vendor: hit[0], model: hit[1].label, effort: t.effort };
+      }
+      if (t.effort !== null && target !== undefined && !Pick.offers(target, t.effort)) {
+        return Sub.refused(k, t.task, Pick.no_effort(target, t.effort));
+      }
+      out.push({ task: t.task, role, memory: t.memory, mcp: t.mcp });
+    }
+    return out;
+  }
+
   export function refused(k: number, task: string, why: string): string {
     return "Task " + (k + 1) + (task === "" ? "" : " (" + JSON.stringify(task.length > 60 ? task.slice(0, 60) + "…" : task) + ")") + ": " + why + ". Nothing started.";
-  }
-
-  // each offered model's efforts, for spawn's description: sorted, so the
-  // order of the models in the picker leaves the cached tools as they were
-  export function efforts(): string {
-    const by = new Map<string, string[]>();
-    for (const [, m] of Pick.models(config.OFFER.catalog, config.OFFER.vendors, config.OFFER.models)) {
-      const levels = m.efforts.length === 0 ? "none to set" : m.efforts.join(", ");
-      by.set(levels, [...new Set([...by.get(levels) ?? [], m.label])]);
-    }
-    return [...by].map(([levels, labels]) => labels.sort().join(", ") + ": " + levels).sort().join("; ");
-  }
-
-  // why the spawner can't start a task at its effort
-  export function no_effort(base: Pick, role: Role): string | null {
-    const given = role.model === null ? base : Pick.to_model(base, role.model, config.OFFER);
-    const model = given === null ? undefined : Pick.model(config.OFFER.catalog, given.vendor, given.model);
-    return role.effort === null || model === undefined || Pick.offers(model, role.effort) ? null : Pick.no_effort(model, role.effort);
   }
 
   export function old_role(root: { i: number; kind: Kind; text: string } | undefined): Spawned | null {
@@ -108,23 +171,33 @@ export namespace Sub {
       return null;
     }
     const m = /^subagent(?: on (\S+))?(?: at effort (\S+))?( without view)?( without MCP tools)?$/.exec(root.text);
-    return m === null ? null : { role: { model: m[1] ?? null, effort: m[2] ?? null }, memory: m[3] === undefined, mcp: m[4] === undefined };
+    return m === null ? null : { role: { vendor: null, model: m[1] ?? null, effort: m[2] ?? null }, memory: m[3] === undefined, mcp: m[4] === undefined };
   }
 
   export function role(x: unknown): Spawned | null {
     const [role, memory, mcp] = [get(x, "role"), get(x, "memory"), get(x, "mcp")];
-    const [model, effort] = [get(role, "model"), get(role, "effort")];
+    const [raw_vendor, model, effort] = [get(role, "vendor"), get(role, "model"), get(role, "effort")];
     const ok = (y: unknown): y is string | null => y === null || typeof y === "string";
-    return ok(model) && ok(effort) && typeof memory === "boolean" && typeof mcp === "boolean" ? { role: { model, effort }, memory, mcp } : null;
+    const vendor = raw_vendor === undefined || raw_vendor === null ? null : VENDORS.find((v) => v === raw_vendor);
+    return vendor !== undefined && ok(model) && ok(effort) && typeof memory === "boolean" && typeof mcp === "boolean" ? { role: { vendor, model, effort }, memory, mcp } : null;
   }
 
-  // the spawner's pick, with the task's model and effort; an effort its
-  // model no longer has, its model's default; a model the task names runs
+  // the spawner's pick, with the task's vendor, model and effort; an effort
+  // its model no longer has, its model's default; a model the task names runs
   // alone, without the spawner's profile and its fallbacks
   export function pick(base: Pick, role: Role, name: string): Pick {
-    const given = role.model === null ? base : Pick.to_model(Sub.alone(base), role.model, config.OFFER);
+    let given: Pick | null;
+    if (role.model === null) {
+      given = base;
+    } else if (role.vendor !== null) {
+      const hit = Pick.models(config.OFFER.catalog, config.OFFER.vendors, config.OFFER.models).find(([v, m]) => v === role.vendor && m.label === role.model);
+      given = hit === undefined ? null : Pick.on(Sub.alone(base), hit[0], hit[1], config.OFFER.efforts, config.OFFER.catalog);
+    } else {
+      given = Pick.to_model(Sub.alone(base), role.model, config.OFFER);
+    }
     if (given === null) {
-      throw new Error(name + "'s model " + role.model + " is no longer offered; spawn another subagent.");
+      const shown = role.vendor === null ? String(role.model) : role.vendor + ":" + String(role.model);
+      throw new Error(name + "'s model " + shown + " is no longer offered; spawn another subagent.");
     }
     const model = Pick.model(config.OFFER.catalog, given.vendor, given.model);
     return role.effort === null || model === undefined ? given : Pick.on({ ...given, effort: role.effort }, given.vendor, model);

@@ -1182,12 +1182,10 @@ namespace Chat {
     return why ?? Memory.view_now(mem, Memory.fitted(mem));
   }
 
-  export async function spawn(chat: Chat, tasks: Spawn[]): Promise<Done> {
-    for (const [k, t] of tasks.entries()) {
-      const why = Sub.no_effort(chat.pick, t.role);
-      if (why !== null) {
-        return { text: Sub.refused(k, t.task, why), fail: true };
-      }
+  export async function spawn(chat: Chat, raw: Spawn[]): Promise<Done> {
+    const tasks = Sub.resolve(chat.pick, raw);
+    if (typeof tasks === "string") {
+      return { text: tasks, fail: true };
     }
     const view = tasks.some((t) => t.memory) ? await Chat.sub_view(chat) : [];
     if (typeof view === "string") {
@@ -1196,7 +1194,8 @@ namespace Chat {
     const names = tasks.map((t) => {
       const sub = Chat.sub_start(chat, t.role, t.memory, t.mcp, t.task, t.memory ? view : [], null);
       void Run.take(sub.run, { text: t.task, imgs: [] });
-      const knobs = [t.role.model, t.role.effort === null ? null : "effort " + t.role.effort, t.memory ? null : "no view"].filter((k) => k !== null);
+      const chosen = t.role.model === null ? null : t.role.vendor === null ? t.role.model : t.role.vendor + ":" + t.role.model;
+      const knobs = [chosen, t.role.effort === null ? null : "effort " + t.role.effort, t.memory ? null : "no view"].filter((k) => k !== null);
       return sub.name + (knobs.length === 0 ? "" : " (" + knobs.join(", ") + ")");
     });
     return { text: "Started " + names.join(", ") + ". Each one's report will reach you as a message when it finishes.", fail: false };

@@ -112,16 +112,17 @@ function said_show(name: unknown, message: unknown): Shown {
 
 function tasks_show(tasks: unknown): string {
   const all = list(tasks);
-  const knobs = [...new Set(all.map((t) => knobs_show(get(t, "model"), get(t, "effort"), get(t, "memory"))))].filter((k) => k !== "").map((k) => " · " + k).join("");
+  const knobs = [...new Set(all.map((t) => knobs_show(get(t, "vendor"), get(t, "model"), get(t, "effort"), get(t, "memory"))))].filter((k) => k !== "").map((k) => " · " + k).join("");
   return all.length + (all.length === 1 ? " subagent" : " subagents") + knobs;
 }
 
-function knobs_show(model: unknown, effort: unknown, memory: unknown): string {
-  return [model, effort, memory === false ? "memory: false" : null].filter((k) => typeof k === "string").join(" ");
+function knobs_show(vendor: unknown, model: unknown, effort: unknown, memory: unknown): string {
+  const chosen = typeof model === "string" ? (typeof vendor === "string" ? vendor + ":" + model : model) : typeof vendor === "string" ? vendor : null;
+  return [chosen, effort, memory === false ? "memory: false" : null].filter((k) => typeof k === "string").join(" ");
 }
 
 function task_block(t: unknown): Md.Code[] {
-  return typeof t === "string" ? text_block(t) : text_block(get(t, "task")).map((b) => ({ ...b, k: knobs_show(get(t, "model"), get(t, "effort"), get(t, "memory")) }));
+  return typeof t === "string" ? text_block(t) : text_block(get(t, "task")).map((b) => ({ ...b, k: knobs_show(get(t, "vendor"), get(t, "model"), get(t, "effort"), get(t, "memory")) }));
 }
 
 function schedule_shown(x: Input): Shown {
