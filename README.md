@@ -94,6 +94,18 @@ Be aware of the risks. Your agent will have the power to break your computer, an
 
 No: a server has one owner. Anthropic and OpenAI don't allow sharing a subscription.
 
+**How can I let Ki browse the internet?**
+
+Web search is built in. To let it really view and interact with websites, install [playwright-cli](https://github.com/microsoft/playwright-cli) on a device:
+
+```
+npm install -g @playwright/cli@latest
+playwright-cli install-browser chromium
+playwright-cli install --skills agents --global
+```
+
+Then add this line to the agent's system prompt (click the agent's name in the header): `Use playwright-cli (open --browser=chromium) to view and interact with websites.`
+
 **Coming from UniiChat?**
 
 We've accounted for some migrations from other versions (especially older versions of this fork), but too much has changed under the hood for it to be a simple `unii update`. Ask your agent to do the migration for you.
