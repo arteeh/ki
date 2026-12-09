@@ -27,7 +27,7 @@ type State = { res: Res | null; error: Fail };
 // Ki's tools whose optional arguments stay optional: OpenAI's Responses
 // schema makes a tool with no strict strict, every argument required, and a
 // model then fills one it would leave out (#207)
-const LOOSE = ["zoom", "spawn", "schedule", "view_image"];
+const LOOSE = ["zoom", "spawn", "schedule", "view_media"];
 const VIDEO_MIMES = new Set(["video/mp4", "video/webm", "video/mpeg"]);
 const MEDIA_CHUNK = 256 * 1024;
 
@@ -90,10 +90,19 @@ export namespace OpenAI {
         return item.out;
       }
       case "Back": {
-        return item.backs.map((b) => {
+        const out: unknown[] = [];
+        const extra: unknown[] = [];
+        for (const b of item.backs) {
           const output = [{ type: "input_text", text: b.out.text }, ...(b.out.imgs ?? []).map(OpenAI.image)];
-          return { type: "function_call_output", call_id: b.id, output };
-        });
+          out.push({ type: "function_call_output", call_id: b.id, output });
+          for (const m of b.out.media ?? []) {
+            extra.push(...await OpenAI.media(m, modalities, state));
+          }
+        }
+        if (extra.length > 0) {
+          out.push({ role: "user", content: [{ type: "input_text", text: "Media attached from view_media:" }, ...extra] });
+        }
+        return out;
       }
     }
   }

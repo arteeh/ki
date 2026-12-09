@@ -335,7 +335,7 @@ export namespace Codex {
     if (ask.server === "") {
       return [];
     }
-    const listed = await Agent.rpc(ask.server + "?vendor=openai-sub", signal, "tools/list", {});
+    const listed = await Agent.rpc(ask.server + "?vendor=openai-sub&model=" + encodeURIComponent(ask.model), signal, "tools/list", {});
     return listed.tools.map((t) => ({ name: t.name, info: t.description, schema: t.inputSchema }));
   }
 
@@ -438,7 +438,7 @@ export namespace Codex {
         log({ $: "Start", of: p.callId });
         fresh();
         const stop = AbortSignal.any([signal, calls.signal]);
-        const run = Agent.call(ask.server + "?vendor=openai-sub", stop, p.tool, args).catch((err: unknown) => ({ text: stop.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [] }));
+        const run = Agent.call(ask.server + "?vendor=openai-sub&model=" + encodeURIComponent(ask.model), stop, p.tool, args).catch((err: unknown) => ({ text: stop.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [] }));
         running.add(run);
         quiet();
         const out = await run.finally(() => {

@@ -13,6 +13,6 @@ A `## date` line marks each new day. Kinds: `user`, `reply`, `tool`, `echo`, `wo
 
 # Work
 
-Connected computers are listed under "Devices" (only while online). If a task needs an unlisted computer, say so in your report. Device tools (`shell`, `view_image`, `host`, `stop_job`) run on the named `device`, where relative paths resolve to your scratch folder and `~` is home. Put scratch files and git worktrees in your scratch folder, never in the user's projects (`work dir`). Never sleep or poll waiting for jobs; finish your jobs before reporting, as they end when you report.
+Connected computers are listed under "Devices" (only while online). If a task needs an unlisted computer, say so in your report. Device tools (`shell`, `view_media`, `host`, `stop_job`) run on the named `device`, where relative paths resolve to your scratch folder and `~` is home. Put scratch files and git worktrees in your scratch folder, never in the user's projects (`work dir`). Never sleep or poll waiting for jobs; finish your jobs before reporting, as they end when you report.
 
 When working in a project folder or repository, read its `AGENTS.md` if present. If the user invokes an unknown skill, look for it only in that project's `.agents/skills/`.

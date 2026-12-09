@@ -1,15 +1,18 @@
-import type { Block } from "./AskAI.ts";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { Block, Media } from "./AskAI.ts";
 import type { Out } from "./Agent.ts";
 import { Agy, type Hand } from "./Agy.ts";
 import * as config from "./Config.ts";
 import { INT, JOB, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
 import { clip_page } from "./Clip.ts";
 import { Mcp, NAME_MOST, type Held, type Servers } from "./Mcp.ts";
-import { Memory } from "./Memory.ts";
+import { Memory, type Room } from "./Memory.ts";
+import { Pick as Picks } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import { Team } from "./Team.ts";
 import * as Timer from "./Timer.ts";
-import { PING, type BgJob, type Slash } from "./View.ts";
+import { media_name, PING, type BgJob, type Slash } from "./View.ts";
 import { Sub, type Spawn } from "./Sub.ts";
 import { err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
@@ -74,7 +77,10 @@ export type Tools = {
   owner   : (who: string) => Seat | undefined;
   // the tools last left out of an agent's list for their names' length
   short   : Map<string, string>;
+  views   : Map<string, Set<string>>;
 };
+
+type ViewSlot = { tools: Tools; who: string; accept: string[]; open: boolean; media: Media | null; busy: boolean };
 
 const GRACE = 3 * PING;
 
@@ -82,6 +88,8 @@ const CHATS = new Map<string, Tools>();
 let HTTP: ReturnType<typeof Bun.serve> | null = null;
 
 const RUNNING = new Map<string, Set<AbortController>>();
+const VIEW_DIR = config.DIR + "/tmp/view";
+const VIEW_SLOTS = new Map<string, ViewSlot>();
 const SESSION = "mcp-session-id";
 
 
@@ -132,7 +140,7 @@ export namespace Tools {
     const url = Tools.base() + key + "/";
     const run = (device: string, job: Job, signal: AbortSignal) => Tools.job(tools, device, job, signal, crypto.randomUUID());
     const mcp = Mcp.servers((text) => hub.note(text), run, (device) => Tools.live(tools.devices.get(device)), () => hub.off());
-    const tools: Tools = { devices: new Map(), seats: new Map(), mcp, held: new Map(), left: false, key, url, hub, owner: () => undefined, short: new Map() };
+    const tools: Tools = { devices: new Map(), seats: new Map(), mcp, held: new Map(), left: false, key, url, hub, owner: () => undefined, short: new Map(), views: new Map() };
     CHATS.set(key, tools);
     return tools;
   }
@@ -265,6 +273,7 @@ export namespace Tools {
     const prefix = url.searchParams.get("prefix") ?? "";
     const drop = url.searchParams.get("drop") ?? "";
     const vendor = url.searchParams.get("vendor") ?? "";
+    const model = url.searchParams.get("model") ?? "";
     const input = Number(url.searchParams.get("input")) || Infinity;
     const hand = Agy.hand(url.searchParams.get("hand") ?? "", url.pathname);
     const tools = CHATS.get(key);
@@ -294,7 +303,7 @@ export namespace Tools {
         return new Response(null, { status: 202 });
       }
       const no = { error: { code: -32601, message: "no method " + String(method) } };
-      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hand, vendor, input).then(
+      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hand, vendor, model, input).then(
         (result) => (result === null ? no : { result }),
         (err: unknown) => ({ error: { code: -32603, message: err_why(err) } }),
       );
@@ -311,7 +320,7 @@ export namespace Tools {
   // in the same NAME_MOST characters (#190); drop: an argument the caller
   // adds to every call of its own (Antigravity's toolSummary); hand: where
   // a tool's images go instead of its result (Antigravity's, #264)
-  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hand?: Hand, vendor = "", input = Infinity): Promise<object | null> {
+  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hand?: Hand, vendor = "", model = "", input = Infinity): Promise<object | null> {
     switch (method) {
       case "initialize": {
         const protocolVersion = params.protocolVersion ?? "2025-06-18";
@@ -335,7 +344,7 @@ export namespace Tools {
         const mcp = has || tools.seats.get(who)?.mcp === false ? null : Mcp.find(Tools.held(tools, who), name);
         Mcp.used(tools.mcp);
         const no: Out = { text: "No tool " + name + ".", fail: true };
-        const out = has ? await Tools.call(tools, who, name, args, signal, id) : mcp !== null ? await Mcp.call(tools.mcp, mcp, name, args, signal) : no;
+        const out = has ? await Tools.call(tools, who, name, args, signal, id, vendor, model) : mcp !== null ? await Mcp.call(tools.mcp, mcp, name, args, signal) : no;
         let imgs = out.imgs ?? [];
         if (imgs.length > 0 && vendor === "claude-sub") {
           if (name === "zoom") {
@@ -349,7 +358,9 @@ export namespace Tools {
         const note = imgs.length === 0 || hand === undefined ? null : await hand(name, imgs, signal);
         const text = note === null ? out.text : out.text === "" ? note : out.text + "\n" + note;
         const parts = note === null ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
-        return { content: [{ type: "text", text }, ...parts], isError: out.fail };
+        const media = out.media ?? [];
+        const meta = vendor === "openrouter-api" && media.length > 0 ? { _meta: { media } } : {};
+        return { content: [{ type: "text", text }, ...parts], isError: out.fail, ...meta };
       }
       case "ping": {
         return {};
@@ -376,12 +387,106 @@ export namespace Tools {
   export function unseat(tools: Tools, who: string): void {
     tools.seats.delete(who);
     tools.short.delete(who);
+    Tools.views_clear(tools, who);
   }
 
   export function list(sub = false, vendor = ""): Spec[] {
     const note = Limit.media_note(vendor);
-    const kit = note === "" ? KIT : KIT.map((t) => (t.name === "view_image" ? { ...t, info: t.info + note } : t));
+    const kit = note === "" ? KIT : KIT.map((t) => (t.name === "view_media" ? { ...t, info: t.info + note } : t));
     return sub ? [...OWN, ...kit] : [...OWN, ...boss(), ...kit];
+  }
+
+  export function media_accept(vendor: string, model: string): string[] {
+    if (vendor === "openrouter-api") {
+      const mods = Picks.modalities({ vendor: "openrouter-api", model, effort: "", speed: "" }, config.OFFER.catalog);
+      return [
+        ...(mods.includes("video") ? ["video/mp4", "video/webm", "video/mpeg", "video/quicktime"] : []),
+        ...(mods.includes("audio") ? ["audio/wav", "audio/mpeg"] : []),
+        ...(mods.includes("file") ? ["application/pdf"] : []),
+      ];
+    }
+    return [];
+  }
+
+  export function sweep_views(): void {
+    fs.rmSync(VIEW_DIR, { recursive: true, force: true });
+  }
+
+  export function views_clear(tools: Tools, who: string): void {
+    const files = tools.views.get(who);
+    tools.views.delete(who);
+    if (files !== undefined) {
+      for (const file of files) {
+        fs.rmSync(file, { force: true });
+      }
+    }
+  }
+
+  export function view_open(tools: Tools, who: string, accept: string[]): { token: string; slot: ViewSlot } {
+    const token = crypto.randomUUID();
+    const slot: ViewSlot = { tools, who, accept, open: true, media: null, busy: false };
+    VIEW_SLOTS.set(token, slot);
+    return { token, slot };
+  }
+
+  export function view_close(token: string): void {
+    const slot = VIEW_SLOTS.get(token);
+    if (slot !== undefined) {
+      slot.open = false;
+      VIEW_SLOTS.delete(token);
+    }
+  }
+
+  export async function view_save(token: string, body: ReadableStream<Uint8Array>, file: string, type: string, kind: string, ext: string, room: Room): Promise<{ ok: true; size: number } | { error: string }> {
+    const slot = VIEW_SLOTS.get(token);
+    if (slot === undefined || !slot.open || slot.busy || slot.media !== null) {
+      room.end();
+      return { error: "Upload slot closed." };
+    }
+    if ((kind !== "video" && kind !== "audio" && kind !== "file") || !slot.accept.includes(type) || !/^[a-z0-9]{1,10}$/.test(ext)) {
+      room.end();
+      return { error: "Unsupported media type." };
+    }
+    slot.busy = true;
+    fs.mkdirSync(VIEW_DIR, { recursive: true, mode: 0o700 });
+    const tmp = VIEW_DIR + "/" + crypto.randomUUID() + "." + ext;
+    const out = await fs.promises.open(tmp, "wx");
+    const reader = body.getReader();
+    let [size, done] = [0, false];
+    try {
+      for (let got = await reader.read(); !got.done; got = await reader.read()) {
+        const piece = got.value;
+        size += piece.length;
+        const why = room.take(piece.length);
+        if (why !== null) {
+          return { error: why };
+        }
+        await out.write(piece);
+        room.wrote(piece.length);
+      }
+      await out.close();
+      if (size === 0) {
+        return { error: "File is empty." };
+      }
+      if (!slot.open || !slot.tools.held.has(slot.who)) {
+        return { error: "Turn ended." };
+      }
+      const held = slot.tools.views.get(slot.who) ?? new Set<string>();
+      held.add(tmp);
+      slot.tools.views.set(slot.who, held);
+      slot.media = { path: tmp, name: media_name(file) || path.basename(tmp), type, kind };
+      done = true;
+      return { ok: true, size };
+    } catch (err) {
+      return { error: err_why(err) };
+    } finally {
+      room.end();
+      await out.close().catch(() => {});
+      reader.cancel().catch(() => {});
+      if (!done) {
+        fs.rmSync(tmp, { force: true });
+      }
+    }
   }
 
   export function off(tools: Tools): string[] {
@@ -395,7 +500,7 @@ export namespace Tools {
     }
   }
 
-  export async function call(tools: Tools, who: string, name: string, args: Record<string, unknown>, signal: AbortSignal, id: string): Promise<Out> {
+  export async function call(tools: Tools, who: string, name: string, args: Record<string, unknown>, signal: AbortSignal, id: string, vendor = "", model = ""): Promise<Out> {
     const seat = tools.seats.get(who);
     if (seat === undefined) {
       return { text: "No agent " + who + ".", fail: true };
@@ -466,6 +571,31 @@ export namespace Tools {
       }
       case "stop": {
         return seat.subs === null ? { text: "A subagent stops none.", fail: true } : await seat.subs.stop(text_of(args.name), args.why === undefined ? "" : text_of(args.why, "null"));
+      }
+      case "view_media": {
+        const accept = Tools.media_accept(vendor, model);
+        const route = model === "" ? vendor || "current model" : model + (vendor === "" ? "" : " on " + vendor);
+        const opened = accept.length === 0 ? null : Tools.view_open(tools, who, accept);
+        try {
+          const { device, ...rest } = args;
+          const input = { ...rest, accept, route, ...(opened === null ? {} : { upload: opened.token }) };
+          const out = await Tools.job(tools, String(device), { name, input, cwd: who }, signal, id);
+          if (opened !== null) {
+            opened.slot.open = false;
+            if (!out.fail && opened.slot.media !== null) {
+              return { ...out, media: [opened.slot.media] };
+            }
+            if (opened.slot.media !== null) {
+              tools.views.get(who)?.delete(opened.slot.media.path);
+              fs.rmSync(opened.slot.media.path, { force: true });
+            }
+          }
+          return out;
+        } finally {
+          if (opened !== null) {
+            Tools.view_close(opened.token);
+          }
+        }
       }
       default: {
         const { device, ...input } = args;
@@ -692,6 +822,7 @@ export namespace Tools {
     if (all !== undefined) {
       Mcp.free(tools.mcp, all);
     }
+    Tools.views_clear(tools, who);
   }
 
   // the servers who's turn holds, else the ones on now

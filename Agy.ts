@@ -236,8 +236,8 @@ export namespace Agy {
 
   // Ki's MCP server for a call: its tools named as agy names them, agy's
   // toolSummary left out, their images handed to the call (Hand)
-  export function mcp(server: string, hand: string): string {
-    return server + "?" + new URLSearchParams({ prefix: "mcp_" + MCP + "_", drop: SUMMARY, hand, vendor: "google-sub" }).toString();
+  export function mcp(server: string, hand: string, model: string): string {
+    return server + "?" + new URLSearchParams({ prefix: "mcp_" + MCP + "_", drop: SUMMARY, hand, vendor: "google-sub", model }).toString();
   }
 
   export function hand(key: string, route: string): Hand | undefined {
@@ -405,7 +405,7 @@ export namespace Agy {
     const key = crypto.randomUUID();
     let s: Session | null = null;
     try {
-      s = await Agy.open(system, ask.server === "" ? "" : Agy.mcp(ask.server, key), ask.searches, (m) => {
+      s = await Agy.open(system, ask.server === "" ? "" : Agy.mcp(ask.server, key, ask.model), ask.searches, (m) => {
         Agy.update(t, m);
         arm(IDLE);
       }, undefined, halted);

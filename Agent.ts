@@ -1,4 +1,4 @@
-import { AskAI, type Ask, type Block, type Flight, type Try, type End, type Event, type Img, type Kind } from "./AskAI.ts";
+import { AskAI, type Ask, type Block, type Flight, type Try, type End, type Event, type Img, type Kind, type Media } from "./AskAI.ts";
 import { OpenAI, type MediaCache } from "./OpenAI.ts";
 import { Limit } from "./Limit.ts";
 import { live_push, type At, type Live } from "./View.ts";
@@ -7,7 +7,7 @@ import * as config from "./Config.ts";
 import { err_why } from "./Err.ts";
 import { get } from "./Json.ts";
 
-export type Out = { text: string; fail: boolean; imgs?: Img[] };
+export type Out = { text: string; fail: boolean; imgs?: Img[]; media?: Media[] };
 
 export type Tool = Spec;
 
@@ -54,7 +54,7 @@ type Part = { type: string; text?: string; mimeType?: string; data?: string };
 
 type Listed = { tools: { name: string; description: string; inputSchema: object }[] };
 
-type Called = { content: Part[]; isError?: boolean };
+type Called = { content: Part[]; isError?: boolean; _meta?: { media?: Media[] } };
 
 type Rpc = { "tools/list": Listed; "tools/call": Called };
 
@@ -437,7 +437,7 @@ export namespace Agent {
       return { text: "The input is not a JSON object.", fail: true };
     }
     try {
-      const out = await Agent.call(run.ask.server + "?vendor=" + run.ask.vendor, run.abort.signal, use.name, use.input);
+      const out = await Agent.call(run.ask.server + "?vendor=" + run.ask.vendor + "&model=" + encodeURIComponent(run.ask.model), run.abort.signal, use.name, use.input);
       return { ...out, text: out.text || "(no output)" };
     } catch (err) {
       const why = run.abort.signal.aborted ? "(stopped)" : err_why(err);
@@ -449,14 +449,15 @@ export namespace Agent {
     if (run.ask.server === "") {
       return [];
     }
-    const list = await Agent.rpc(run.ask.server + "?vendor=" + run.ask.vendor, run.abort.signal, "tools/list", {});
+    const list = await Agent.rpc(run.ask.server + "?vendor=" + run.ask.vendor + "&model=" + encodeURIComponent(run.ask.model), run.abort.signal, "tools/list", {});
     return list.tools.map((t) => ({ name: t.name, info: t.description, schema: t.inputSchema }));
   }
 
   export async function call(server: string, signal: AbortSignal, name: string, input: unknown): Promise<Out> {
     const res = await Agent.rpc(server, signal, "tools/call", { name, arguments: input });
     const imgs = res.content.flatMap((part) => (part.type === "image" ? [{ type: part.mimeType ?? "", data: part.data ?? "" }] : []));
-    return { text: AskAI.show(res.content), fail: res.isError === true, imgs };
+    const media = res._meta?.media ?? [];
+    return { text: AskAI.show(res.content), fail: res.isError === true, imgs, ...(media.length > 0 ? { media } : {}) };
   }
 
   export async function rpc<M extends keyof Rpc>(server: string, signal: AbortSignal, method: M, params: unknown): Promise<Rpc[M]> {

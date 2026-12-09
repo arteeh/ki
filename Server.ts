@@ -3016,6 +3016,17 @@ namespace Main {
         const suffix = !MEDIA.has(ext) && clean !== "" ? "?name=" + media_query_name(clean) : "";
         return Response.json({ ...out, url: "/media/" + to.id + "/" + out.name + suffix });
       }
+      case "/api/view": {
+        if (req.method !== "POST" || req.body === null) {
+          return new Response("a file is posted", { status: 405 });
+        }
+        const q = new URL(req.url).searchParams;
+        const file = q.get("name") ?? "";
+        const size = req.headers.get("content-length");
+        const room = Main.room(file, size === null ? null : Number(size), null);
+        const out = typeof room === "string" ? { error: room } : await Tools.view_save(q.get("token") ?? "", req.body, file, q.get("type") ?? "", q.get("kind") ?? "", q.get("ext") ?? "", room);
+        return Response.json(out, { status: "error" in out ? 400 : 200 });
+      }
     }
     if (p.startsWith("/media/")) {
       return Main.media(Main.stored(p), req);
@@ -3025,16 +3036,16 @@ namespace Main {
     return file === null ? new Response("not found", { status: 404 }) : new Response(Bun.file(file), { headers: keep });
   }
 
-  export function room(file: string, size: number | null): Room | string {
+  export function room(file: string, size: number | null, max: number | null = config.MEDIA_MAX): Room | string {
     const free = () => {
       const disk = fs.statfsSync(config.DIR);
       return disk.bavail * disk.bsize - SPARE - held;
     };
-    const cap = file + " is over the media store's " + Math.round(config.MEDIA_MAX / 2 ** 20) + " MB (config media_mb).";
+    const cap = max === null ? "" : file + " is over the media store's " + Math.round(max / 2 ** 20) + " MB (config media_mb).";
     if (size !== null && !(size >= 0)) {
       return "An upload says no size it can have.";
     }
-    if (size !== null && size > config.MEDIA_MAX) {
+    if (max !== null && size !== null && size > max) {
       return cap;
     }
     if (size !== null && size > free()) {
@@ -3044,7 +3055,8 @@ namespace Main {
     held += mine;
     return {
       take(n) {
-        if (got + n > (size ?? config.MEDIA_MAX)) {
+        const lim = size ?? max;
+        if (lim !== null && got + n > lim) {
           return size === null ? cap : file + " is longer than its upload said.";
         }
         if (size === null && n > free()) {
@@ -3146,6 +3158,7 @@ namespace Main {
   export async function start(port: number): Promise<void> {
     Reap.start();
     await Main.lock();
+    Tools.sweep_views();
     const older = config.config_older();
     if (older !== null) {
       throw new Error(older);

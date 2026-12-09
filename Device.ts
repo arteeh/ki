@@ -9,7 +9,7 @@ import { Mcp } from "./Mcp.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, text_of } from "./Json.ts";
 import * as Service from "./Service.ts";
-import { FRAME, media_kind, PING, QUIT, RETRY, SLOW, TICK, WIRE, type Server } from "./View.ts";
+import { bytes_label, FRAME, image_kind, MEDIA_HEAD, media_detect, media_kind, media_unsupported, PING, QUIT, RETRY, SLOW, TICK, WIRE, type Server } from "./View.ts";
 
 const LOCAL = process.platform === "darwin" ? child.spawnSync("scutil", ["--get", "LocalHostName"]).stdout?.toString().trim() : "";
 const HOST  = LOCAL || os.hostname();
@@ -178,6 +178,9 @@ function run_job(job: Job, url: string, token: string, signal: AbortSignal): Pro
   if (job.name === "host") {
     return host(job, url, token, signal);
   }
+  if (job.name === "view_media") {
+    return view_media(job, url, token, signal);
+  }
   if (job.name === "mcp") {
     return Mcp.here(job.input, signal).catch((err: unknown) => ({ text: err_why(err), fail: true }));
   }
@@ -187,6 +190,64 @@ function run_job(job: Job, url: string, token: string, signal: AbortSignal): Pro
 function on_stop(stop: () => void): void {
   for (const sig of Service.STOP_SIGNALS) {
     process.on(sig, stop);
+  }
+}
+
+async function view_media(job: Job, url: string, token: string, signal: AbortSignal): Promise<Out> {
+  if (signal.aborted) {
+    return { text: "Stopped.", fail: true };
+  }
+  const cwd = Machine.agent_dir(job.cwd);
+  const shown = text_of(job.input.path);
+  const file = Machine.at(cwd, shown);
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  if (stat === undefined || !stat.isFile()) {
+    return { text: stat === undefined ? "No file " + shown + "." : shown + " is not a file.", fail: true };
+  }
+  let head: Buffer;
+  try {
+    head = Machine.head(file, MEDIA_HEAD);
+  } catch (err) {
+    return { text: err_why(err), fail: true };
+  }
+  const img = image_kind(head);
+  if (img !== null) {
+    try {
+      const data = fs.readFileSync(file);
+      const out = await Machine.image(data, img, Machine.side(job.input.max_side));
+      return out ?? { text: "Not a readable " + img + " (" + data.length + " bytes).", fail: true };
+    } catch (err) {
+      return { text: err_why(err), fail: true };
+    }
+  }
+  const info = media_detect(head, file);
+  if (info === null) {
+    return { text: "Not a supported image or media file (images: png, jpeg, gif, webp; video: mp4, webm, mpeg, mov; audio: wav, mp3, ogg, m4a; file: pdf).", fail: true };
+  }
+  const accept = Array.isArray(job.input.accept) ? job.input.accept.map(String) : [];
+  const route = text_of(job.input.route, "current model");
+  if (!accept.includes(info.type)) {
+    return { text: media_unsupported(info.kind, info.type, accept, route), fail: true };
+  }
+  if (stat.size === 0) {
+    return { text: shown + " is empty (0 bytes).", fail: true };
+  }
+  const upload = text_of(job.input.upload);
+  if (upload === "") {
+    return { text: "No upload slot for view_media.", fail: true };
+  }
+  const q = new URLSearchParams({ token: upload, name: path.basename(file), type: info.type, kind: info.kind, ext: info.ext });
+  try {
+    const res = await fetch(url + "/api/view?" + q.toString(), { method: "POST", headers: Client.auth(token), body: Bun.file(file), signal });
+    const out: unknown = await res.json().catch(() => null);
+    if (res.ok && typeof out === "object" && out !== null && "ok" in out && out.ok === true) {
+      const size = "size" in out && typeof out.size === "number" ? out.size : stat.size;
+      return { text: "[" + info.kind + " " + info.type + ", " + bytes_label(size) + "]", fail: false };
+    }
+    const err = typeof out === "object" && out !== null && "error" in out && typeof out.error === "string" ? out.error : "HTTP " + res.status;
+    return { text: err, fail: true };
+  } catch (err) {
+    return { text: signal.aborted ? "Stopped." : "Can't reach the server: " + err_why(err), fail: true };
   }
 }
 

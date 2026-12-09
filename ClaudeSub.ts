@@ -203,12 +203,12 @@ export namespace ClaudeSub {
     };
   }
 
-  export function mcp(server: string, input: number): Parameters<Query["setMcpServers"]>[0] {
-    return server ? { [MCP]: { type: "http", url: ClaudeSub.url(server, input), alwaysLoad: true, timeout: OUTLASTS_CLAUDE_CODES_MCP_TIMEOUT } } : {};
+  export function mcp(server: string, input: number, model: string): Parameters<Query["setMcpServers"]>[0] {
+    return server ? { [MCP]: { type: "http", url: ClaudeSub.url(server, input, model), alwaysLoad: true, timeout: OUTLASTS_CLAUDE_CODES_MCP_TIMEOUT } } : {};
   }
 
-  export function url(server: string, input: number): string {
-    return server + "?prefix=mcp__" + MCP + "__&vendor=claude-sub&input=" + input;
+  export function url(server: string, input: number, model: string): string {
+    return server + "?prefix=mcp__" + MCP + "__&vendor=claude-sub&model=" + encodeURIComponent(model) + "&input=" + input;
   }
 
 
@@ -292,11 +292,11 @@ export namespace ClaudeSub {
     return next;
   }
 
-  export async function connect(code: Code, server: string, input: number, signal: AbortSignal): Promise<string | null> {
+  export async function connect(code: Code, server: string, input: number, model: string, signal: AbortSignal): Promise<string | null> {
     if (server === "") {
       return null;
     }
-    const out = await Agent.unless_stopped(code.q.setMcpServers(ClaudeSub.mcp(server, input)), signal);
+    const out = await Agent.unless_stopped(code.q.setMcpServers(ClaudeSub.mcp(server, input, model)), signal);
     const err = out?.errors?.ki;
     return err === undefined ? null : "claude-sub couldn't reach Ki's tools: " + err;
   }
@@ -350,7 +350,7 @@ export namespace ClaudeSub {
             return {};
           }
           code = ClaudeSub.start(sdk, bin, ask, held);
-          const fail = await ClaudeSub.connect(code, ask.server, input_tokens, signal);
+          const fail = await ClaudeSub.connect(code, ask.server, input_tokens, ask.model, signal);
           if (fail !== null) {
             return { text: fail, stop: "down" };
           }

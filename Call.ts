@@ -17,7 +17,7 @@ const THEIRS = /^(?:([A-Za-z0-9-]+)_)?([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*)__(.+)$/
 
 const READS = new Map<string, (x: Input) => Shown>([
   ["shell",      (x) => ({ head: text_of(x.command), blocks: [] })],
-  ["view_image", (x) => ({ head: text_of(x.path), blocks: [] })],
+  ["view_media", (x) => ({ head: text_of(x.path), blocks: [] })],
   ["zoom",       (x) => ({ head: (typeof x.agent === "string" && x.agent.trim() !== "" ? x.agent.trim() + " " : "") + msg_show(x.id, x.n) + (x.at === undefined ? "" : " from char " + text_of(x.at, "null")), blocks: [] })],
   ["spawn",      (x) => ({ head: tasks_show(x.tasks), blocks: list(x.tasks).flatMap(task_block) })],
   ["tell",       (x) => said_show(x.name, x.message)],
@@ -26,6 +26,7 @@ const READS = new Map<string, (x: Input) => Shown>([
   ["web_search", (x) => (typeof x.type === "string" ? search_shown(x) : input_shown(x))],
   ["schedule",   schedule_shown],
   // history-only renderers for removed tools
+  ["view_image", (x) => ({ head: text_of(x.path), blocks: [] })],
   ["read",       (x) => ({ head: text_of(x.path) + lines_show(x.offset, x.limit), blocks: [] })],
   ["write",      (x) => ({ head: text_of(x.path), blocks: text_block(x.content) })],
   ["view_video", (x) => ({ head: text_of(x.path) + range_show(x.start, x.end, x.unit) + (x.step === undefined ? "" : " every " + text_of(x.step, "null")), blocks: [] })],

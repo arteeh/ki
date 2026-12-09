@@ -18,13 +18,14 @@ const KIND: Record<Kind, Look> = {
 const TOOL: Record<string, string> = {
   zoom       : "🔍",
   shell      : "⌨️",
-  view_image : "🖼️",
+  view_media : "🖼️",
   schedule   : "⏰",
   spawn      : "🐣",
   tell       : "💬",
   stop       : "✋",
   stop_job   : "✋",
   // history-only glyphs for removed tools
+  view_image : "🖼️",
   read       : "📖",
   write      : "📄",
   edit       : "📝",

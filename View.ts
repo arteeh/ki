@@ -1,7 +1,7 @@
 import type { Again, Kind, Parked, Vendor } from "./AskAI.ts";
 import * as Call from "./Call.ts";
 import * as Md from "./Md.ts";
-import { type Catalog, type Efforts, type Fall, type Move, Pick } from "./Pick.ts";
+import { type Catalog, type Efforts, type Fall, type Modality, type Move, Pick } from "./Pick.ts";
 import { WHO } from "./Theme.ts";
 import type { Timer } from "./Timer.ts";
 import type { Bg, Job } from "./Machine.ts";
@@ -234,7 +234,7 @@ export type Choice = { text: string; to: string; move: Move; here: boolean; vend
 
 export const TURN = "the main turn";
 
-export const WIRE = 11;
+export const WIRE = 12;
 
 export const PING  = 10000;
 export const RETRY = 1000;
@@ -271,8 +271,102 @@ const MARKS: Array<[string, number, string]> = [
   ["image/gif", 0, "GIF8"],
   ["image/webp", 8, "WEBP"],
 ];
-export const HEAD   = 12;
-export const IMAGES = "Images are png, jpeg, gif or webp.";
+export const HEAD       = 12;
+export const MEDIA_HEAD = 64;
+export const IMAGES     = "Images are png, jpeg, gif or webp.";
+
+export type MediaInfo = { kind: Modality; type: string; ext: string };
+
+const MEDIA_EXT: ReadonlyMap<string, MediaInfo> = new Map([
+  ["mp4",  { kind: "video", type: "video/mp4",       ext: "mp4"  }],
+  ["m4v",  { kind: "video", type: "video/mp4",       ext: "mp4"  }],
+  ["webm", { kind: "video", type: "video/webm",      ext: "webm" }],
+  ["mpeg", { kind: "video", type: "video/mpeg",      ext: "mpeg" }],
+  ["mpg",  { kind: "video", type: "video/mpeg",      ext: "mpeg" }],
+  ["mov",  { kind: "video", type: "video/quicktime", ext: "mov"  }],
+  ["wav",  { kind: "audio", type: "audio/wav",       ext: "wav"  }],
+  ["mp3",  { kind: "audio", type: "audio/mpeg",      ext: "mp3"  }],
+  ["ogg",  { kind: "audio", type: "audio/ogg",       ext: "ogg"  }],
+  ["oga",  { kind: "audio", type: "audio/ogg",       ext: "ogg"  }],
+  ["m4a",  { kind: "audio", type: "audio/mp4",       ext: "m4a"  }],
+  ["flac", { kind: "audio", type: "audio/flac",      ext: "flac" }],
+  ["aac",  { kind: "audio", type: "audio/aac",       ext: "aac"  }],
+  ["pdf",  { kind: "file",  type: "application/pdf", ext: "pdf"  }],
+]);
+
+const MIME_LABEL: Record<string, string> = {
+  "video/mp4"       : "mp4",
+  "video/webm"      : "webm",
+  "video/mpeg"      : "mpeg",
+  "video/quicktime" : "mov",
+  "audio/wav"       : "wav",
+  "audio/mpeg"      : "mp3",
+  "audio/ogg"       : "ogg",
+  "audio/mp4"       : "m4a",
+  "application/pdf" : "pdf",
+};
+
+function mime_kind(type: string): Modality | null {
+  return type === "application/pdf" ? "file" : type.startsWith("video/") ? "video" : type.startsWith("audio/") ? "audio" : null;
+}
+
+export function media_detect(head: Uint8Array, file: string): MediaInfo | null {
+  const text = String.fromCharCode(...head.subarray(0, MEDIA_HEAD));
+  const dot = file.lastIndexOf(".");
+  const ext = dot < 0 ? "" : file.slice(dot + 1).toLowerCase();
+  if (text.startsWith("%PDF-")) {
+    return { kind: "file", type: "application/pdf", ext: "pdf" };
+  }
+  if (text.startsWith("RIFF") && text.slice(8, 12) === "WAVE") {
+    return { kind: "audio", type: "audio/wav", ext: "wav" };
+  }
+  if (text.startsWith("OggS")) {
+    return { kind: "audio", type: "audio/ogg", ext: "ogg" };
+  }
+  if (text.startsWith("fLaC")) {
+    return { kind: "audio", type: "audio/flac", ext: "flac" };
+  }
+  if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3 && text.toLowerCase().includes("webm")) {
+    return { kind: "video", type: "video/webm", ext: "webm" };
+  }
+  if (head.length >= 12 && text.slice(4, 8) === "ftyp") {
+    const brand = text.slice(8, 12);
+    if (brand === "qt  " || ext === "mov") {
+      return { kind: "video", type: "video/quicktime", ext: "mov" };
+    }
+    if (brand === "M4A " || brand === "M4B " || ext === "m4a") {
+      return { kind: "audio", type: "audio/mp4", ext: "m4a" };
+    }
+    return { kind: "video", type: "video/mp4", ext: "mp4" };
+  }
+  if (text.startsWith("ID3") || (head.length >= 2 && head[0] === 0xff && (head[1] & 0xe0) === 0xe0 && (head[1] & 0x06) === 0x02 && (head[1] & 0x18) !== 0x08)) {
+    return { kind: "audio", type: "audio/mpeg", ext: "mp3" };
+  }
+  if (head.length >= 4 && head[0] === 0x00 && head[1] === 0x00 && head[2] === 0x01 && (head[3] === 0xba || head[3] === 0xb3)) {
+    return { kind: "video", type: "video/mpeg", ext: "mpeg" };
+  }
+  return MEDIA_EXT.get(ext) ?? null;
+}
+
+export function media_unsupported(kind: Modality, type: string, accept: string[], route: string): string {
+  const same = accept.filter((t) => mime_kind(t) === kind);
+  if (same.length > 0) {
+    const list = same.map((t) => MIME_LABEL[t] ?? t).join(", ");
+    const how = kind === "video" ? "Convert it with ffmpeg via shell, or extract frames with ffmpeg and inspect them with view_media." : "Convert it via shell (e.g. ffmpeg) or inspect/transcribe it via shell.";
+    return "This route (" + route + ") does not accept " + type + " natively (supported " + kind + ": " + list + "). " + how;
+  }
+  if (kind === "video") {
+    return "The active model (" + route + ") does not accept video natively. Inspect it via shell instead (e.g. extract frames with ffmpeg and inspect them with view_media).";
+  }
+  if (kind === "audio") {
+    return "The active model (" + route + ") does not accept audio natively. Inspect or transcribe it via shell instead.";
+  }
+  return "The active model (" + route + ") does not accept PDF files natively. Extract text or render pages via shell instead (e.g. pdftotext or pdftoppm + view_media).";
+}
+
+export function bytes_label(n: number): string {
+  return n >= 2 ** 20 ? (n / 2 ** 20).toFixed(1) + " MB" : n >= 1024 ? (n / 1024).toFixed(1) + " KB" : n + " B";
+}
 
 export const MEDIA = Md.MEDIA;
 const MEDIA_AS = Md.MEDIA_AS;

@@ -6,7 +6,7 @@ import type { Out } from "./Agent.ts";
 import { CAP, clip } from "./Clip.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, list as listed, text_of } from "./Json.ts";
-import { FIT, HEAD, image_kind, MOVED, PIXELS } from "./View.ts";
+import { FIT, HEAD, MOVED, PIXELS } from "./View.ts";
 import { command } from "./Service.ts";
 import { Win, type WinJob } from "./Win.ts";
 import { write_whole } from "./Write.ts";
@@ -109,7 +109,7 @@ const WAIT = 60;
 
 export const TOOLS: Spec[] = [
   spec("shell", "Run a command via $SHELL -c (new shell per call; stdout+stderr merged, previewed up to " + CAP + " chars keeping head and tail with the full output saved to a log file when truncated, ending with exit code and duration). Waits up to timeout s; if still running, moves to a background job (returns partial output, pid, log path; reports back when finished; persists if turn stops). Run builds/tests normally without sleeping or polling; detach (& with its own log file) only servers that never exit.", { command: STR, timeout: { type: "integer", minimum: TIMEOUT_MIN, description: "Seconds to wait (>= " + TIMEOUT_MIN + ", default " + WAIT + ") before moving to background." } }, ["command"]),
-  spec("view_image", "Inspect an image file (png, jpeg, gif first frame, webp), scaled to fit " + FIT + " px by default or max_side px when given.", { path: STR, max_side: INT }, ["path"]),
+  spec("view_media", "Inspect an image file (png, jpeg, gif first frame, webp), or a video, audio, or PDF file when the active model supports it.", { path: STR, max_side: { ...INT, description: "Max side in px (images only; default " + FIT + ")." } }, ["path"]),
   spec("host", "Upload device files to the chat's media store. Returns one markdown line per file (![name](/media/…) for images/video/audio/scriptless HTML, [name](/media/…) for downloads). Include the returned line in your reply to show it to the user.", { paths: { type: "array", items: STR, minItems: 1 } }, ["paths"]),
 ];
 
@@ -136,7 +136,6 @@ export namespace Machine {
   export async function run(job: Job, signal: AbortSignal): Promise<Out> {
     const cwd = Machine.agent_dir(job.cwd);
     const input = job.input;
-    const file = Machine.at(cwd, String(input.path));
     try {
       fs.mkdirSync(cwd, { recursive: true });
       switch (job.name) {
@@ -147,15 +146,6 @@ export namespace Machine {
             return { text: "shell's timeout is the seconds to wait for the command, a whole number >= " + TIMEOUT_MIN + " (then it moves to the background). Nothing was run.", fail: true };
           }
           return await Machine.shell(cwd, String(input.command), secs * 1e3, signal);
-        }
-        case "view_image": {
-          const kind = image_kind(Machine.head(file));
-          if (kind === null) {
-            return { text: "Not a supported image (png, jpeg, gif, webp).", fail: true };
-          }
-          const data = fs.readFileSync(file);
-          const shown = await Machine.image(data, kind, Machine.side(input.max_side));
-          return shown ?? { text: "Not a readable " + kind + " (" + data.length + " bytes).", fail: true };
         }
         case "stop_job": {
           return await Machine.stop_job(String(input.id), listed(input.agents).map(String));
@@ -856,11 +846,11 @@ export namespace Machine {
     return left;
   }
 
-  export function head(file: string): Buffer {
+  export function head(file: string, len = HEAD): Buffer {
     const fd = fs.openSync(file, "r");
     try {
-      const buf = Buffer.alloc(HEAD);
-      return buf.subarray(0, fs.readSync(fd, buf, 0, HEAD, 0));
+      const buf = Buffer.alloc(len);
+      return buf.subarray(0, fs.readSync(fd, buf, 0, len, 0));
     } finally {
       fs.closeSync(fd);
     }
