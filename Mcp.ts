@@ -55,7 +55,6 @@ const KEEP_MS = 3600e3;
 const RETRY_FAILED_START_MS = 30e3;
 const KILL_AFTER_TERM_MS = 3e3;
 const MESSAGE_MAX_CHARS = 16 * 2 ** 20;
-const IMAGE_MAX_BYTES = 5 * 2 ** 20;
 
 const EXPIRED = "ended its session (HTTP 404)";
 
@@ -379,7 +378,7 @@ export namespace Mcp {
       const pic = type === "image" && typeof data === "string" && typeof mime === "string" && /^image\/(png|jpeg|gif|webp)$/.test(mime);
       if (type === "text") {
         texts.push(text_of(get(part, "text")));
-      } else if (pic && data.length * 0.75 <= IMAGE_MAX_BYTES) {
+      } else if (pic) {
         imgs.push({ type: mime, data });
       } else if (type === "resource" && typeof said === "string") {
         texts.push(said);

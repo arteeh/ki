@@ -13,6 +13,7 @@ import { PING, type BgJob, type Slash } from "./View.ts";
 import { Sub, type Spawn } from "./Sub.ts";
 import { err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
+import { Limit } from "./Limit.ts";
 
 type Device = {
   who    : string;
@@ -75,8 +76,6 @@ export type Tools = {
   short   : Map<string, string>;
 };
 
-export const SEARCHES = 10;
-
 const GRACE = 3 * PING;
 
 const CHATS = new Map<string, Tools>();
@@ -103,7 +102,7 @@ const boss = (): Spec[] => [
     id      : { type: "string", description: "For cancel: schedule id." },
     message : { type: "string", description: "For add: full self-contained task to do then." },
     at      : { type: "string", description: "For add (once): YYYY-MM-DD HH:MM in zone." },
-    cron    : { type: "string", description: "For add (recurring): 5-field cron in zone (min 5 min apart)." },
+    cron    : { type: "string", description: "For add (recurring): 5-field cron in zone." },
     zone    : { type: "string", description: "For add: the user's IANA time zone (e.g. Europe/Amsterdam, UTC)." },
   }, ["action"]),
   spec("message", "Send a message to another team agent by name (starts a turn there or queues mid-turn). Only send useful messages (no thanks/acks); a message that needs no answer gets none; plain replies stay in your own chat. Stop and tell the user if the hop limit is reached. Do not use for subagents (use tell while running; reports need no reply).", { agent: STR, text: STR }, ["agent", "text"]),
@@ -240,6 +239,7 @@ export namespace Tools {
     const [, key, who, ...rest] = url.pathname.split("/");
     const prefix = url.searchParams.get("prefix") ?? "";
     const drop = url.searchParams.get("drop") ?? "";
+    const vendor = url.searchParams.get("vendor") ?? "";
     const hand = Agy.hand(url.searchParams.get("hand") ?? "", url.pathname);
     const tools = CHATS.get(key);
     const caller = tools?.seats.has(who) === true;
@@ -268,7 +268,7 @@ export namespace Tools {
         return new Response(null, { status: 202 });
       }
       const no = { error: { code: -32601, message: "no method " + String(method) } };
-      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hand).then(
+      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hand, vendor).then(
         (result) => (result === null ? no : { result }),
         (err: unknown) => ({ error: { code: -32603, message: err_why(err) } }),
       );
@@ -285,7 +285,7 @@ export namespace Tools {
   // in the same NAME_MOST characters (#190); drop: an argument the caller
   // adds to every call of its own (Antigravity's toolSummary); hand: where
   // a tool's images go instead of its result (Antigravity's, #264)
-  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hand?: Hand): Promise<object | null> {
+  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hand?: Hand, vendor = ""): Promise<object | null> {
     switch (method) {
       case "initialize": {
         const protocolVersion = params.protocolVersion ?? "2025-06-18";
@@ -295,7 +295,7 @@ export namespace Tools {
         const bare = tools.seats.get(who)?.mcp === false;
         const all = bare ? [] : await Mcp.list(tools.mcp, Tools.held(tools, who));
         const theirs = all.filter((t) => t.name.length <= NAME_MOST - prefix.length);
-        const list = [...Tools.list(tools.seats.get(who)?.subs === null), ...theirs].map((t) => ({ name: t.name, description: t.info, inputSchema: t.schema }));
+        const list = [...Tools.list(tools.seats.get(who)?.subs === null, vendor), ...theirs].map((t) => ({ name: t.name, description: t.info, inputSchema: t.schema }));
         if (!bare) {
           Tools.shortened(tools, who, all.filter((t) => !theirs.includes(t)).map((t) => t.name), prefix);
         }
@@ -311,6 +311,12 @@ export namespace Tools {
         const no: Out = { text: "No tool " + name + ".", fail: true };
         const out = has ? await Tools.call(tools, who, name, args, signal, id) : mcp !== null ? await Mcp.call(tools.mcp, mcp, name, args, signal) : no;
         const imgs = out.imgs ?? [];
+        if (imgs.length > 0) {
+          const bad = await Limit.check_tool_images(vendor, imgs);
+          if (bad !== null) {
+            return { content: [{ type: "text", text: bad }], isError: true };
+          }
+        }
         const note = imgs.length === 0 || hand === undefined ? null : await hand(name, imgs, signal);
         const text = note === null ? out.text : out.text === "" ? note : out.text + "\n" + note;
         const parts = note === null ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
@@ -345,8 +351,10 @@ export namespace Tools {
 
   // the same for every agent, so one cached copy serves them all, and the
   // same for every subagent
-  export function list(sub = false): Spec[] {
-    return sub ? [...OWN, ...KIT] : [...OWN, ...boss(), ...KIT];
+  export function list(sub = false, vendor = ""): Spec[] {
+    const note = Limit.media_note(vendor);
+    const kit = note === "" ? KIT : KIT.map((t) => (t.name === "view_image" ? { ...t, info: t.info + note } : t));
+    return sub ? [...OWN, ...kit] : [...OWN, ...boss(), ...kit];
   }
 
   export function off(tools: Tools): string[] {
@@ -445,9 +453,6 @@ export namespace Tools {
 
   export function schedule(seat: Seat, timer: Timer.Timer | string): Out {
     const mem = seat.mem;
-    if (typeof timer !== "string" && mem.timers.length >= Timer.TIMERS) {
-      timer = "The chat has " + Timer.TIMERS + " schedules, the most it keeps: cancel one first.";
-    }
     if (typeof timer === "string") {
       return { text: timer, fail: true };
     }

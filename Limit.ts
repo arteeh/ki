@@ -1,4 +1,4 @@
-import { AGAIN, type Ask, type Event, type Vendor } from "./AskAI.ts";
+import { AGAIN, type Ask, type Event, type Img, type Vendor } from "./AskAI.ts";
 import { TRIES } from "./Agent.ts";
 import { Machine } from "./Machine.ts";
 import { limit_note } from "./View.ts";
@@ -21,6 +21,27 @@ const REASON = 200;
 
 const STAGGER      = 60e3;
 const STAGGER_LOOK = 1e3;
+
+const MB = 1024 * 1024;
+
+// Documented per-vendor media/request limits:
+// - claude-sub: first-party Messages API
+//   https://platform.claude.com/docs/en/build-with-claude/vision
+//   https://platform.claude.com/docs/en/api/overview#request-size-limits
+//   100 images on <=200K-context models, 600 on larger context; 10 MB per
+//   base64 image; 8000x8000 px (3000x3000 px with >20 images); 128 MB request.
+// - openai-sub: OpenAI API figures (Codex app-server may enforce tighter
+//   limits; its own errors pass through)
+//   https://developers.openai.com/api/docs/guides/images-vision
+//   https://developers.openai.com/api/docs/guides/pdf-files
+//   1500 images, 20 MB per image, 512 MB total payload.
+// - google-sub: Gemini API image limits do not apply to agy ACP (#261, #264);
+//   no published image ceiling (10240-byte inline MCP threshold is an offload
+//   boundary, not a model max).
+// - openrouter-api: provider/model dependent; no verified universal ceiling
+//   (https://openrouter.ai/docs/guides/overview/multimodal/images).
+const CLAUDE_MEDIA = { images_200k: 100, images: 600, image_b64: 10 * MB, request: 128 * MB, side: 8000, side_many: 3000, many: 20 };
+const OPENAI_MEDIA = { images: 1500, image_raw: 20 * MB, request: 512 * MB };
 
 let ANSWERING: () => { queued: boolean; busy: boolean } = () => ({ queued: false, busy: false });
 
@@ -102,6 +123,63 @@ export namespace Limit {
     while (!until.aborted && answering() && Date.now() < end) {
       await Machine.nap(STAGGER_LOOK, until);
     }
+  }
+
+  export function media_note(vendor: string): string {
+    if (vendor === "claude-sub") {
+      return " claude-sub limits: up to 10 MB/image (base64), 8000x8000 px (3000x3000 px with >20 images), 100 images on 200K-context models (600 on larger context), 128 MB/request.";
+    }
+    if (vendor === "openai-sub") {
+      return " openai-sub API limits: up to 20 MB/image, 1500 images and 512 MB/request.";
+    }
+    return "";
+  }
+
+  export async function check_media(vendor: string, input_tokens: number, imgs: Img[], text_bytes: number): Promise<string | null> {
+    if (vendor === "claude-sub") {
+      const max_imgs = input_tokens <= 200_000 ? CLAUDE_MEDIA.images_200k : CLAUDE_MEDIA.images;
+      if (imgs.length > max_imgs) {
+        return "claude-sub allows at most " + max_imgs + " images per request" + (input_tokens <= 200_000 ? " on 200K-context models" : "") + " (got " + imgs.length + ").";
+      }
+      const max_side = imgs.length > CLAUDE_MEDIA.many ? CLAUDE_MEDIA.side_many : CLAUDE_MEDIA.side;
+      let total = text_bytes;
+      for (const img of imgs) {
+        if (img.data.length > CLAUDE_MEDIA.image_b64) {
+          return "claude-sub allows at most 10 MB per base64 image (got " + (img.data.length / MB).toFixed(1) + " MB).";
+        }
+        total += img.data.length;
+        const size = await new Bun.Image(Buffer.from(img.data, "base64")).metadata().catch(() => null);
+        if (size !== null && (size.width > max_side || size.height > max_side)) {
+          return "claude-sub allows at most " + max_side + "x" + max_side + " px per image" + (imgs.length > CLAUDE_MEDIA.many ? " when a request has more than 20 images" : "") + " (got " + size.width + "x" + size.height + ").";
+        }
+      }
+      if (total > CLAUDE_MEDIA.request) {
+        return "claude-sub allows at most 128 MB per request (got " + (total / MB).toFixed(1) + " MB).";
+      }
+      return null;
+    }
+    if (vendor === "openai-sub") {
+      if (imgs.length > OPENAI_MEDIA.images) {
+        return "openai-sub allows at most " + OPENAI_MEDIA.images + " images per request (got " + imgs.length + ").";
+      }
+      let total = text_bytes;
+      for (const img of imgs) {
+        const raw = Math.floor(img.data.length * 3 / 4);
+        if (raw > OPENAI_MEDIA.image_raw) {
+          return "openai-sub allows at most 20 MB per image (got " + (raw / MB).toFixed(1) + " MB).";
+        }
+        total += img.data.length;
+      }
+      if (total > OPENAI_MEDIA.request) {
+        return "openai-sub allows at most 512 MB per request (got " + (total / MB).toFixed(1) + " MB).";
+      }
+      return null;
+    }
+    return null;
+  }
+
+  export function check_tool_images(vendor: string, imgs: Img[]): Promise<string | null> {
+    return Limit.check_media(vendor, Infinity, imgs, 0);
   }
 
 }

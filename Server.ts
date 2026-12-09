@@ -27,7 +27,7 @@ import { LIMIT, Limit } from "./Limit.ts";
 import { Run, type Heard } from "./Run.ts";
 import * as Service from "./Service.ts";
 import * as Timer from "./Timer.ts";
-import { SEARCHES, Tools, type Seat, type Subs } from "./Tools.ts";
+import { Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
 import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
@@ -172,7 +172,6 @@ const PAIR       = 200;
 const PAGE_CSP   = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-same-origin allow-popups";
 const PAGE_BASE  = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>:root { color-scheme: light dark; } body { margin: 10px 12px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color: #111111; background: #ffffff; } a { color: inherit; } @media (prefers-color-scheme: dark) { body { color: #e3e3e6; background: #171719; } }</style>\n`;
 
-const PICTURED   = 20;
 
 const READ       = 2 ** 20;
 
@@ -210,7 +209,6 @@ WEB["/tree"]     = WEB["/"];
 WEB["/new"]      = WEB["/"];
 Object.assign(WEB, HEADS);
 
-const MEDIA_DISCOVER_MAX = 100;
 const MEDIA_ATTACH: ReadonlyMap<string, { kind: Modality; type: string }> = new Map([
   ["mp4",  { kind: "video", type: "video/mp4" }],
   ["m4v",  { kind: "video", type: "video/mp4" }],
@@ -263,7 +261,7 @@ namespace Chat {
 
   // hello: the first agent of a new install, which says hello in its empty chat
   export function open(id: string, tools: Tools, hello = false, defer = false): Chat {
-    const mem = Memory.load(AGENTS + "/" + id, () => ({ chat: id, system: Prompts.prompt("compact", { Name: Team.get(id)?.name ?? "" }), own: Prompts.prompt("compact-agent", { Name: Team.get(id)?.name ?? "" }), searches: 0, server: "" }), Owner.act_put);
+    const mem = Memory.load(AGENTS + "/" + id, () => ({ chat: id, system: Prompts.prompt("compact", { Name: Team.get(id)?.name ?? "" }), own: Prompts.prompt("compact-agent", { Name: Team.get(id)?.name ?? "" }), searches: false, server: "" }), Owner.act_put);
     const cut = mem.work;
     const main = Run.make<Pending, Msg>(id, {
       pick   : () => chat.pick,
@@ -349,7 +347,7 @@ namespace Chat {
   }
 
   export function share(chat: Chat, system: { system: string; own?: string }): Share {
-    return { ...Pick.ask(chat.pick, config.OFFER.catalog), ...system, chat: chat.id, searches: 0, server: "" };
+    return { ...Pick.ask(chat.pick, config.OFFER.catalog), ...system, chat: chat.id, searches: false, server: "" };
   }
 
   // in the order they came, a message whose skill is read from its device
@@ -480,7 +478,7 @@ namespace Chat {
   export async function pictured(chat: Chat, text: string, had: string[]): Promise<string[]> {
     const urls = Md.md_pasted(text).map(([, , , url]) => url).filter((url) => /\.(?:png|jpeg|gif|webp)$/.test(url));
     const out: string[] = [];
-    for (const url of [...new Set(urls)].filter((u) => !had.includes(u.slice(u.lastIndexOf("/") + 1))).slice(0, PICTURED)) {
+    for (const url of [...new Set(urls)].filter((u) => !had.includes(u.slice(u.lastIndexOf("/") + 1)))) {
       const file = Main.stored(url);
       const added = file === null ? null : await Memory.image_add(chat.mem, fs.readFileSync(file));
       out.push(...(added === null ? [] : [added]));
@@ -698,7 +696,7 @@ namespace Chat {
       }
     };
     const context = talking ? { at: () => chat.mem.count, bytes: (from: number, to: number) => Memory.talk_size(chat.mem, to, from) } : undefined;
-    const ask = { ...Chat.share(chat, Chat.system(chat)), searches: SEARCHES, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, used, context, minds: config.THINKING };
+    const ask = { ...Chat.share(chat, Chat.system(chat)), searches: true, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, used, context, minds: config.THINKING };
     chat.model = model;
     chat.asked = true;
     return ask;
@@ -1359,7 +1357,7 @@ namespace Chat {
     const pick = Chat.sub_pick(chat, sub);
     Chat.sub_picked(chat, sub, pick);
     const fresh = !log.some((root) => root.kind === "tool" || root.kind === "reply");
-    return { ...Pick.ask(pick, config.OFFER.catalog), system: Prompts.prompt("sub"), chat: chat.id, own, blocks, searches: SEARCHES, server: Tools.at(chat.tools, sub.name), agent: true, who: sub.name, used, context, minds: config.THINKING, fresh };
+    return { ...Pick.ask(pick, config.OFFER.catalog), system: Prompts.prompt("sub"), chat: chat.id, own, blocks, searches: true, server: Tools.at(chat.tools, sub.name), agent: true, who: sub.name, used, context, minds: config.THINKING, fresh };
   }
 
   export function sub_put(chat: Chat, run: Talk, msg: Log, sent: boolean): Msg {
@@ -2520,9 +2518,6 @@ namespace Main {
     const out: Media[] = [];
     const seen = new Set<string>();
     for (const [, , label, url] of Md.md_pasted(text)) {
-      if (out.length >= MEDIA_DISCOVER_MAX) {
-        break;
-      }
       const [base, query = ""] = url.split("?");
       const ext = base.slice(base.lastIndexOf(".") + 1).toLowerCase();
       const info = MEDIA_ATTACH.get(ext);

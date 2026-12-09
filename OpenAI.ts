@@ -6,14 +6,9 @@ import * as config from "./Config.ts";
 import { get, str, text_of } from "./Json.ts";
 import { Pick, type Modality } from "./Pick.ts";
 
-export type MediaCache = Map<string, { bytes: number; b64: string } | null>;
+export type MediaCache = Map<string, string | null>;
 
-type MediaBudget = { count: number; bytes: number; seen: Set<string>; cache: MediaCache };
-
-type MediaRead =
-  | { $: "ok"; data: { bytes: number; b64: string } }
-  | { $: "over" }
-  | { $: "invalid" };
+type MediaSeen = { seen: Set<string>; cache: MediaCache };
 
 type Content = { type: string; text?: string; refusal?: string };
 
@@ -34,9 +29,9 @@ type State = { res: Res | null; error: Fail };
 // model then fills one it would leave out (#207)
 const LOOSE = ["zoom", "spawn", "schedule", "view_image"];
 const VIDEO_MIMES = new Set(["video/mp4", "video/webm", "video/mpeg"]);
-const MEDIA_MAX_FILE = 20 * 1024 * 1024;
-const MEDIA_MAX_TOTAL = 50 * 1024 * 1024;
-const MEDIA_MAX_COUNT = 10;
+// OpenRouter multimodal limits are provider- and model-dependent
+// (https://openrouter.ai/docs/guides/overview/multimodal/images); do not
+// impose Ki-made count or byte caps here—surface the provider's error.
 const MEDIA_CHUNK = 256 * 1024;
 
 export namespace OpenAI {
@@ -52,10 +47,10 @@ export namespace OpenAI {
     const reasoning = ask.effort === "" && ask.minds !== true ? undefined : { effort: ask.effort === "" ? undefined : ask.effort, summary: ask.minds === true ? "auto" : undefined };
     const sid = OpenAI.session(ask);
     const modalities = ask.vendor === "openrouter-api" ? Pick.modalities(ask, config.OFFER.catalog) : [];
-    const budget: MediaBudget = { count: 0, bytes: 0, seen: new Set(), cache };
+    const seen: MediaSeen = { seen: new Set(), cache };
     const input: unknown[] = [system];
     for (const item of items) {
-      input.push(...await OpenAI.input(item, modalities, budget));
+      input.push(...await OpenAI.input(item, modalities, seen));
     }
     return {
       model            : ask.model,
@@ -79,7 +74,7 @@ export namespace OpenAI {
     return "ki-" + Bun.hash(JSON.stringify([ask.chat, ask.agent === true, ask.who])).toString(36);
   }
 
-  export async function input(item: Item, modalities: Modality[], budget: MediaBudget): Promise<unknown[]> {
+  export async function input(item: Item, modalities: Modality[], seen: MediaSeen): Promise<unknown[]> {
     switch (item.$) {
       case "User": {
         const content: unknown[] = [];
@@ -89,7 +84,7 @@ export namespace OpenAI {
             content.push(OpenAI.image(img));
           }
           for (const m of p.media ?? []) {
-            content.push(...await OpenAI.media(m, modalities, budget));
+            content.push(...await OpenAI.media(m, modalities, seen));
           }
         }
         return [{ role: "user", content }];
@@ -106,7 +101,7 @@ export namespace OpenAI {
     }
   }
 
-  export async function media(m: Media, modalities: Modality[], budget: MediaBudget): Promise<unknown[]> {
+  export async function media(m: Media, modalities: Modality[], seen: MediaSeen): Promise<unknown[]> {
     if (!modalities.includes(m.kind)) {
       return [];
     }
@@ -121,79 +116,56 @@ export namespace OpenAI {
     if (m.kind === "file" && m.type !== "application/pdf") {
       return [];
     }
-    if (budget.seen.has(m.path)) {
+    if (seen.seen.has(m.path)) {
       return [];
     }
-    budget.seen.add(m.path);
-    const remaining = MEDIA_MAX_TOTAL - budget.bytes;
-    if (budget.count >= MEDIA_MAX_COUNT || remaining <= 0) {
-      return [];
-    }
-    const limit = Math.min(MEDIA_MAX_FILE, remaining);
-    let data: { bytes: number; b64: string };
-    if (budget.cache.has(m.path)) {
-      const cached = budget.cache.get(m.path) ?? null;
-      if (cached === null || cached.bytes > limit) {
-        return [];
-      }
-      data = cached;
+    seen.seen.add(m.path);
+    let b64: string | null;
+    if (seen.cache.has(m.path)) {
+      b64 = seen.cache.get(m.path) ?? null;
     } else {
-      const read = await OpenAI.read_media(m.path, limit);
-      if (read.$ === "invalid") {
-        budget.cache.set(m.path, null);
-        return [];
-      }
-      if (read.$ === "over") {
-        return [];
-      }
-      budget.cache.set(m.path, read.data);
-      data = read.data;
+      b64 = await OpenAI.read_media(m.path);
+      seen.cache.set(m.path, b64);
     }
-    budget.count += 1;
-    budget.bytes += data.bytes;
+    if (b64 === null) {
+      return [];
+    }
     if (m.kind === "audio" && format !== null) {
-      return [{ type: "input_audio", input_audio: { data: data.b64, format } }];
+      return [{ type: "input_audio", input_audio: { data: b64, format } }];
     }
     if (m.kind === "video" && video !== null) {
-      return [{ type: "input_video", video_url: "data:" + video + ";base64," + data.b64 }];
+      return [{ type: "input_video", video_url: "data:" + video + ";base64," + b64 }];
     }
-    return [{ type: "input_file", filename: m.name, file_data: "data:application/pdf;base64," + data.b64 }];
+    return [{ type: "input_file", filename: m.name, file_data: "data:application/pdf;base64," + b64 }];
   }
 
-  export async function read_media(file: string, limit: number): Promise<MediaRead> {
+  export async function read_media(file: string): Promise<string | null> {
     let fh: fsp.FileHandle | null = null;
     try {
       const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
       fh = await fsp.open(file, flags);
       const st = await fh.stat();
-      if (!st.isFile() || st.size <= 0 || st.size > MEDIA_MAX_FILE) {
-        return { $: "invalid" };
-      }
-      if (st.size > limit) {
-        return { $: "over" };
+      if (!st.isFile() || st.size <= 0) {
+        return null;
       }
       const chunks: Buffer[] = [];
       let total = 0;
-      const buf = Buffer.allocUnsafe(Math.min(MEDIA_CHUNK, limit + 1));
+      const buf = Buffer.allocUnsafe(MEDIA_CHUNK);
       for (;;) {
-        const want = Math.min(buf.length, limit + 1 - total);
-        const { bytesRead } = await fh.read(buf, 0, want, null);
+        const { bytesRead } = await fh.read(buf, 0, buf.length, null);
         if (bytesRead === 0) {
           break;
         }
         total += bytesRead;
-        if (total > limit) {
-          return { $: total > MEDIA_MAX_FILE ? "invalid" : "over" };
-        }
         chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
       }
       if (total === 0) {
-        return { $: "invalid" };
+        return null;
       }
       const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
-      return { $: "ok", data: { bytes: total, b64: raw.toString("base64") } };
+      return raw.toString("base64");
     } catch {
-      return { $: "invalid" };
+      return null;
     } finally {
       await fh?.close().catch(() => {});
     }

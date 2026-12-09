@@ -437,7 +437,7 @@ export namespace Agent {
       return { text: "The input is not a JSON object.", fail: true };
     }
     try {
-      const out = await Agent.call(run.ask.server, run.abort.signal, use.name, use.input);
+      const out = await Agent.call(run.ask.server + "?vendor=" + run.ask.vendor, run.abort.signal, use.name, use.input);
       return { ...out, text: out.text || "(no output)" };
     } catch (err) {
       const why = run.abort.signal.aborted ? "(stopped)" : err_why(err);
@@ -449,7 +449,7 @@ export namespace Agent {
     if (run.ask.server === "") {
       return [];
     }
-    const list = await Agent.rpc(run.ask.server, run.abort.signal, "tools/list", {});
+    const list = await Agent.rpc(run.ask.server + "?vendor=" + run.ask.vendor, run.abort.signal, "tools/list", {});
     return list.tools.map((t) => ({ name: t.name, info: t.description, schema: t.inputSchema }));
   }
 

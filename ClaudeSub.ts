@@ -6,6 +6,7 @@ import { AskAI, type Ask, type Cap, type End, type Event, type Img, type Try } f
 import { Agent, BUSY, TOO_LONG, type Emit, type Entry } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import { Limit, type Off } from "./Limit.ts";
+import { Pick } from "./Pick.ts";
 import { live_push, type Live } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_why } from "./Err.ts";
@@ -169,8 +170,8 @@ export namespace ClaudeSub {
   }
 
   export function options(ask: Ask, abort: AbortController, builtin: readonly string[], boundary: string): Options {
-    const tools = WEB;
-    const deny = [...builtin, ...MORE].filter((t) => !tools.includes(t));
+    const tools = ask.searches ? WEB : [];
+    const deny = [...new Set([...builtin, ...MORE, ...WEB])].filter((t) => !tools.includes(t));
     return {
       abortController        : abort,
       env                    : { ...ClaudeSub.env(), ...Object.fromEntries(MODEL_SLOTS.map((slot) => [slot, ask.model])) },
@@ -180,7 +181,7 @@ export namespace ClaudeSub {
       thinking               : { type: "adaptive", display: ask.minds === true ? "summarized" : "omitted" },
       systemPrompt           : [ask.system, boundary, ...(ask.own === undefined || ask.own === "" ? [] : [ask.own])],
       tools,
-      allowedTools           : [...tools, "mcp__" + MCP],
+      allowedTools           : [...tools, ...(ask.server === "" ? [] : ["mcp__" + MCP])],
       disallowedTools        : deny,
       permissionMode         : "dontAsk",
       mcpServers             : {},
@@ -206,7 +207,7 @@ export namespace ClaudeSub {
   }
 
   export function url(server: string): string {
-    return server + "?prefix=mcp__" + MCP + "__";
+    return server + "?prefix=mcp__" + MCP + "__&vendor=claude-sub";
   }
 
 
@@ -333,6 +334,13 @@ export namespace ClaudeSub {
     try {
       for (let tries = 0; !signal.aborted; ) {
         if (code === null) {
+          await AskAI.steered(ask);
+          const parts = [...ask.blocks.filter((b) => b.text !== ""), ...(ask.handoff ?? []), ...(ask.taken ?? [])];
+          const text_bytes = Buffer.byteLength(ask.system) + Buffer.byteLength(ask.own ?? "") + parts.reduce((n, p) => n + Buffer.byteLength(p.text), 0);
+          const bad = await Limit.check_media(ask.vendor, Pick.input(Pick.named(ask, config.OFFER.catalog), config.OFFER.catalog), parts.flatMap((p) => p.imgs ?? []), text_bytes);
+          if (bad !== null) {
+            return { text: bad, stop: "fail" };
+          }
           const held = ask.patient === true;
           if (held && !(await ClaudeSub.slot(ask, signal))) {
             return {};

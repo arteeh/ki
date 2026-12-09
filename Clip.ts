@@ -1,6 +1,6 @@
 export const CAP = 30000;
 
-export function clip(): { add: (str: string) => void; text: () => string } {
+export function clip(): { add: (str: string) => void; text: () => string; cut: () => boolean } {
   const half = CAP / 2;
   const keep = half - 64;
   let head = "";
@@ -15,14 +15,15 @@ export function clip(): { add: (str: string) => void; text: () => string } {
       tail  = tail.slice(-keep);
     }
   };
+  const cut = () => gone > 0 || head.length + tail.length > CAP;
   const text = () => {
-    if (gone === 0 && head.length + tail.length <= CAP) {
+    if (!cut()) {
       return head + tail;
     }
-    const cut  = tail.length - keep;
-    return unpinned_copy(head + "\n[... " + (gone + cut) + " characters cut ...]\n" + tail.slice(cut));
+    const drop = tail.length - keep;
+    return unpinned_copy(head + "\n[... " + (gone + drop) + " characters cut ...]\n" + tail.slice(drop));
   };
-  return { add, text };
+  return { add, text, cut };
 }
 
 function unpinned_copy(text: string): string {

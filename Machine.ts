@@ -6,7 +6,7 @@ import type { Out } from "./Agent.ts";
 import { CAP, clip } from "./Clip.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, list as listed, text_of } from "./Json.ts";
-import { FIT, HEAD, IMAGE, image_kind, MOVED, PIXELS } from "./View.ts";
+import { FIT, HEAD, image_kind, MOVED, PIXELS } from "./View.ts";
 import { command } from "./Service.ts";
 import { Win, type WinJob } from "./Win.ts";
 import { write_whole } from "./Write.ts";
@@ -99,19 +99,17 @@ const MARK = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const GONE = 3000;
 
-// the biggest SKILL.md the server puts before a message
-const SKILL_MOST = 256 * 1024;
-
 export const STR = { type: "string" };
 export const INT = { type: "integer" };
 
-const TIMEOUT = [1, 3600];
+const TIMEOUT_MIN = 1;
+const MAX_TIMER = 2 ** 31 - 1;
 
 const WAIT = 60;
 
 export const TOOLS: Spec[] = [
-  spec("shell", "Run a command via $SHELL -c (new shell per call; stdout+stderr merged, truncated past " + CAP + " chars keeping head and tail, ending with exit code and duration). Waits up to timeout s; if still running, moves to a background job (returns partial output, pid, log path; reports back when finished; persists if turn stops). Run builds/tests normally without sleeping or polling; detach (& with its own log file) only servers that never exit.", { command: STR, timeout: { type: "integer", minimum: TIMEOUT[0], maximum: TIMEOUT[1], description: "Seconds to wait (" + TIMEOUT[0] + "-" + TIMEOUT[1] + ", default " + WAIT + ") before moving to background." } }, ["command"]),
-  spec("view_image", "Inspect an image file (png, jpeg, gif first frame, webp), scaled to fit " + FIT + " px or max_side px.", { path: STR, max_side: INT }, ["path"]),
+  spec("shell", "Run a command via $SHELL -c (new shell per call; stdout+stderr merged, previewed up to " + CAP + " chars keeping head and tail with the full output saved to a log file when truncated, ending with exit code and duration). Waits up to timeout s; if still running, moves to a background job (returns partial output, pid, log path; reports back when finished; persists if turn stops). Run builds/tests normally without sleeping or polling; detach (& with its own log file) only servers that never exit.", { command: STR, timeout: { type: "integer", minimum: TIMEOUT_MIN, description: "Seconds to wait (>= " + TIMEOUT_MIN + ", default " + WAIT + ") before moving to background." } }, ["command"]),
+  spec("view_image", "Inspect an image file (png, jpeg, gif first frame, webp), scaled to fit " + FIT + " px by default or max_side px when given.", { path: STR, max_side: INT }, ["path"]),
   spec("host", "Upload device files to the chat's media store. Returns one markdown line per file (![name](/media/…) for images/video/audio/scriptless HTML, [name](/media/…) for downloads). Include the returned line in your reply to show it to the user.", { paths: { type: "array", items: STR, minItems: 1 } }, ["paths"]),
 ];
 
@@ -145,8 +143,8 @@ export namespace Machine {
         case "shell": {
           const t = input.timeout ?? WAIT;
           const secs = typeof t === "number" || (typeof t === "string" && t.trim() !== "") ? Number(t) : NaN;
-          if (!(Number.isInteger(secs) && secs >= TIMEOUT[0] && secs <= TIMEOUT[1])) {
-            return { text: "shell's timeout is the seconds to wait for the command, a whole number from " + TIMEOUT[0] + " to " + TIMEOUT[1] + " (then it moves to the background). Nothing was run.", fail: true };
+          if (!(Number.isInteger(secs) && secs >= TIMEOUT_MIN)) {
+            return { text: "shell's timeout is the seconds to wait for the command, a whole number >= " + TIMEOUT_MIN + " (then it moves to the background). Nothing was run.", fail: true };
           }
           return await Machine.shell(cwd, String(input.command), secs * 1e3, signal);
         }
@@ -269,11 +267,22 @@ export namespace Machine {
       return Machine.shell_run(cwd, command, ms, signal, start, false);
     }
     const code = signal.aborted ? "stopped" : Machine.exit(exit, proc) ?? "ended";
-    fs.rm(log.file, { force: true }, () => {});
+    let saved: string | null = null;
+    if (out.cut()) {
+      const kept_log = path.join(jobs, "out-" + mark.slice(0, 8) + ".log");
+      try {
+        fs.renameSync(log.file, kept_log);
+        saved = kept_log;
+      } catch {
+        fs.rm(log.file, { force: true }, () => {});
+      }
+    } else {
+      fs.rm(log.file, { force: true }, () => {});
+    }
     if (Machine.held(group) === "none") {
       Machine.let_go(group);
     }
-    return { text: Machine.shown(out) + "(" + code + " in " + took().toFixed(1) + " s)", fail: code !== "exit 0" };
+    return { text: Machine.shown(out) + "(" + code + " in " + took().toFixed(1) + " s" + (saved === null ? "" : "; full output in " + saved) + ")", fail: code !== "exit 0" };
   }
 
   // the shells nothing of runs any more, and the jobs among them, let go
@@ -658,7 +667,16 @@ export namespace Machine {
 
   export async function within<T>(go: Promise<T>, ms: number): Promise<T | "late"> {
     let timer: Timer | undefined;
-    const late = new Promise<"late">((ok) => (timer = setTimeout(() => ok("late"), ms)));
+    const late = new Promise<"late">((ok) => {
+      const wait = (left: number) => {
+        if (left <= 0) {
+          return ok("late");
+        }
+        const step = Math.min(left, MAX_TIMER);
+        timer = setTimeout(() => wait(left - step), step);
+      };
+      wait(ms);
+    });
     try {
       return await Promise.race([go, late]);
     } finally {
@@ -849,7 +867,7 @@ export namespace Machine {
 
   export function side(max: unknown): number {
     const n = Math.floor(Number(max));
-    return n >= 1 && n < FIT ? n : FIT;
+    return n >= 1 ? n : FIT;
   }
 
   export async function image(data: Buffer, kind: string, side: number): Promise<Out | null> {
@@ -862,22 +880,13 @@ export namespace Machine {
       return { text: "An image of " + w0 + "x" + h0 + ": too many pixels to open.", fail: true };
     }
     const k = Math.min(1, side / Math.max(w0, h0));
-    const kinds = kind === "image/jpeg" ? ["jpeg"] : ["png", "webp", "jpeg"];
-    const smaller = ([w, h]: [number, number]): [number, number] => [Math.max(1, Math.round(w * 0.75)), Math.max(1, Math.round(h * 0.75))];
-    for (let [w, h] = [Math.max(1, Math.round(w0 * k)), Math.max(1, Math.round(h0 * k))]; ; [w, h] = smaller([w, h])) {
-      for (const as of kinds) {
-        const out = await Machine.encoded(data, w, h, as);
-        if (out === null) {
-          return null;
-        }
-        if (k === 1 && w === w0 && kind !== "image/gif" && data.length <= IMAGE) {
-          return Machine.image_as_is(data, kind, w0, h0);
-        }
-        if (out.length <= IMAGE || w * h <= 64) {
-          return Machine.image_scaled(out, as, [w, h], [w0, h0]);
-        }
-      }
+    if (k === 1 && kind !== "image/gif") {
+      return Machine.image_as_is(data, kind, w0, h0);
     }
+    const [w, h] = [Math.max(1, Math.round(w0 * k)), Math.max(1, Math.round(h0 * k))];
+    const as = kind === "image/jpeg" ? "jpeg" : kind === "image/webp" ? "webp" : "png";
+    const out = await Machine.encoded(data, w, h, as);
+    return out === null ? null : Machine.image_scaled(out, as, [w, h], [w0, h0]);
   }
 
   export function encoded(data: Buffer, w: number, h: number, as: string): Promise<Uint8Array | null> {
@@ -931,9 +940,6 @@ export namespace Machine {
   export function skill_file(file: string): Out {
     if (path.basename(file) !== "SKILL.md" || !fs.statSync(file).isFile()) {
       return { text: file + " is no SKILL.md.", fail: true };
-    }
-    if (fs.statSync(file).size > SKILL_MOST) {
-      return { text: file + " is over " + SKILL_MOST / 1024 + " KB.", fail: true };
     }
     return { text: fs.readFileSync(file, "utf8"), fail: false };
   }

@@ -41,7 +41,7 @@ export type Ask = Pick & {
   own?      : string;
   blocks    : Block[];
   handoff?  : Block[];
-  searches  : number;
+  searches  : boolean;
   server    : string;
   patient?  : boolean;
   yields?   : boolean;
@@ -372,7 +372,7 @@ export namespace AskAI {
 
   export function prefix_keys(ask: Ask): string[] {
     const last = ask.blocks.slice(0, -1).findLastIndex((b) => b.mark);
-    const head = [ask.vendor, ask.model, ask.effort, ask.speed, OpenAI.system(ask), ask.searches > 0, ask.vendor === "openrouter-api" ? OpenAI.session(ask) : null];
+    const head = [ask.vendor, ask.model, ask.effort, ask.speed, OpenAI.system(ask), ask.searches, ask.vendor === "openrouter-api" ? OpenAI.session(ask) : null];
     let key = Bun.hash(JSON.stringify(head));
     return ask.blocks.slice(0, last + 1).map((b) => String((key = Bun.hash(b.text, key))));
   }

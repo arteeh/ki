@@ -11,7 +11,6 @@ const SCHEMA = "create table if not exists agents (id text primary key, name tex
 
 const NAME  = 24;
 const ABOUT = 120;
-const OWN   = 64 * 1024;
 
 const HEADS = 24;
 
@@ -91,9 +90,6 @@ export namespace Team {
     }
     if (prompt_given && own === "") {
       return "A system prompt is needed.";
-    }
-    if (own.length > OWN) {
-      return "A system prompt holds at most " + OWN / 1024 + " KB.";
     }
     const prompt = !prompt_given && was.prompt === null ? null : own === Team.default_prompt(name) ? null : own;
     return { name, about, picture, prompt };

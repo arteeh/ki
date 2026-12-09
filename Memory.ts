@@ -10,7 +10,7 @@ import * as Names from "./Names.ts";
 import { Pick } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import type { Timer } from "./Timer.ts";
-import { FIT, HEAD, IMAGE, image_kind, LINES, MEDIA, media_ext, PIXELS, STORED, TOKEN, type Pending } from "./View.ts";
+import { HEAD, image_kind, LINES, MEDIA, media_ext, STORED, TOKEN, type Pending } from "./View.ts";
 import { move_over, write_whole } from "./Write.ts";
 
 export type Root = Msg & { i: number; size: number; date: string };
@@ -161,10 +161,6 @@ const SLOT  = 16;
 const DAY   = 864e5;
 
 const FDS   = 8;
-
-// Anthropic takes 32 MB a request, 20 images at full size: 20 of IMAGE
-// bytes (View.ts), in base64
-const PICS   = 20;
 
 const PIECE = 2 ** 20;
 
@@ -872,25 +868,21 @@ export namespace Memory {
     const date = msg.date ?? new Date().toISOString();
     const texts = text_pages(msg.text, msg.kind, msg.result, msg.lead);
     const pics = msg.images ?? [];
-    const n = Math.max(texts.length, Math.ceil(pics.length / PICS));
-    const text_at = n - texts.length;
-    return Array.from({ length: n }, (_, k) => {
-      const end = Math.max(0, pics.length - (n - 1 - k) * PICS);
-      const images = pics.slice(Math.max(0, end - PICS), end);
-      const more = k < n - 1 || msg.more === true ? true : undefined;
-      const act = k === n - 1 ? msg.act : undefined;
+    return texts.map((text, k) => {
+      const images = k === texts.length - 1 ? pics : [];
+      const more = k < texts.length - 1 || msg.more === true ? true : undefined;
+      const act = k === texts.length - 1 ? msg.act : undefined;
       const page = k > 0 || msg.page === true ? true : undefined;
-      return { ...msg, date, text: texts[k - text_at] ?? "", images, line: k === 0 ? msg.line : undefined, result: k === 0 ? msg.result : undefined, mind: k === 0 ? msg.mind : undefined, lead: k === text_at ? msg.lead : undefined, cmds: k === 0 ? msg.cmds : undefined, more, page, act };
+      return { ...msg, date, text, images, line: k === 0 ? msg.line : undefined, result: k === 0 ? msg.result : undefined, mind: k === 0 ? msg.mind : undefined, lead: k === 0 ? msg.lead : undefined, cmds: k === 0 ? msg.cmds : undefined, more, page, act };
     });
   }
 
   export function whole(mem: Memory, from: number, keep_lead = false): number {
-    let [k, size, pics] = [mem.count, 0, 0];
+    let [k, size] = [mem.count, 0];
     for (; k > from; k--) {
       const root = Memory.at(mem, k - 1);
       size += keep_lead && root.lead !== undefined && root.lead > 0 ? Memory.bytes(Memory.show(Memory.without_lead(root))) : root.size;
-      pics += root.images?.length ?? 0;
-      if (k < mem.count && (size > VIEW_HIGH || pics > PICS)) {
+      if (k < mem.count && size > VIEW_HIGH) {
         return k;
       }
     }
@@ -937,14 +929,7 @@ export namespace Memory {
       await new Promise((ok) => setImmediate(ok));
     }
     const name = hash.digest("hex").slice(0, 16) + "." + kind.split("/")[1];
-    const k = Math.min(1, FIT / Math.max(size.width, size.height));
-    const fit = (k < 1 || bytes.length > IMAGE) && size.width * size.height <= PIXELS;
     fs.mkdirSync(mem.dir + IMAGES, { recursive: true });
-    if (fit) {
-      const out = img.resize(Math.round(size.width * k), Math.round(size.height * k)).jpeg({ quality: 85 });
-      await Bun.write(mem.dir + IMAGES + name + ".jpg", await out.bytes());
-      void Disk.wrote(mem.dir + IMAGES + name + ".jpg");
-    }
     await Bun.write(mem.dir + IMAGES + name, bytes);
     void Disk.wrote(mem.dir + IMAGES + name);
     return name;
@@ -1019,9 +1004,8 @@ export namespace Memory {
   export function images(mem: Memory, id: number): Img[] {
     const names = (Memory.message(mem, id)?.images ?? []).filter((name) => Memory.image_file(mem, name) !== null);
     return names.map((name) => {
-      const fit = fs.existsSync(mem.dir + IMAGES + name + ".jpg");
-      const data = fs.readFileSync(mem.dir + IMAGES + name + (fit ? ".jpg" : "")).toString("base64");
-      return { type: fit ? "image/jpeg" : "image/" + name.split(".")[1], data };
+      const data = fs.readFileSync(mem.dir + IMAGES + name).toString("base64");
+      return { type: "image/" + name.split(".")[1], data };
     });
   }
 

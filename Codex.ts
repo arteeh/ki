@@ -6,6 +6,7 @@ import { Agent, BUSY, type Emit, type Tool } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import * as config from "./Config.ts";
 import { Limit, type Off } from "./Limit.ts";
+import { Pick } from "./Pick.ts";
 import { OpenAI } from "./OpenAI.ts";
 import type { Listed } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
@@ -266,9 +267,14 @@ export namespace Codex {
   // a thread that isn't back at its start cleanly (a turn that hung, ended
   // with its app server, or whose revert failed) is deleted, never used again
   export async function on_thread(app: App, ask: Ask, tools: Tool[], emit: Emit, log: (ev: Event) => void, signal: AbortSignal, limit: Limit, acted: { v: boolean }, fresh: () => void): Promise<Partial<End>> {
-    const thread = await Codex.thread(app, ask, tools);
     const say = await AskAI.steered(ask);
     const whole = [...ask.blocks, ...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs }])].filter((b) => b.text !== "");
+    const text_bytes = Buffer.byteLength(OpenAI.system(ask)) + whole.reduce((n, p) => n + Buffer.byteLength(p.text), 0);
+    const bad = await Limit.check_media(ask.vendor, Pick.input(Pick.named(ask, config.OFFER.catalog), config.OFFER.catalog), whole.flatMap((p) => p.imgs ?? []), text_bytes);
+    if (bad !== null) {
+      return { text: bad, stop: "fail" };
+    }
+    const thread = await Codex.thread(app, ask, tools);
     let input = Codex.input(whole);
     let first: string | null = null;
     let clean = true;
@@ -335,7 +341,7 @@ export namespace Codex {
     if (ask.server === "") {
       return [];
     }
-    const listed = await Agent.rpc(ask.server, signal, "tools/list", {});
+    const listed = await Agent.rpc(ask.server + "?vendor=openai-sub", signal, "tools/list", {});
     return listed.tools.map((t) => ({ name: t.name, info: t.description, schema: t.inputSchema }));
   }
 
@@ -344,7 +350,7 @@ export namespace Codex {
   // A call without searches has no web search
   export async function thread(app: App, ask: Ask, tools: Tool[]): Promise<Thread> {
     const who = JSON.stringify([ask.chat, ask.agent === true, ask.who]);
-    const key = JSON.stringify([who, ask.model, OpenAI.system(ask), tools, ask.searches > 0]);
+    const key = JSON.stringify([who, ask.model, OpenAI.system(ask), tools, ask.searches]);
     const idle = app.pool.find((t) => t.key === key && !t.busy);
     if (idle !== undefined) {
       idle.busy = true;
@@ -359,7 +365,7 @@ export namespace Codex {
       cwd              : Harness.home("codex"),
       baseInstructions : OpenAI.system(ask),
       dynamicTools     : tools.map((t) => ({ type: "function", name: t.name, description: t.info, inputSchema: t.schema })),
-      config           : ask.searches > 0 ? null : { web_search: "disabled" },
+      config           : ask.searches ? null : { web_search: "disabled" },
     };
     const started = await app.call<ThreadStartResponse>("thread/start", params);
     const thread = { id: started.thread.id, key, who, busy: true, turns: 0 };
@@ -438,7 +444,7 @@ export namespace Codex {
         log({ $: "Start", of: p.callId });
         fresh();
         const stop = AbortSignal.any([signal, calls.signal]);
-        const run = Agent.call(ask.server, stop, p.tool, args).catch((err: unknown) => ({ text: stop.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [] }));
+        const run = Agent.call(ask.server + "?vendor=openai-sub", stop, p.tool, args).catch((err: unknown) => ({ text: stop.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [] }));
         running.add(run);
         quiet();
         const out = await run.finally(() => {

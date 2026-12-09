@@ -340,7 +340,6 @@ export function size_show(bytes: number): string {
 }
 
 export const FIT    = 1568;
-export const IMAGE  = 2 ** 20;
 export const PIXELS = 2 ** 28;
 
 

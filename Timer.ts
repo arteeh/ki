@@ -6,16 +6,11 @@ type Cron = { sets: Array<Set<number>>; day: boolean; week: boolean };
 
 type Wall = { y: number; mo: number; d: number; h: number; mi: number; wd: number };
 
-export const TIMERS = 50;
-const TEXT   = 2000;
-
 const LATE  = 60000;
 
 const AHEAD = 8 * 366;
 
 const MINUTE = 60000;
-
-const GAP = 5;
 
 const FIELDS: Array<[number, number, string[]]> = [
   [0, 59, []],
@@ -145,12 +140,6 @@ function cron_next(c: Cron, zone: string, after: number): number | null {
   return null;
 }
 
-function cron_gap(c: Cron): number {
-  const times = [...c.sets[1]].flatMap((h) => [...c.sets[0]].map((mi) => h * 60 + mi)).sort((a, b) => a - b);
-  const gaps = times.map((_, k) => (k === 0 ? times[times.length - 1] - 1440 : times[k - 1])).map((prev, k) => times[k] - prev);
-  return Math.min(...gaps);
-}
-
 function at_read(text: string, zone: string): number | string {
   const m = /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::\d\d(?:\.\d+)?)?\s*(Z|[+-]\d\d:?\d\d)?$/i.exec(text.trim());
   const [y, mo, d, h, mi] = (m ?? []).slice(1, 6).map(Number);
@@ -169,8 +158,8 @@ export function timer_new(args: { message?: unknown; at?: unknown; cron?: unknow
   const text = text_of(args.message).trim();
   const zone = text_of(args.zone);
   const [at, cron] = [args.at, args.cron].map((x) => (x === undefined || x === null || x === "" ? null : text_of(x)));
-  if (text === "" || text.length > TEXT) {
-    return "A schedule's message has 1 to " + TEXT + " characters.";
+  if (text === "") {
+    return "A schedule needs a message.";
   }
   if (!zone_ok(zone)) {
     return "No time zone " + JSON.stringify(zone) + ": give an IANA name, such as Europe/Amsterdam or UTC.";
@@ -181,9 +170,6 @@ export function timer_new(args: { message?: unknown; at?: unknown; cron?: unknow
   const read = cron === null ? null : cron_read(cron);
   if (typeof read === "string") {
     return read;
-  }
-  if (read !== null && cron_gap(read) < GAP) {
-    return "A cron's times must be at least " + GAP + " minutes apart (*/" + GAP + " is the most often).";
   }
   const ms = read !== null ? cron_next(read, zone, now) : at !== null ? at_read(at, zone) : null;
   if (typeof ms === "string") {
