@@ -142,7 +142,7 @@ const LEAVES = "/leaves.jsonl";
 
 // a line after a message's first that reads as a line of the view or a
 // zoom ("12|", "8+4|", "12 · 2026-11-24 10:47 +01:00|")
-const LISTED = /\n\s*\d+(?:\+\d+)?(?: · [^|\n]*)?\|/;
+const LISTED = /\n\s*(?:\d+(?:\+\d+)?(?: · [^|\n]*)?\||## \d{4}-\d{2}-\d{2}\b)/;
 
 const LOGGED = 60e3;
 
@@ -287,19 +287,19 @@ export namespace Memory {
   }
 
   // a leaf's line before it is summarized: its source, whole or its start
-  export function raw_line(mem: Memory, j: number, text = Memory.cut(Memory.flat(Memory.leaf_text(mem, j)))): string {
-    return Memory.line({ l: 0, i: j }, text).replace(/<\/chat>/gi, "<\\/chat>");
+  export function raw_line(mem: Memory, j: number, text = Memory.cut(Memory.flat(Memory.leaf_text(mem, j))), at = ""): string {
+    return Memory.line({ l: 0, i: j }, text, at).replace(/<\/chat>/gi, "<\\/chat>");
   }
 
   // the lines of the work not laid yet, oldest first: the newest whole as
   // long as room bytes hold them, the rest their start
-  export function pending_lines(mem: Memory, room: number): string[] {
-    const out: string[] = [];
+  export function pending_lines(mem: Memory, room: number): Array<{ j: number; text?: string }> {
+    const out: Array<{ j: number; text?: string }> = [];
     for (let j = mem.leaves.length + Memory.pending(mem).length - 1; j >= mem.leaves.length; j--) {
       const text = Memory.flat(Memory.leaf_text(mem, j));
       const whole = Memory.bytes(text) <= room;
       room = whole ? room - Memory.bytes(text) : 0;
-      out.push(Memory.raw_line(mem, j, whole ? text : undefined));
+      out.push({ j, text: whole ? text : undefined });
     }
     return out.reverse();
   }
@@ -1209,7 +1209,7 @@ export namespace Memory {
   export async function build(mem: Memory, l: number, i: number, text: string): Promise<void> {
     const task = { text: Memory.task(mem, l, i) + text + "\n</input>", mark: false };
     const upto = Math.min(Memory.ctx(l, i), Memory.first(mem, Memory.side(mem, l, i)));
-    const blocks = [...Memory.blocks(mem, upto, Memory.last(mem, Memory.before(mem.seen.parts, upto), config.COMPACTOR_CONTEXT)), task];
+    const blocks = [...Memory.blocks(mem, upto, Memory.last(mem, Memory.before(mem.seen.parts, upto), config.COMPACTOR_CONTEXT), [], false), task];
     const { lines, end } = await Memory.ask_till_fits(mem, l, i, blocks);
     if (lines.length === 0 && Memory.cut_short(end)) {
       throw new Error(end.text);
@@ -1564,8 +1564,30 @@ export namespace Memory {
   }
 
   // the view of the parts before leaf end, and lines after them
-  export function blocks(mem: Memory, end: number, parts: Part[], more: string[] = []): Block[] {
-    const lines = [...Memory.before(parts, end).filter((part) => Memory.built(mem, part.l, part.i)).map((part) => Memory.entry(mem, part, Memory.text(mem, part))), ...more].map((line) => line + "\n");
+  export function blocks(mem: Memory, end: number, parts: Part[], more: Array<{ j: number; text?: string }> = [], dated = true): Block[] {
+    let prev: Day | null = null;
+    const lines: string[] = [];
+    for (const part of Memory.before(parts, end)) {
+      if (!Memory.built(mem, part.l, part.i)) {
+        continue;
+      }
+      if (dated) {
+        const [head, at, next] = day_step(Memory.part_date(mem, part), prev);
+        prev = next;
+        lines.push(head + Memory.entry(mem, part, Memory.text(mem, part), at) + "\n");
+      } else {
+        lines.push(Memory.entry(mem, part, Memory.text(mem, part)) + "\n");
+      }
+    }
+    for (const item of more) {
+      if (dated) {
+        const [head, at, next] = day_step(Memory.leaf_date(mem, item.j), prev);
+        prev = next;
+        lines.push(head + Memory.raw_line(mem, item.j, item.text, at) + "\n");
+      } else {
+        lines.push(Memory.raw_line(mem, item.j, item.text) + "\n");
+      }
+    }
     const whole = Math.floor(lines.length / BLOCK);
     const blocks: Block[] = [{ text: "<chat>\n", mark: whole === 0 }];
     for (let k = 0; k < whole; k++) {
@@ -1577,24 +1599,34 @@ export namespace Memory {
 
   export function talk_prefix(mem: Memory, end: number, parts: Part[], talk: number): string {
     const before = parts.flatMap((part) => Memory.upto(mem, part, Memory.leaf_at(mem, Math.min(talk, end))));
+    let prev: Day | null = null;
     const lines = before.flatMap((part) => {
       const text = Memory.node(mem, part);
-      return text === null ? [] : [Memory.entry(mem, part, text) + "\n"];
+      if (text === null) {
+        return [];
+      }
+      const [head, at, next] = day_step(Memory.part_date(mem, part), prev);
+      prev = next;
+      return [head + Memory.entry(mem, part, text, at) + "\n"];
     });
     return "<chat>\n" + lines.join("") + Prompts.prompt("talking", { id: String(Memory.leaf_of(mem, talk)) }) + "\n";
   }
 
   export function talking(mem: Memory, end: number, parts: Part[], talk: number, cuts: number[], head: string | null = null): Block[] {
-    const texts = [head ?? Memory.talk_prefix(mem, end, parts, talk)];
+    const prefix = head ?? Memory.talk_prefix(mem, end, parts, talk);
+    const texts = [prefix];
     const stops = [...new Set(cuts.filter((c) => c > talk && c < end))].sort((a, b) => a - b);
     if (end > talk) {
       stops.push(end);
     }
+    let prev = last_day(prefix);
     let at = talk;
     for (const to of stops) {
       let text = "";
       for (let i = at; i < to; i++) {
-        text += Memory.talk_line(mem, i) + "\n";
+        const [day_head, time_at, next] = day_step(Memory.at(mem, i).date, prev);
+        prev = next;
+        text += day_head + Memory.talk_line(mem, i, time_at) + "\n";
       }
       texts.push(text);
       at = to;
@@ -1618,11 +1650,11 @@ export namespace Memory {
 
   // a message whole, under the id of the leaf it starts in: bare if it is
   // that leaf, whole
-  export function talk_line(mem: Memory, i: number): string {
+  export function talk_line(mem: Memory, i: number, at = ""): string {
     const root = Memory.at(mem, i);
     const j = Memory.leaf_of(mem, i);
     const whole = Memory.alone(root) && Memory.leaf_root(mem, j)?.i === i;
-    return (whole ? String(j) : Memory.ref({ l: 0, i: j })) + "|" + Memory.show(root).replace(/<\/chat>/gi, "<\\/chat>");
+    return (whole ? String(j) : Memory.ref({ l: 0, i: j })) + at + "|" + Memory.show(root).replace(/<\/chat>/gi, "<\\/chat>");
   }
 
   export function talk_room(input: number): number {
@@ -1634,7 +1666,7 @@ export namespace Memory {
     for (let i = from; i < end; i++) {
       let n = mem.talked.get(i);
       if (n === undefined) {
-        n = Memory.bytes(Memory.talk_line(mem, i)) + 1;
+        n = Memory.bytes(Memory.talk_line(mem, i, " · " + stamp(Memory.at(mem, i).date).time)) + 1;
         mem.talked.set(i, n);
       }
       size += n;
@@ -1695,6 +1727,19 @@ export namespace Memory {
   export function span_when(mem: Memory, part: Part): string {
     const [a, b] = Memory.span_pages(mem, part);
     return Memory.when(Memory.at(mem, a).date, a === b ? undefined : Memory.at(mem, b).date);
+  }
+
+  export function leaf_date(mem: Memory, j: number): string {
+    return Memory.at(mem, Memory.leaf_pages(mem, j)[0]).date;
+  }
+
+  export function part_date(mem: Memory, part: Part): string {
+    return Memory.leaf_date(mem, Memory.span(part)[0]);
+  }
+
+  export function clock(iso: string): string {
+    const x = stamp(iso);
+    return x.day + " " + x.weekday + " " + x.time + " " + x.zone;
   }
 
   // the first and last page a part holds some of
@@ -1889,10 +1934,34 @@ export namespace Memory {
 
 }
 
-function stamp(iso: string): { day: string; time: string; seconds: string; zone: string } {
+type Day = { day: string; zone: string };
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+function day_step(iso: string, prev: Day | null): [string, string, Day] {
+  const d = stamp(iso);
+  const need_day = prev === null || d.day !== prev.day || d.zone !== prev.zone;
+  const need_zone = prev === null || d.zone !== prev.zone;
+  const head = need_day ? "## " + d.day + " " + d.weekday + (need_zone ? " " + d.zone : "") + "\n" : "";
+  return [head, " · " + d.time, { day: d.day, zone: d.zone }];
+}
+
+function last_day(prefix: string): Day | null {
+  let day: string | null = null;
+  let zone: string | null = null;
+  for (const m of prefix.matchAll(/^## (\d{4}-\d{2}-\d{2}) [A-Za-z]+(?: ([+-]\d{2}:\d{2}))?$/gm)) {
+    day = m[1];
+    if (m[2] !== undefined) {
+      zone = m[2];
+    }
+  }
+  return day !== null && zone !== null ? { day, zone } : null;
+}
+
+function stamp(iso: string): { day: string; weekday: string; time: string; seconds: string; zone: string } {
   const d = new Date(iso);
   const two = (n: number) => String(n).padStart(2, "0");
   const off = -d.getTimezoneOffset();
   const zone = (off < 0 ? "-" : "+") + two(Math.floor(Math.abs(off) / 60)) + ":" + two(Math.abs(off) % 60);
-  return { day: d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()), time: two(d.getHours()) + ":" + two(d.getMinutes()), seconds: two(d.getSeconds()), zone };
+  return { day: d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()), weekday: WEEKDAYS[d.getDay()], time: two(d.getHours()) + ":" + two(d.getMinutes()), seconds: two(d.getSeconds()), zone };
 }

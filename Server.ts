@@ -58,7 +58,7 @@ type Body = { fh: fs.promises.FileHandle; size: number };
 
 // note: the app's own message that starts a turn (go-on, restarted),
 // which only that turn's requests say, never kept (#223)
-type Msg = { id: number; end: number; note?: string };
+type Msg = { id: number; end: number; note?: string; date?: string };
 
 type Talk = Run<Pending, Msg> | Run<Told, Msg>;
 
@@ -456,7 +456,7 @@ namespace Chat {
       if (save) {
         Memory.save(chat.mem);
       }
-      return { id: chat.mem.count, end: chat.mem.count, note: post.starter === undefined ? post.text : Prompts.prompt(post.starter) };
+      return { id: chat.mem.count, end: chat.mem.count, note: post.starter === undefined ? post.text : Prompts.prompt(post.starter), date: new Date().toISOString() };
     }
     const msg = Chat.push(chat, chat.main, post.kind, post.text, post.images, false, post.act, { ...(post.from === undefined ? {} : { from: post.from }), ...(post.lead === undefined ? {} : { lead: post.lead }), ...(post.cmds === undefined ? {} : { cmds: post.cmds }) }, true);
     if (fresh && chat.mem.turn_at !== msg.id) {
@@ -678,15 +678,18 @@ namespace Chat {
     }
     const msgs = take();
     // a turn carried on after a limit or a failure took its own note again
-    const says = msgs.filter((m, k) => (m.note === undefined ? m.end > from : msgs.findIndex((x) => x.note === m.note) === k)).map((m) => Chat.told(mem, m, from));
+    const kept = msgs.filter((m, k) => (m.note === undefined ? m.end > from : msgs.findIndex((x) => x.note === m.note) === k));
+    const says = kept.map((m) => Chat.told(mem, m, from));
     const view = snap.talk === null ? Memory.view(mem, from, Memory.fitted(mem)) : Memory.view(mem, from, mem.view.parts, snap.talk, cuts, head);
     const text = (chat.stopped ? STOPPED_TOLD + "\n\n" : "") + says.map((say) => AskAI.labeled(say)).join("\n\n");
+    const turn_date = kept.reduce<string | null>((d, m) => (m.note === undefined ? Memory.at(mem, m.end - 1).date : m.date ?? d), null) ?? (mem.count > 0 ? Memory.at(mem, mem.count - 1).date : null);
+    const turn = Prompts.prompt("turn") + (turn_date === null ? "" : " " + Memory.clock(turn_date));
     chat.stopped = false;
     const server = Tools.at(chat.tools, chat.who);
     chat.eye = Chat.eye(mem, from);
     chat.socks.forEach((sock) => Chat.show(chat, sock));
     const media = says.flatMap((say) => say.media ?? []);
-    const blocks = [...view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(chat.leader), { text: Prompts.prompt("turn") + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs), ...(media.length > 0 ? { media } : {}) }];
+    const blocks = [...view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(chat.leader), { text: turn + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs), ...(media.length > 0 ? { media } : {}) }];
     const model = chat.pick.model;
     const talking = snap.talk !== null;
     const session = snap.id;

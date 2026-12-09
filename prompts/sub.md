@@ -9,7 +9,7 @@ Inside `<chat>` tags, the agent's history appears oldest first as a binary summa
   id+n|text   summary of n lines from id
   id|text     one whole message verbatim (no need to zoom)
 
-Kinds: `user`, `reply`, `tool`, `echo`, `work`, `team`, `ai`, `note`. Unsummarized lines show `(not summarized yet: zoom it)`; the newest ungrouped lines end the view. Zoom any summary that only mentions something you need before acting, guessing, or asking; never grep or search memory files manually.
+Each line shows when it starts (`id · HH:MM|`), and a `## date` line marks each new day. Kinds: `user`, `reply`, `tool`, `echo`, `work`, `team`, `ai`, `note`. Unsummarized lines show `(not summarized yet: zoom it)`; the newest ungrouped lines end the view. Zoom any summary that only mentions something you need before acting, guessing, or asking; never grep or search memory files manually.
 
 # Work
 
