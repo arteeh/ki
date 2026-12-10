@@ -2611,8 +2611,6 @@ function settings_draw(page: Page): void {
   const blocks = blocks_of();
   const acked = new Map<number, string>(profs.map((p) => [p.id, p.name]));
   const box = form.querySelector<HTMLElement>(".profiles .field");
-  // the profiles a pick can name: each with a name and a model, once
-  const names = () => [...new Set(profs.filter((p) => p.list.length > 0).map((p) => p.name.trim()).filter((name) => name !== ""))];
   const zdr = () => form.querySelector<HTMLInputElement>(`input[name="zdr"]`)?.checked ?? row("zdr")?.value !== "off";
   const voice_zdr = () => form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`)?.checked ?? row("voice_zdr")?.value === "on";
   // a model that can't run while Zero Data Retention is on: OpenRouter's
@@ -2628,6 +2626,25 @@ function settings_draw(page: Page): void {
     return boxes.length === 0 ? Html.list(row(key)?.value ?? "") : boxes.filter((b) => b.checked).map((b) => b.value);
   };
   const catalog = () => Pick.build(page.lists, listed("models"), listed("vendors") as Vendor[], zdr());
+  const vendor_title = (v: string) => Html.COMPANIES.find((c) => c.vendor === v)?.title ?? v;
+  const entry_why = (m: string, cat = catalog(), on = listed("vendors")): string | undefined => {
+    const [vendor = "", label = ""] = m.split(":");
+    if (Pick.model(cat, vendor as Vendor, label) !== undefined) {
+      return undefined;
+    }
+    if (!on.includes(vendor)) {
+      return vendor_title(vendor) + " is disabled.";
+    }
+    if (vendor === "openrouter-api" && router_off(label)) {
+      return "It has no Zero Data Retention endpoint.";
+    }
+    return "Not available.";
+  };
+  const names = () => {
+    const cat = catalog();
+    const on = listed("vendors");
+    return [...new Set(profs.filter((p) => p.list.some((m) => entry_why(m, cat, on) === undefined)).map((p) => p.name.trim()).filter((name) => name !== ""))];
+  };
   // a one-model setting as its value is now: what it shows, what's wrong
   const one_of = (key: string, value: string): [Html.One | null, string] => {
     const none = { small: "", off: false, efforts: [], effort: "", speeds: [], speed: "" };
@@ -2638,13 +2655,19 @@ function settings_draw(page: Page): void {
       const off = voice_off(value);
       return [{ ...none, text: value, off }, no_key() ? "No OpenRouter key set." : off ? "It has no Zero Data Retention." : ""];
     }
+    const cat = catalog();
+    const on = listed("vendors");
     if (!value.includes(":")) {
-      const off = !names().includes(value);
-      return [{ ...none, text: value, small: "Profile", off }, off ? "No such profile." : ""];
+      const prof = profs.find((p) => p.name.trim() === value && p.list.length > 0);
+      if (prof === undefined) {
+        return [{ ...none, text: value, small: "Profile", off: true }, "No such profile."];
+      }
+      const off = prof.list.every((m) => entry_why(m, cat, on) !== undefined);
+      return [{ ...none, text: value, small: "Profile", off }, off ? "No available models in profile." : ""];
     }
     const [vendor = "", label = "", effort = "", speed = ""] = value.split(":");
-    const m = Pick.model(catalog(), vendor as Vendor, label);
-    const why = m === undefined ? "Not available." : vendor === "openrouter-api" && no_key() ? "No OpenRouter key set." : "";
+    const m = Pick.model(cat, vendor as Vendor, label);
+    const why = m === undefined ? (entry_why(value, cat, on) ?? "Not available.") : vendor === "openrouter-api" && no_key() ? "No OpenRouter key set." : "";
     return [{ text: label, small: vendor, off: m === undefined, efforts: m?.efforts ?? [], effort, speeds: m?.speeds ?? [], speed }, why];
   };
   // drawn again only when it changes, its field or effort or speed keeping
@@ -2685,7 +2708,7 @@ function settings_draw(page: Page): void {
       const wrap = form.querySelector<HTMLElement>(`.mwrap[data-l="m:${c.company}"]`);
       const models = blocks.get(c.company) ?? [];
       if (wrap !== null) {
-        wrap.innerHTML = Html.mlist_html("m:" + c.company, models.map((m) => ({ value: m, text: m, off: c.company === "openrouter" && router_off(m) })), row("models")?.from === "env");
+        wrap.innerHTML = Html.mlist_html("m:" + c.company, models.map((m) => ({ value: m, text: m, off: c.company === "openrouter" && router_off(m) ? "Not offered: it has no Zero Data Retention endpoint" : undefined })), row("models")?.from === "env");
       }
     }
     (focus === undefined ? null : form.querySelector<HTMLElement>(focus))?.focus();
@@ -2699,12 +2722,40 @@ function settings_draw(page: Page): void {
     const el = where?.querySelector(":scope > .err");
     if (el) el.textContent = why;
   };
+  const revert = (key: string) => {
+    if (key === "vendors") {
+      const on = Html.list(row("vendors")?.value ?? "");
+      for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="vendors"]`)) b.checked = on.includes(b.value);
+      profs_draw();
+    } else if (key === "zdr") {
+      const box = form.querySelector<HTMLInputElement>(`input[name="zdr"]`);
+      if (box !== null) box.checked = row("zdr")?.value !== "off";
+      blocks_draw();
+      profs_draw();
+    } else if (key === "thinking" || key === "voice_zdr") {
+      const box = form.querySelector<HTMLInputElement>(`input[name="${CSS.escape(key)}"]`);
+      if (box !== null) box.checked = row(key)?.value === "on";
+    } else if (key === "models") {
+      for (const [c, models] of blocks_of()) blocks.set(c, models);
+      blocks_draw();
+      profs_draw();
+    } else if (key === "profiles") {
+      profs.splice(0, profs.length, ...Object.entries(page.profiles).map(([name, list]) => ({ id: next_prof++, name, list: [...list] })));
+      acked.clear();
+      for (const p of profs) acked.set(p.id, p.name);
+      profs_draw();
+    } else if (key === "compactor" || key === "voice") {
+      const input = field(key);
+      if (input !== null) input.value = row(key)?.value ?? "";
+    }
+    warning();
+  };
   const save = (key: string, value: string | null | Prof[], area?: HTMLElement) => {
     dirty.add(key);
     RENEW.dirty.add(form);
     const rev = (revisions.get(key) ?? 0) + 1;
     revisions.set(key, rev);
-    error(key, "", area);
+    for (const el of form.querySelectorAll(".err")) el.textContent = "";
     chain = chain.then(async () => {
       if (revisions.get(key) !== rev) return;
       const secret = key.startsWith("key.");
@@ -2714,23 +2765,24 @@ function settings_draw(page: Page): void {
           const was = acked.get(p.id);
           return was !== undefined && was !== p.name ? [[was, p.name] as const] : [];
         });
-        const renamed = Object.fromEntries(Html.PICKS.flatMap((k) => {
-          const name = row(k)?.from === "env" ? undefined : renames.find(([was]) => was === row(k)?.value)?.[1];
-          return name ? [[k, name]] : [];
-        }));
-        body = { profiles: Object.fromEntries(value.map((p) => [p.name, p.list])), set: renamed };
+        const comp = row("compactor")?.from === "env" ? undefined : renames.find(([was]) => was === row("compactor")?.value)?.[1];
+        body = { profiles: Object.fromEntries(value.map((p) => [p.name, p.list])), set: comp ? { compactor: comp } : {} };
       } else {
         body = secret ? { keys: { [key.slice(4)]: value } } : { set: { [key]: value } };
       }
       RENEW.saving++;
       const out = await View.post("/api/settings", { version: page.version, ...body }).finally(() => RENEW.saving--);
       if (!out.ok) {
-        if (!form.isConnected) {
+        if (revisions.get(key) === rev) {
           dirty.delete(key);
-          RENEW.dirty.delete(form);
-          return;
+          if (!dirty.size) RENEW.dirty.delete(form);
         }
-        if (revisions.get(key) === rev) error(key, text_of(out.error, "Could not save."), area);
+        if (!form.isConnected) return;
+        if (revisions.get(key) === rev) {
+          revert(key);
+          const target = typeof out.key === "string" && out.key !== "" ? out.key : key;
+          error(target, text_of(out.error, "Could not save."), target === key ? area : undefined);
+        }
         return;
       }
       const previous = page;
@@ -2760,15 +2812,14 @@ function settings_draw(page: Page): void {
         }
       }
       // what this save changed besides itself, a default that follows the
-      // sign-ins and keys or a pick repaired (Config.ts config_repair), as
+      // sign-ins and keys or a compactor repaired (Config.ts config_repair), as
       // the server has it now
-      for (const k of Html.PICKS) {
-        const input = field(k);
-        const r = row(k);
-        if (input === null || r === undefined || dirty.has(k)) continue;
-        input.value = r.value;
-        const from = form.querySelector(`.set.one[data-key="${k}"] > .one-head > .from`);
-        if (from !== null) from.outerHTML = Html.from_html(r);
+      const comp_input = field("compactor");
+      const comp_row = row("compactor");
+      if (comp_input !== null && comp_row !== undefined && !dirty.has("compactor")) {
+        comp_input.value = comp_row.value;
+        const from = form.querySelector(`.set.one[data-key="compactor"] > .one-head > .from`);
+        if (from !== null) from.outerHTML = Html.from_html(comp_row);
       }
       if (!dirty.has("vendors")) {
         const on = Html.list(row("vendors")?.value ?? "");
@@ -2787,12 +2838,15 @@ function settings_draw(page: Page): void {
       }
       warning();
     }).catch((e: unknown) => {
-      if (!form.isConnected) {
+      if (revisions.get(key) === rev) {
         dirty.delete(key);
-        RENEW.dirty.delete(form);
-        return;
+        if (!dirty.size) RENEW.dirty.delete(form);
       }
-      error(key, err_why(e), area);
+      if (!form.isConnected) return;
+      if (revisions.get(key) === rev) {
+        revert(key);
+        error(key, err_why(e), area);
+      }
     });
   };
   const save_profiles = () => {
@@ -2828,11 +2882,22 @@ function settings_draw(page: Page): void {
     if (!key || (key.startsWith("key.") && !input.value.trim())) return;
     save(key, key === "vendors" ? listed(key).join(",") : input.type === "checkbox" ? input.checked ? "on" : "off" : input.value.trim(), input.closest<HTMLElement>(".set") ?? undefined);
     if (key === "zdr") blocks_draw();
+    if (key === "vendors" || key === "zdr") profs_draw();
     warning();
   };
   const profs_draw = (focus?: string) => {
     if (box !== null) {
-      box.innerHTML = Html.profiles_html(profs.map((p): [string, string[]] => [p.name, p.list]), page.profiles_env);
+      const cat = catalog();
+      const on = listed("vendors");
+      box.innerHTML = Html.profiles_html(profs.map((p) => {
+        const items = p.list.map((m) => {
+          const [vendor = "", label = m, ...rest] = m.split(":");
+          const why = entry_why(m, cat, on);
+          return { value: m, text: label, small: [...rest, vendor].join(" · "), off: why === undefined ? undefined : "Not offered: " + why.replace(/\.$/, "") };
+        });
+        const warn = items.length > 0 && items.every((m) => m.off !== undefined) ? "No available models." : "";
+        return { name: p.name, items, warn };
+      }), page.profiles_env);
       (focus === undefined ? null : box.querySelector<HTMLElement>(focus) ?? box.querySelector<HTMLElement>(".pnew"))?.focus();
     }
   };
@@ -2845,6 +2910,7 @@ function settings_draw(page: Page): void {
     if (key.startsWith("m:")) {
       save("models", listed("models").join(","), form.querySelector<HTMLElement>(`.block[data-company="${key.slice(2)}"]`) ?? undefined);
       blocks_draw(focus);
+      profs_draw();
     } else {
       save_profiles();
       profs_draw(focus);

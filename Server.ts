@@ -267,7 +267,7 @@ namespace Chat {
       on     : (run, ev) => Chat.on(chat, run, ev),
       change : () => Chat.change(chat),
     });
-    const pick = Pick.load(mem.pick, config.OFFER, config.PICK);
+    const pick = Pick.load(mem.pick, config.OFFER, Pick.default_pick(config.OFFER));
     const chat: Chat = {
       id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", asked: false,
       eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), gone: new Map(), leader: null,
@@ -278,7 +278,7 @@ namespace Chat {
     Main.chats.set(id, chat);
     Main.keep_picks();
     const saved = mem.pick === null ? null : Chat.pick_name(mem.pick as Pick);
-    if (saved !== null && saved !== Chat.pick_name(pick)) {
+    if (saved !== null && pick.model !== "" && saved !== Chat.pick_name(pick)) {
       mem.pick = pick;
       Memory.save(mem);
       Main.keep_picks();
@@ -2015,10 +2015,10 @@ namespace Chat {
   }
 
   export function offer(chat: Chat): void {
-    const pick = Pick.load(chat.mem.pick, config.OFFER, config.PICK);
+    const pick = Pick.load(chat.mem.pick, config.OFFER, Pick.default_pick(config.OFFER));
     const saved = chat.mem.pick === null ? null : Chat.pick_name(chat.mem.pick as Pick);
     chat.pick = pick;
-    if (saved !== null && saved !== Chat.pick_name(pick)) {
+    if (saved !== null && pick.model !== "" && saved !== Chat.pick_name(pick)) {
       chat.mem.pick = pick;
       Memory.save(chat.mem);
       Main.keep_picks();

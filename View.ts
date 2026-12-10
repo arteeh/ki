@@ -1115,6 +1115,9 @@ export function view_pick(v: View): Knob[] {
 
 function view_knobs(v: View, pick: Pick, menus: boolean): Knob[] {
   const { model, effort, speed, profile } = pick;
+  if (model === "" && profile === undefined) {
+    return [];
+  }
   const ranks = (v.profiles?.[profile ?? ""] ?? []).map((f) => f.model.label).join(", ");
   const choices = (move: Move) => (menus ? view_choices(pick, move, v) : []);
   return [

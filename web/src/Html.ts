@@ -367,12 +367,10 @@ export function notify_html(notify: Notify): string {
 // the title of a card that holds one model, and what it's for (its
 // controls' names, its modal's title)
 const ONE: Record<string, string> = {
-  pick      : "Chat",
-  compactor : "Compactor",
+  compactor : "Model",
   voice     : "Model",
 };
 export const ONE_FOR: Record<string, string> = {
-  pick      : "Chat",
   compactor : "Compactor",
   voice     : "Dictation",
 };
@@ -394,8 +392,6 @@ const SIGN_IN: Partial<Record<Vendor, string>> = {
 
 const VENDOR_KEY: Record<string, string> = { "openrouter-api": "openrouter" };
 
-export const PICKS = ["pick", "compactor"];
-
 // the server's settings, each saved as it's changed (#125); what the
 // server's environment sets shows, and can't be changed here
 export function settings_html(page: Page): string {
@@ -406,9 +402,9 @@ export function settings_html(page: Page): string {
   const general = `<section class="general"><h2>General</h2>${thinking === undefined ? "" : switch_html(thinking, "Show thinking")}<div class="notify-slot"></div></section>`;
   const providers = `<h3>Providers</h3><div class="cards">${COMPANIES.map((b) => company_html(b, page, all)).join("")}</div>`;
   const profiles = `<h3>Profiles</h3>${page.profiles_env ? `<p class="meta">Set by KI_PROFILES</p>` : ""}<div class="set profiles" data-key="profiles"><div class="field"></div><p class="err"></p></div>`;
-  const picks = PICKS.flatMap((k) => all.get(k) ?? []);
-  const defaults = `<h3>Defaults</h3><div class="cards">${picks.map((r) => `<div class="card">${one_html(r)}</div>`).join("")}</div>`;
-  return error + none + `<form class="settings" autocomplete="off">` + general + section_html("Models", providers + profiles + defaults) + dictation_html(all) + `</form>`;
+  const comp = all.get("compactor");
+  const compactor = comp === undefined ? "" : `<h3>Compactor</h3><div class="card">${one_html(comp)}</div>`;
+  return error + none + `<form class="settings" autocomplete="off">` + general + section_html("Models", providers + profiles + compactor) + dictation_html(all) + `</form>`;
 }
 
 function dictation_html(all: Map<string, Row>): string {
@@ -454,10 +450,10 @@ function company_html(b: (typeof COMPANIES)[number], page: Page, all: Map<string
   return `<div class="card set block" data-key="vendors models" data-company="${b.company}">${head}${set_by(vendors)}${how}${zdr_box}<div class="mwrap" data-l="m:${b.company}"></div>${set_by(all.get("models"))}${warn}<p class="err"></p></div>`;
 }
 
-export function mlist_html(key: string, items: Array<{ value: string; text: string; small?: string; off?: boolean }>, locked = false): string {
+export function mlist_html(key: string, items: Array<{ value: string; text: string; small?: string; off?: string }>, locked = false): string {
   const grip = (m: (typeof items)[number], j: number) => (locked ? "" : `<button type="button" class="grip" data-l="${esc(key)}" data-j="${j}" aria-label="Move ${esc(m.text)}">⠿</button>`);
   const out = (m: (typeof items)[number], j: number) => (locked ? "" : `<button type="button" class="out" data-l="${esc(key)}" data-j="${j}" aria-label="Remove ${esc(m.text)}">×</button>`);
-  const one = (m: (typeof items)[number], j: number) => `<li data-j="${j}"${m.off === true ? ` class="off" title="Not offered: it has no Zero Data Retention endpoint"` : ""}>${grip(m, j)}<span>${esc(m.text)}${m.small === undefined ? "" : ` <small>${esc(m.small)}</small>`}</span>${out(m, j)}</li>`;
+  const one = (m: (typeof items)[number], j: number) => `<li data-j="${j}"${m.off ? ` class="off" title="${esc(m.off)}"` : ""}>${grip(m, j)}<span>${esc(m.text)}${m.small === undefined ? "" : ` <small>${esc(m.small)}</small>`}</span>${out(m, j)}</li>`;
   const rows = items.length === 0 ? "" : `<ol class="mlist">${items.map(one).join("")}</ol>`;
   return rows + (locked ? "" : `<button type="button" class="madd" data-l="${esc(key)}">Add model</button>`);
 }
@@ -466,14 +462,10 @@ export function offered(catalog: Catalog, vendors: string[], models: string[]): 
   return Pick.models(catalog, VENDORS.filter((v) => vendors.includes(v)), models).map(([v, m]) => v + ":" + m.label);
 }
 
-export function profiles_html(profiles: Array<[string, string[]]>, locked: boolean): string {
-  const model = (m: string) => {
-    const [vendor = "", label = m, ...rest] = m.split(":");
-    return { value: m, text: label, small: [...rest, vendor].join(" · ") };
-  };
+export function profiles_html(profiles: Array<{ name: string; items: Array<{ value: string; text: string; small?: string; off?: string }>; warn: string }>, locked: boolean): string {
   const del = (i: number) => (locked ? "" : `<button type="button" class="chip red pdel" data-i="${i}">Delete</button>`);
-  const one = ([name, list]: [string, string[]], i: number) =>
-    `<div class="card prof" data-i="${i}"><div class="name"><input class="pname" enterkeyhint="done" data-i="${i}" value="${esc(name)}" aria-label="Name" placeholder="Profile name" maxlength="60" spellcheck="false" autocapitalize="off"${locked ? " disabled" : ""}>${del(i)}</div>${mlist_html("p:" + i, list.map(model), locked)}</div>`;
+  const one = (p: (typeof profiles)[number], i: number) =>
+    `<div class="card prof" data-i="${i}"><div class="name"><input class="pname" enterkeyhint="done" data-i="${i}" value="${esc(p.name)}" aria-label="Name" placeholder="Profile name" maxlength="60" spellcheck="false" autocapitalize="off"${locked ? " disabled" : ""}>${del(i)}</div>${mlist_html("p:" + i, p.items, locked)}<p class="warn" role="status">${esc(p.warn)}</p></div>`;
   const cards = profiles.length === 0 ? "" : `<div class="cards">${profiles.map(one).join("")}</div>`;
   return cards + (locked ? "" : `<button type="button" class="chip pnew">Add profile</button>`);
 }

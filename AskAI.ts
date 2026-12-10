@@ -235,7 +235,8 @@ export namespace AskAI {
         if (wait) {
           const ms = Math.min(WEEK, Math.max(AGAIN, (held?.until ?? 0) - Date.now()));
           const by = held?.pick ?? left;
-          const why = by.vendor + ":" + Pick.named(by, config.OFFER.catalog).model + ": " + (held !== undefined ? "usage limit" : end.why ?? end.text);
+          const label = Pick.named(by, config.OFFER.catalog).model;
+          const why = (label === "" ? "" : by.vendor + ":" + label + ": ") + (held !== undefined ? "usage limit" : end.why ?? end.text);
           on({ $: "Again", again: { why, until: Date.now() + ms, limit: held !== undefined } });
           await AskAI.nap_till_woken(ask, picks, ms, halt.signal);
           const now = ask.repick === undefined || halt.signal.aborted ? picks : AskAI.falls(ask.repick());
@@ -359,7 +360,8 @@ export namespace AskAI {
   export function start(ask: Ask, on: (ev: Event) => void): Try {
     try {
       if (ask.model === "") {
-        throw new Error("No model is offered here: add one in Settings, under Models");
+        const why = (ask.who === "compactor" || ask.who === "import") && config.COMPACTOR_WHY !== null ? config.COMPACTOR_WHY : "No model is offered here: add one in Settings, under Models";
+        throw new Error(why);
       }
       return ask.vendor === "claude-sub" ? ClaudeSub.ask(ask, on) : ask.vendor === "openai-sub" ? Codex.ask(ask, on) : ask.vendor === "google-sub" ? Agy.ask(ask, on) : Agent.ask(ask, on);
     } catch (err) {

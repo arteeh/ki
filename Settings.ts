@@ -233,21 +233,20 @@ export namespace Settings {
     }
     try {
       const { offer } = config.config_make(file);
-      // a pick set here is one offered as it is, not one mended (Config.ts config_run)
-      for (const key of ["pick", "compactor"].filter((k) => changed.has(k))) {
-        const text = config.config_value(file, key);
+      // a compactor set here is one offered as it is, not one mended (unless renaming an unavailable profile)
+      if (changed.has("compactor") && !changed.has("profiles")) {
+        const text = config.config_value(file, "compactor");
         const [vendor, model, effort, speed] = text.split(":");
         if (text !== "" && Pick.first(text, offer) === undefined && Pick.read({ vendor, model, effort, speed }, offer) === null) {
-          throw new Error("config: " + key + " is not offered as it is");
+          throw new Error("config: compactor is not offered as it is");
         }
       }
     } catch (err) {
       const text = err_why(err).replace(/^config: /, "");
       const key = text.startsWith("profile") ? "profiles" : config.SETTINGS.find((s) => text.startsWith(s.key + " "))?.key;
-      const pick = key === "pick" || key === "compactor";
-      const env = pick ? "KI_" + key.toUpperCase() : "";
-      const error = pick && process.env[env] !== undefined ? env + " names " + config.config_value(file, key) + ", which this leaves out: change " + env + " on the server first."
-        : pick ? config.config_value(file, key) + " isn't offered by the vendors and models checked: pick another." : key === "vendors" ? "There is no vendor " + text.replace(/^vendors can't offer /, "") + "." : text + ".";
+      const comp = key === "compactor";
+      const error = comp && process.env.KI_COMPACTOR !== undefined ? "KI_COMPACTOR names " + config.config_value(file, "compactor") + ", which this leaves out: change KI_COMPACTOR on the server first."
+        : comp ? config.config_value(file, "compactor") + " isn't offered by the vendors and models checked: pick another." : key === "vendors" ? "There is no vendor " + text.replace(/^vendors can't offer /, "") + "." : text + ".";
       return { error, key };
     }
     return null;

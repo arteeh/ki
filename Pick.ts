@@ -401,6 +401,15 @@ export namespace Pick {
     return model !== undefined && typeof effort === "string" && !Pick.takes(model, effort) ? Pick.no_effort(model, effort) : null;
   }
 
+  export function default_pick(offer: Offer): Pick {
+    const vendor = offer.vendors.find((v) => (offer.catalog[v] ?? []).length > 0);
+    const model = vendor === undefined ? undefined : offer.catalog[vendor]?.[0];
+    if (vendor === undefined || model === undefined) {
+      return { vendor: offer.vendors[0] ?? VENDORS[0], model: "", effort: "", speed: "slow" };
+    }
+    return { vendor, model: model.label, effort: model.effort, speed: "slow" };
+  }
+
   // one saved by an older Ki at an effort its model doesn't have loads at
   // the closest supported effort, else the model's default
   export function load(saved: object | null, offer: Offer, def: Pick): Pick {

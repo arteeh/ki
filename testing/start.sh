@@ -43,7 +43,7 @@ up fake.log "fake up"
 
 if [ ! -f ~/.ki/config.json ]; then
   mkdir -p ~/.ki/harnesses/claude/home
-  echo '{ "owner": "tester@example.com", "vendors": "claude-sub,openai-sub,google-sub,openrouter-api", "models": "fable-5.2,opus-5.5,sonnet-5.5,haiku-5.5,gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-terra,gpt-6-luna,gemini-4-neon,gemini-4-argon,gemini-3.8-flash", "pick": "claude-sub:sonnet-5.5:low:slow", "compactor": "claude-sub:haiku-5.5:low:slow", "agents": "claude-sub:sonnet-5.5:low:slow" }' > ~/.ki/config.json
+  echo '{ "owner": "tester@example.com", "vendors": "claude-sub,openai-sub,google-sub,openrouter-api", "models": "fable-5.2,opus-5.5,sonnet-5.5,haiku-5.5,gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-terra,gpt-6-luna,gemini-4-neon,gemini-4-argon,gemini-3.8-flash", "compactor": "claude-sub:haiku-5.5:low:slow", "agents": "claude-sub:sonnet-5.5:low:slow" }' > ~/.ki/config.json
   echo '{ "openrouter": "sk-or-v1-rig-fake-key" }' > ~/.ki/keys.json
   echo '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-fake","refreshToken":"sk-ant-ort01-rig-fake","expiresAt":4102444800000,"scopes":["user:inference","user:profile","user:sessions:claude_code"],"subscriptionType":"max"}}' > ~/.ki/harnesses/claude/home/.credentials.json
   ki serve chatgpt login > $R/logs/chatgpt-login.log

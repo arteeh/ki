@@ -14,17 +14,17 @@ export type Setting = { key: string; def: string; server_only: boolean };
 export type From = "env" | "file" | "default";
 
 type Made = {
-  offer     : Offer;
-  zdr       : boolean;
-  voice     : string;
-  voice_zdr : boolean;
-  pick      : Pick;
-  compactor : Pick;
-  context   : number;
-  after     : string;
-  hops      : number;
-  thinking  : boolean;
-  off       : string[];
+  offer         : Offer;
+  zdr           : boolean;
+  voice         : string;
+  voice_zdr     : boolean;
+  compactor     : Pick;
+  compactor_why : string | null;
+  context       : number;
+  after         : string;
+  hops          : number;
+  thinking      : boolean;
+  off           : string[];
 };
 
 export type McpServer = {
@@ -57,7 +57,6 @@ export const SETTINGS: Setting[] = [
   { key: "zdr",       def: "on",                                server_only: false },
   { key: "voice",     def: "openai/gpt-transcribe",             server_only: false },
   { key: "voice_zdr", def: "off",                               server_only: false },
-  { key: "pick",      def: "",                                  server_only: false },
   { key: "compactor", def: "",                                  server_only: false },
   { key: "compactor_context", def: "4",                         server_only: true },
   { key: "hops",      def: "4",                                 server_only: true },
@@ -112,9 +111,9 @@ export let   VOICE_ZDR  = MADE.voice_zdr;
 export let   AFTER      = MADE.after;
 export let   HOPS       = MADE.hops;
 export let   THINKING   = MADE.thinking;
-export let   PICK       = MADE.pick;
 
-export let   COMPACTOR  = MADE.compactor;
+export let   COMPACTOR     = MADE.compactor;
+export let   COMPACTOR_WHY = MADE.compactor_why;
 export let   COMPACTOR_CONTEXT = MADE.context;
 // the MCP servers switched off in Settings, for every agent (config.json's mcp_off)
 export let   MCP_OFF    = MADE.off;
@@ -145,10 +144,10 @@ export function config_default(file: Record<string, unknown>, key: string): stri
   if (key === "models") {
     return config_default_models();
   }
-  if (key !== "vendors" && key !== "pick" && key !== "compactor") {
+  if (key !== "vendors" && key !== "compactor") {
     return def;
   }
-  return key === "vendors" ? config_default_vendors(file, def, config_usable()) : config_default_pick(file, def, config_usable());
+  return key === "vendors" ? config_default_vendors(file, def, config_usable()) : config_default_compactor(file, def, config_usable());
 }
 
 function config_default_vendors(file: Record<string, unknown>, def: string, usable: Vendor[]): string {
@@ -158,7 +157,7 @@ function config_default_vendors(file: Record<string, unknown>, def: string, usab
 
 // the first model the first vendor that can be asked here offers, at
 // its default effort
-function config_default_pick(file: Record<string, unknown>, def: string, usable: Vendor[]): string {
+function config_default_compactor(file: Record<string, unknown>, def: string, usable: Vendor[]): string {
   const offered = config_vendors(config_value(file, "vendors"));
   const models = config_models(config_value(file, "models"));
   const catalog = Pick.build(LISTS, models, offered, config_value(file, "zdr") !== "off");
@@ -183,7 +182,7 @@ function config_models(text: string): string[] {
 }
 
 function config_named(file: Record<string, unknown>): Vendor[] {
-  const set = ["pick", "compactor"].map((key) => config_env_value(key) ?? config_str(file[key]) ?? "");
+  const set = [config_env_value("compactor") ?? config_str(file.compactor) ?? ""];
   const profiles = config_profiles_set(file);
   const lists = typeof profiles === "object" && profiles !== null ? Object.values(profiles) : [];
   const falls = lists.flatMap((list: unknown) => (Array.isArray(list) ? list.map(String) : []));
@@ -331,19 +330,22 @@ export function config_make(file: Record<string, unknown>): Made {
   const models = config_models(config_value(file, "models"));
   const zdr = config_value(file, "zdr") !== "off";
   const offer: Offer = { vendors, models, catalog: Pick.build(LISTS, models, vendors, zdr), efforts: EFFORTS };
-  offer.profiles = config_profiles(file, offer);
+  const full = Pick.build(LISTS, models, VENDORS, false);
+  const { active, names } = config_profiles(file, offer, full);
+  offer.profiles = active;
+  const comp = config_compactor(config_value(file, "compactor"), offer, full, names);
   return {
     offer,
     zdr,
-    voice     : config_value(file, "voice").trim(),
-    voice_zdr : config_value(file, "voice_zdr") === "on",
-    pick      : config_run("pick", config_value(file, "pick"), offer),
-    compactor : config_run("compactor", config_value(file, "compactor"), offer),
-    context   : config_context(config_value(file, "compactor_context")),
-    after     : config_value(file, "after"),
-    hops      : config_hops(config_value(file, "hops")),
-    thinking  : config_value(file, "thinking") === "on",
-    off       : items(file.mcp_off).filter((name): name is string => typeof name === "string"),
+    voice         : config_value(file, "voice").trim(),
+    voice_zdr     : config_value(file, "voice_zdr") === "on",
+    compactor     : comp.pick,
+    compactor_why : comp.why,
+    context       : config_context(config_value(file, "compactor_context")),
+    after         : config_value(file, "after"),
+    hops          : config_hops(config_value(file, "hops")),
+    thinking      : config_value(file, "thinking") === "on",
+    off           : items(file.mcp_off).filter((name): name is string => typeof name === "string"),
   };
 }
 
@@ -375,28 +377,42 @@ function config_context(text: string): number {
   return kb * 1000;
 }
 
-// none, with no model offered anywhere: the turn says so (AskAI.ask)
-function config_run(key: string, text: string, offer: Offer): Pick {
+// none, with no model offered anywhere or its configured model/profile
+// unavailable (provider disabled or filtered by ZDR): AskAI reports why
+function config_compactor(text: string, offer: Offer, full: Offer["catalog"], profiles: Set<string>): { pick: Pick; why: string | null } {
+  const empty: Pick = { vendor: offer.vendors[0] ?? VENDORS[0], model: "", effort: "", speed: "slow" };
   if (text === "") {
-    return { vendor: offer.vendors[0] ?? VENDORS[0], model: "", effort: "", speed: "slow" };
+    return { pick: empty, why: null };
   }
   const profile = Pick.profile(text, offer, "medium", "slow");
   if (profile !== null) {
-    return profile;
+    return { pick: profile, why: null };
   }
-  const [vendor, model, effort, speed] = text.split(":");
+  if (!text.includes(":")) {
+    if (profiles.has(text)) {
+      return { pick: { ...empty, profile: text }, why: "Compactor profile " + JSON.stringify(text) + " has no available models: re-enable a provider or pick another in Settings" };
+    }
+    throw new Error("config: compactor is no vendor:model:effort:speed or profile offered here: " + text);
+  }
+  const parts = text.split(":");
+  const [vendor, model, effort, speed] = parts;
   const pick = Pick.read({ vendor, model, effort, speed }, offer);
   if (pick !== null) {
-    return pick;
+    return { pick, why: null };
   }
   // one an older Ki or a list since made, at an effort or speed its model
   // no longer has (#229): at the closest it has
   const mended = Pick.mend({ vendor, model, effort: effort ?? "", speed: speed ?? "" }, offer);
   if (mended !== null) {
-    config_said("ki: config " + key + " " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
-    return mended;
+    config_said("ki: config compactor " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
+    return { pick: mended, why: null };
   }
-  throw new Error("config: " + key + " is no vendor:model:effort:speed or profile offered here: " + text);
+  const v = parts.length <= 4 ? VENDORS.find((x) => x === vendor) : undefined;
+  if (v !== undefined && offer.models.includes(model) && Pick.model(full, v, model) !== undefined) {
+    const why = !offer.vendors.includes(v) ? v + " is disabled" : "no Zero Data Retention";
+    return { pick: { vendor: v, model: "", effort: "", speed: "slow" }, why: "Compactor model " + v + ":" + model + " is unavailable (" + why + "): re-enable it or pick another in Settings" };
+  }
+  throw new Error("config: compactor is no vendor:model:effort:speed or profile offered here: " + text);
 }
 
 function config_said(text: string): void {
@@ -420,25 +436,41 @@ export function config_profiles_set(file: Record<string, unknown>): unknown {
   }
 }
 
-function config_profiles(file: Record<string, unknown>, offer: Offer): Record<string, Fall[]> {
+function config_profiles(file: Record<string, unknown>, offer: Offer, full: Offer["catalog"]): { active: Record<string, Fall[]>; names: Set<string> } {
   const env = process.env.KI_PROFILES;
   const all: unknown = env === undefined ? file.profiles ?? {} : JSON.parse(env);
   if (!rec(all)) {
     throw new Error("config: profiles is no object of names, each a list of models");
   }
-  return Object.fromEntries(Object.entries(all).map(([name, list]) => {
+  const names = new Set<string>();
+  const entries: Array<[string, Fall[]]> = [];
+  for (const [name, list] of Object.entries(all)) {
     if (name.trim() === "" || name.includes(":") || offer.models.includes(name) || !Array.isArray(list) || list.length === 0) {
       throw new Error("config: profile " + JSON.stringify(name) + " is no name (none of a model, no \":\") with a list of models");
     }
-    return [name, items(list).map((f) => config_fall(name, String(f).trim(), offer))];
-  }));
+    names.add(name);
+    const falls = items(list).flatMap((f) => {
+      const fall = config_fall(name, String(f).trim(), offer, full);
+      return fall === null ? [] : [fall];
+    });
+    if (falls.length > 0) {
+      entries.push([name, falls]);
+    }
+  }
+  return { active: Object.fromEntries(entries), names };
 }
 
-function config_fall(name: string, f: string, offer: Offer): Fall {
+function config_fall(name: string, f: string, offer: Offer, full: Offer["catalog"]): Fall | null {
   const parts = f.split(":");
   const [vendor, label, effort, speed] = parts as [Vendor, string, string?, string?];
-  const model = offer.vendors.includes(vendor) && offer.models.includes(label) ? Pick.model(offer.catalog, vendor, label) : undefined;
-  if (model === undefined || parts.length > 4) {
+  if (parts.length < 2 || parts.length > 4 || !VENDORS.includes(vendor) || !offer.models.includes(label)) {
+    throw new Error("config: profile " + JSON.stringify(name) + " has no vendor:model[:effort[:speed]] offered here: " + f);
+  }
+  const model = offer.vendors.includes(vendor) ? Pick.model(offer.catalog, vendor, label) : undefined;
+  if (model === undefined) {
+    if (Pick.model(full, vendor, label) !== undefined) {
+      return null;
+    }
     throw new Error("config: profile " + JSON.stringify(name) + " has no vendor:model[:effort[:speed]] offered here: " + f);
   }
   // an effort or speed its model no longer has: its own (#229, #250)
@@ -567,8 +599,8 @@ export function config_reload(): void {
   ZDR = made.zdr;
   VOICE = made.voice;
   VOICE_ZDR = made.voice_zdr;
-  PICK = made.pick;
   COMPACTOR = made.compactor;
+  COMPACTOR_WHY = made.compactor_why;
   COMPACTOR_CONTEXT = made.context;
   AFTER = made.after;
   HOPS = made.hops;
@@ -618,11 +650,9 @@ export function config_repair(file: Record<string, unknown>): Record<string, unk
   }
   const set = config_profiles_set(next);
   const profiles = rec(set) ? set : {};
-  for (const key of ["pick", "compactor"]) {
-    const text = config_str(next[key])?.trim() ?? "";
-    if (text !== "" && !(text.includes(":") ? has(text) : Object.hasOwn(profiles, text))) {
-      delete next[key];
-    }
+  const text = config_str(next.compactor)?.trim() ?? "";
+  if (text !== "" && !(text.includes(":") ? has(text) : Object.hasOwn(profiles, text))) {
+    delete next.compactor;
   }
   return next;
 }
