@@ -75,29 +75,19 @@ const ISO = "\\d{4}-\\d\\d-\\d\\dT[\\d:.]+(?:Z|[+-]\\d\\d:?\\d\\d)?";
 // agy delivers HTTP 429 ResourceExhausted as normal assistant text followed by
 // end_turn (#249, #284); match only standalone trailing warning lines
 const QUOTA_PREFIX = new RegExp("^⚠[\\uFE0E\\uFE0F]?" + WS + "+");
-const QUOTA_SUBJECT = new RegExp(
-  "(?:"
-  + "\\b(?:quota(?:[ \\t\\u00A0_-]+limit)?|(?:usage|rate)[ \\t\\u00A0_-]+limit)\\b(?:" + WS + "+(?:has" + WS + "+been|is|was))?" + WS + "+(?:reached|exceeded|exhausted)\\b"
-  + "|\\b(?:reached|exceeded|exhausted)\\b[^.!?\\r\\n]{0,60}\\b(?:quota(?:[ \\t\\u00A0_-]+limit)?|(?:usage|rate)[ \\t\\u00A0_-]+limit)\\b"
-  + "|\\b(?:insufficient|out" + WS + "+of)" + WS + "+quota\\b"
-  + "|\\bresource[ \\t\\u00A0_-]+exhausted\\b"
-  + "|\\btoo" + WS + "+many" + WS + "+requests\\b"
-  + ")",
+const QUOTA_NOUN = "(?:quota(?:" + WS + "+limit)?|(?:usage|rate|request|api|plan|subscription|account|model|daily|weekly|hourly|monthly|third[ \\t\\u00A0-]+party)[ \\t\\u00A0_-]+limit)";
+const QUOTA_END = "(?:(?:" + WS + "+(?:has" + WS + "+been|is|was))?" + WS + "+(?:reached|exceeded|exhausted))";
+const QUOTA_HEAD_BAD = /^(?:["'\u201C\u201D\u2018\u2019(\[]|(?:if|when|whenever|unless|once|before|after|while|suppose|assuming|the[ \t\u00A0]+user|a[ \t\u00A0]+user|users?|someone|we|they|he|she)\b)/i;
+const QUOTA_FIRST = new RegExp(
+  "^(?:"
+  + "[^:\"'\\u201C\\u201D\\u2018\\u2019,;!?()\\[\\]]{0,100}\\b" + QUOTA_NOUN + QUOTA_END
+  + "|you(?:'ve|" + WS + "+have)?" + WS + "+(?:reached|exceeded|exhausted)" + WS + "+[^:\"'\\u201C\\u201D\\u2018\\u2019,;!?()\\[\\]]{0,60}\\b" + QUOTA_NOUN
+  + "|(?:[a-z0-9_-]+" + WS + "+){0,3}(?:resource[ \\t\\u00A0_-]+exhausted|too" + WS + "+many" + WS + "+requests|(?:out" + WS + "+of|insufficient)" + WS + "+(?:[a-z0-9_-]+" + WS + "+){0,2}quota)"
+  + ")$",
   "i",
 );
 const QUOTA_CUE = new RegExp(
   "\\b(?:reset(?:s|ting)?|try" + WS + "+again|retr(?:y|ying)|wait(?:ing)?|upgrad(?:e|ing)|switch(?:ing)?)\\b",
-  "i",
-);
-const QUOTA_LIMIT = new RegExp(
-  "(?:"
-  + "\\blimit\\b(?:" + WS + "+(?:has" + WS + "+been|is|was))?" + WS + "+(?:reached|exceeded|exhausted)\\b"
-  + "|\\b(?:reached|exceeded|exhausted)\\b[^.!?\\r\\n]{0,60}\\blimit\\b"
-  + ")",
-  "i",
-);
-const QUOTA_RESET_CUE = new RegExp(
-  "(?:\\b(?:will|to)" + WS + "+reset\\b|\\breset(?:s|ting)?:?" + WS + "+(?:in|after|at)\\b|\\btry" + WS + "+again" + WS + "+(?:in|after|later)\\b|\\bretr(?:y|ying)" + WS + "+(?:in|after|later)\\b)",
   "i",
 );
 const QUOTA_RESET_SPAN = new RegExp(
@@ -867,10 +857,17 @@ export namespace Agy {
     if (text.length > QUOTA_MAX || /[\r\n]/.test(text) || !QUOTA_PREFIX.test(text)) {
       return null;
     }
-    const body = text.replace(QUOTA_PREFIX, "");
-    const ok = (QUOTA_SUBJECT.test(body) && QUOTA_CUE.test(body))
-      || (QUOTA_LIMIT.test(body) && QUOTA_RESET_CUE.test(body));
-    return ok ? body : null;
+    const body = text.replace(QUOTA_PREFIX, "").trimEnd();
+    const split = /^([^.!?;]+)[.!?;]+(?:[ \t\u00A0]+(.*))?$/.exec(body);
+    if (split === null) {
+      return null;
+    }
+    const first = split[1].trim();
+    const rest = (split[2] ?? "").trim();
+    if (first === "" || rest === "" || QUOTA_HEAD_BAD.test(first)) {
+      return null;
+    }
+    return QUOTA_FIRST.test(first) && QUOTA_CUE.test(rest) ? body : null;
   }
 
   export function quota_warning(text: string): string | null {
