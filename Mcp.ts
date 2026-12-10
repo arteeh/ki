@@ -117,15 +117,21 @@ export namespace Mcp {
     }
   }
 
-  export async function list(servers: Servers, all: Held): Promise<Spec[]> {
+  export async function list(servers: Servers, all: Held, wait_ms = LIST_MS, signal?: AbortSignal): Promise<Spec[]> {
     const on = [...all.values()].sort((a, b) => Mcp.by_name(a.conf.name, b.conf.name));
     const waited = new AbortController();
-    const late = Machine.nap(LIST_MS, waited.signal).then(() => null);
+    const stop = () => waited.abort();
+    signal?.addEventListener("abort", stop, { once: true });
+    if (signal?.aborted) {
+      waited.abort();
+    }
+    const late = Machine.nap(wait_ms, waited.signal).then(() => null);
     const now = Machine.nap(0, waited.signal).then(() => null);
     try {
       const lists = await Promise.all(on.map((s) => Mcp.tools(servers, s, Mcp.kept(s) === null || s.stale ? late : now)));
       return lists.flat();
     } finally {
+      signal?.removeEventListener("abort", stop);
       waited.abort();
     }
   }

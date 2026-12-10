@@ -40,6 +40,9 @@ const AGENT = "ki";
 // bigger one in a file the model never sees (#264); null: the call took none
 export type Hand = (tool: string, imgs: Img[], media: Media[], signal: AbortSignal) => Promise<{ note?: string; skip?: string } | { error: string } | null>;
 const HANDS = new Map<string, { route: string; hand: Hand }>();
+const PRELOADED = new Map<string, { route: string; listed: boolean }>();
+
+class Preload extends Error {}
 const MEDIA_CHUNK = 256 * 1024;
 
 // how long the tool's result waits for agy to queue that prompt, so the
@@ -386,14 +389,46 @@ export namespace Agy {
     return h?.route === route ? h.hand : undefined;
   }
 
+  export function listed(key: string, route: string): void {
+    const p = PRELOADED.get(key);
+    if (p !== undefined && p.route === route) {
+      p.listed = true;
+    }
+  }
+
+  export async function warm(server: string, signal: AbortSignal, halted: Promise<never>): Promise<void> {
+    const stop = new AbortController();
+    const on_abort = () => stop.abort();
+    signal.addEventListener("abort", on_abort, { once: true });
+    if (signal.aborted) {
+      stop.abort();
+    }
+    try {
+      const req = fetch(server + "?warm=1", {
+        method  : "POST",
+        headers : { "content-type": "application/json" },
+        body    : JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+        signal  : stop.signal,
+      }).then((r) => r.text()).catch(() => {});
+      await Promise.race([req, halted]);
+    } finally {
+      signal.removeEventListener("abort", on_abort);
+      stop.abort();
+    }
+  }
+
   // and its session, with Ki's tools if it has a server (Agy.mcp)
-  export async function open(system: string, server: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt?: Promise<never>): Promise<Session> {
+  export async function open(system: string, server: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt?: Promise<never>, verify?: string): Promise<Session> {
     const s = await Agy.start(system, search, heard, say, halt);
     try {
       const mcpServers = server === "" ? [] : [{ type: "http", name: MCP, url: server, headers: [] }];
       const meta = mcpServers.length > 0 ? { _meta: { antigravity: { eagerMcpServers: [MCP] } } } : {};
       const made = await Promise.race([s.peer.call<unknown>("session/new", { cwd: s.dir, mcpServers, ...meta }), halt ?? new Promise<never>(() => {})]);
-      return Object.assign(s, { id: str(get(made, "sessionId")) ?? "", models: made, tier: text_of(get(get(get(get(made, "_meta"), "antigravity"), "tier"), "name")) });
+      Object.assign(s, { id: str(get(made, "sessionId")) ?? "", models: made, tier: text_of(get(get(get(get(made, "_meta"), "antigravity"), "tier"), "name")) });
+      if (server !== "" && verify !== undefined && PRELOADED.get(verify)?.listed !== true) {
+        throw new Preload("Antigravity CLI did not attach Ki's MCP server during session/new");
+      }
+      return s;
     } catch (err) {
       await Agy.close(s);
       throw err instanceof Refused && SIGNED_OUT.test(err.message) ? new Refused(SIGN_IN) : err;
@@ -492,6 +527,7 @@ export namespace Agy {
     const extra_init = [...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs, ...(say.media === undefined ? {} : { media: say.media }) }])].filter(keep);
     let ended_ok = false;
     let fail_why = "";
+    let preload_retried = false;
     try {
       for (;;) {
         if (signal.aborted) {
@@ -499,6 +535,10 @@ export namespace Agy {
         }
         const extra = [...extra_init, ...AskAI.handoff(done, started).filter(keep)];
         const got = await Agy.call(ask, base, extra, emit, log, signal, acted, () => (seen = []), steer, steered);
+        if (got.preload === true && !preload_retried && !acted.v && !signal.aborted) {
+          preload_retried = true;
+          continue;
+        }
         if (got.limit === undefined) {
           ended_ok = got.ok === true;
           fail_why = got.text ?? got.why ?? "";
@@ -533,7 +573,7 @@ export namespace Agy {
   // one session: Ki's view as its prompt, at the model and thinking level
   // picked; quiet too long (Ki's tools running aside) or stopped, at any
   // step from agy's start on, it ends
-  export async function call(ask: Ask, blocks: Block[], extra: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steer: { wake: () => void }, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
+  export async function call(ask: Ask, blocks: Block[], extra: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steer: { wake: () => void }, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string }; preload?: boolean }> {
     const start_at = ask.context?.at() ?? 0;
     const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, steered_at: null, handed: new Map() };
     let timer: Timer | undefined;
@@ -575,10 +615,14 @@ export namespace Agy {
     const key = crypto.randomUUID();
     let s: Session | null = null;
     try {
+      if (ask.server !== "") {
+        await Agy.warm(ask.server, signal, halted);
+        PRELOADED.set(key, { route: new URL(ask.server).pathname, listed: false });
+      }
       s = await Agy.open(system, ask.server === "" ? "" : Agy.mcp(ask.server, key, ask.model), ask.searches, (m) => {
         Agy.update(t, m);
         arm(IDLE);
-      }, undefined, halted);
+      }, undefined, halted, ask.server === "" ? undefined : key);
       const id = s.id;
       const peer = s.peer;
       const set = (configId: string, value: string) => Promise.race([peer.call<unknown>("session/set_config_option", { sessionId: id, configId, value }), halted]);
@@ -794,6 +838,7 @@ export namespace Agy {
           t.held = "";
           Agy.emit_text(t, held);
         }
+        Agy.close_tools(t, "tool call did not complete before turn ended");
         Agy.flush_mind(t);
         Agy.flush(t);
         return { ok: true, text: t.replies.join("\n\n") };
@@ -808,12 +853,16 @@ export namespace Agy {
       }
       return Agy.failed(ask, err);
     } finally {
+      PRELOADED.delete(key);
       HANDS.delete(key);
       closed = true;
       t.prompting = false;
       steer.wake = () => {};
       if (draining_job.p !== null) {
         await draining_job.p;
+      }
+      if (t.tools.size > 0) {
+        Agy.close_tools(t, why === "stop" || signal.aborted ? "tool call cancelled (turn stopped)" : why === "quiet" ? "tool call did not complete (timed out)" : "tool call did not complete before turn ended");
       }
       if (!signal.aborted && why !== "stop" && t.held !== "" && t.quota === null && Agy.quota_warning(t.held) === null) {
         const held = t.held;
@@ -837,10 +886,13 @@ export namespace Agy {
 
   // what a call that failed ends as: a quota or rate limit's wait, a sign-in
   // gone, a prompt too long
-  export function failed(ask: Ask, err: unknown): Partial<End> & { limit?: { until: number | null; why: string } } {
+  export function failed(ask: Ask, err: unknown): Partial<End> & { limit?: { until: number | null; why: string }; preload?: boolean } {
     const why = err_why(err);
     if (ask.patient !== true) {
       console.error("google-sub: " + why.slice(0, 300));
+    }
+    if (err instanceof Preload) {
+      return { text: why, why, stop: "down", off: true, preload: true };
     }
     if (err instanceof Refused && QUOTA.test(why)) {
       return { limit: { until: Agy.reset(why), why } };
@@ -1028,6 +1080,14 @@ export namespace Agy {
     }
   }
 
+  export function close_tools(t: Turn, why: string): void {
+    for (const id of [...t.tools.keys()]) {
+      t.tools.delete(id);
+      t.on({ $: "Entry", kind: "echo", text: "error: " + why, of: id });
+      t.fresh();
+    }
+  }
+
   // the reply since the last tool call, logged as one entry
   export function flush(t: Turn): void {
     const raw = t.words;
@@ -1168,15 +1228,16 @@ export namespace Agy {
         const id = text_of(get(u, "toolCallId"));
         const status = get(u, "status");
         const search = t.tools.get(id);
-        if (search === undefined || (status !== "completed" && status !== "failed")) {
+        if (search === undefined || typeof status !== "string" || status === "" || status === "pending" || status === "in_progress") {
           return;
         }
         t.tools.delete(id);
         const said = list(content).map((c) => text_of(get(get(c, "content"), "text"))).join("\n").trim() || text_of(get(u, "rawOutput")).trim();
         const handed = Agy.unhanded(t, said);
-        const text = handed.text !== "" ? handed.text : search ? "Done. Google gives no details of what it found." : "(no output shown)";
         const ok = status === "completed";
-        t.on({ $: "Entry", kind: "echo", text: (status === "failed" ? "error: " : "") + text, of: id, ...(ok && handed.imgs.length > 0 ? { imgs: handed.imgs } : {}), ...(ok && handed.media.length > 0 ? { media: handed.media } : {}) });
+        const fallback = search ? "Done. Google gives no details of what it found." : ok || status === "failed" ? "(no output shown)" : "tool call " + status;
+        const text = handed.text !== "" ? handed.text : fallback;
+        t.on({ $: "Entry", kind: "echo", text: (ok ? "" : "error: ") + text, of: id, ...(ok && handed.imgs.length > 0 ? { imgs: handed.imgs } : {}), ...(ok && handed.media.length > 0 ? { media: handed.media } : {}) });
         t.fresh();
         if (t.tools.size === 0) {
           Agy.reset_step(t, true);

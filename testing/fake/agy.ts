@@ -34,7 +34,8 @@ const ITEM_MAX = 20 * 1024 * 1024;
 
 type Live = { id: number; steers: unknown[]; cancel: () => void };
 
-const sessions = new Map<string, { cwd: string; mcp: string; eager: string[]; model: string; level: string; live: Live | null }>();
+const sessions = new Map<string, { cwd: string; mcp: string; eager: string[]; tools: string[]; model: string; level: string; live: Live | null }>();
+const PRELOAD_MS = 5000;
 
 function send(m: Omit<Rpc, "jsonrpc">): void {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
@@ -52,8 +53,8 @@ function options(model: string, level: string): object[] {
   ];
 }
 
-async function mcp(url: string, method: string, params: object): Promise<unknown> {
-  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+async function mcp(url: string, method: string, params: object, signal?: AbortSignal): Promise<unknown> {
+  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal });
   return get(await res.json(), "result");
 }
 
@@ -117,7 +118,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
   const system = agent.replace(/^---[\s\S]*?\n---\n/, "");
   // (its own tools, as the agent file names them: search_web, or none)
   const own = /^tools:((?:\n {2}- .*)*)/m.exec(agent)?.[1].split("\n  - ").slice(1) ?? [];
-  const tools = s.mcp === "" ? [] : list(get(await mcp(s.mcp, "tools/list", {}), "tools")).map((t) => str(get(t, "name")) ?? "");
+  const tools = s.tools;
   const history: string[] = parts.map((p) => str(get(p, "text")) ?? JSON.stringify(p));
   let step_parts = parts;
   let latest = (texts.at(-1)?.replace(/<chat>[\s\S]*<\/chat>/, "").split(/^A new message from [^:\n]+:$/m).pop() ?? "").trim();
@@ -280,9 +281,20 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           results.push("searched " + query);
           continue;
         }
-        const raw = { ...args, toolSummary: "Calling " + name };
+        const fake_status = str(args._fake_status);
+        const clean_args = fake_status === undefined ? args : Object.fromEntries(Object.entries(args).filter(([k]) => k !== "_fake_status"));
+        const raw = { ...clean_args, toolSummary: "Calling " + name };
         const call = { toolCallId: callId, name: "mcp_ki_" + name, args: raw, kind: "other", title: "Run mcp_ki_" + name, rawInput: raw };
         update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
+        if (fake_status !== undefined) {
+          if (fake_status !== "orphan") {
+            update(sessionId, { sessionUpdate: "tool_call_update", status: fake_status, ...call });
+          }
+          history.push(name + " " + JSON.stringify(clean_args), fake_status);
+          results.push(fake_status);
+          await Bun.sleep(order.pace ?? 0);
+          continue;
+        }
         const out = await mcp(s.mcp, "tools/call", { name, arguments: raw });
         const parts = list(get(out, "content"));
         const kept = parts.filter((c) => get(c, "type") === "image" && (str(get(c, "data")) ?? "").length * 0.75 <= INLINE);
@@ -341,8 +353,17 @@ async function call(m: Rpc): Promise<void> {
       const sid = crypto.randomUUID();
       const cwd = str(get(p, "cwd")) ?? process.cwd();
       const http = list(get(p, "mcpServers")).find((s) => get(s, "type") === "http");
+      const mcp_url = str(get(http, "url")) ?? "";
       const eager = list(get(get(get(p, "_meta"), "antigravity"), "eagerMcpServers")).map((v) => str(v) ?? "").filter((v) => v !== "");
-      sessions.set(sid, { cwd, mcp: str(get(http, "url")) ?? "", eager, model: "gemini-3.8-flash", level: "high", live: null });
+      let preloaded: string[] = [];
+      if (mcp_url !== "" && !fs.existsSync(path.join(HOME, ".gemini", "skip-preload"))) {
+        try {
+          const timeout = AbortSignal.timeout(PRELOAD_MS);
+          await mcp(mcp_url, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "agy", version: "fake" } }, timeout);
+          preloaded = list(get(await mcp(mcp_url, "tools/list", {}, timeout), "tools")).map((t) => str(get(t, "name")) ?? "");
+        } catch {}
+      }
+      sessions.set(sid, { cwd, mcp: mcp_url, eager, tools: preloaded, model: "gemini-3.8-flash", level: "high", live: null });
       fs.mkdirSync(path.join(STATE, "conversations"), { recursive: true });
       fs.writeFileSync(path.join(STATE, "conversations", sid + ".db"), "");
       fs.mkdirSync(path.join(STATE, "brain", sid), { recursive: true });

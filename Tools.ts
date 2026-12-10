@@ -96,6 +96,7 @@ const SESSION = "mcp-session-id";
 
 
 const LOOK = 3000;
+const AGY_LIST_MS = 500;
 
 const DEVICE = { device: STR };
 
@@ -286,7 +287,9 @@ export namespace Tools {
     const vendor = url.searchParams.get("vendor") ?? "";
     const model = url.searchParams.get("model") ?? "";
     const input = Number(url.searchParams.get("input")) || Infinity;
-    const hand = Agy.hand(url.searchParams.get("hand") ?? "", url.pathname);
+    const hand_key = url.searchParams.get("hand") ?? "";
+    const warm = url.searchParams.get("warm") === "1";
+    const hand = Agy.hand(hand_key, url.pathname);
     const claude = ClaudeSub.budget(url.searchParams.get("claude") ?? "", url.pathname);
     const tools = CHATS.get(key);
     const caller = tools?.seats.has(who) === true;
@@ -315,7 +318,7 @@ export namespace Tools {
         return new Response(null, { status: 202 });
       }
       const no = { error: { code: -32601, message: "no method " + String(method) } };
-      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hand, vendor, model, input, claude).then(
+      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hand, vendor, model, input, claude, warm, hand_key, url.pathname).then(
         (result) => (result === null ? no : { result }),
         (err: unknown) => ({ error: { code: -32603, message: err_why(err) } }),
       );
@@ -332,7 +335,7 @@ export namespace Tools {
   // in the same NAME_MOST characters (#190); drop: an argument the caller
   // adds to every call of its own (Antigravity's toolSummary); hand: where
   // a tool's images go instead of its result (Antigravity's, #264)
-  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hand?: Hand, vendor = "", model = "", input = Infinity, claude: { imgs: number; bytes: number } = { imgs: 0, bytes: 0 }): Promise<object | null> {
+  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hand?: Hand, vendor = "", model = "", input = Infinity, claude: { imgs: number; bytes: number } = { imgs: 0, bytes: 0 }, warm = false, hand_key = "", route = ""): Promise<object | null> {
     switch (method) {
       case "initialize": {
         const protocolVersion = params.protocolVersion ?? "2025-06-18";
@@ -340,11 +343,15 @@ export namespace Tools {
       }
       case "tools/list": {
         const bare = tools.seats.get(who)?.mcp === false;
-        const all = bare ? [] : await Mcp.list(tools.mcp, Tools.held(tools, who));
+        const wait_ms = !warm && vendor === "google-sub" ? AGY_LIST_MS : undefined;
+        const all = bare ? [] : await Mcp.list(tools.mcp, Tools.held(tools, who), wait_ms, signal);
         const theirs = all.filter((t) => t.name.length <= NAME_MOST - prefix.length);
         const list = [...Tools.list(tools.seats.get(who)?.subs === null), ...theirs].map((t) => ({ name: t.name, description: t.info, inputSchema: t.schema }));
         if (!bare) {
           Tools.shortened(tools, who, all.filter((t) => !theirs.includes(t)).map((t) => t.name), prefix);
+        }
+        if (!warm && hand_key !== "" && !signal.aborted) {
+          Agy.listed(hand_key, route);
         }
         return { tools: list };
       }
