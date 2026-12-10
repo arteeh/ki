@@ -18,7 +18,21 @@ const THEIRS = /^(?:([A-Za-z0-9-]+)_)?([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*)__(.+)$/
 const READS = new Map<string, (x: Input) => Shown>([
   ["shell",      (x) => ({ head: text_of(x.command), blocks: [] })],
   ["view_media", (x) => ({ head: text_of(x.path), blocks: [] })],
-  ["zoom",       (x) => ({ head: (typeof x.agent === "string" && x.agent.trim() !== "" ? x.agent.trim() + " " : "") + msg_show(x.id, x.n) + (x.at === undefined ? "" : " from char " + text_of(x.at, "null")), blocks: [] })],
+  ["zoom",       (x) => ({ head: (typeof x.agent === "string" && x.agent.trim() !== "" ? x.agent.trim() + " " : "") + msg_show(x.id, x.n) + (x.depth === undefined ? "" : " depth " + text_of(x.depth, "null")) + (x.at === undefined ? "" : " from char " + text_of(x.at, "null")), blocks: [] })],
+  ["search_memory", (x) => {
+    const parts: string[] = [];
+    if (typeof x.agent === "string" && x.agent.trim() !== "") {
+      parts.push(x.agent.trim());
+    }
+    parts.push("/" + text_of(x.pattern) + "/");
+    if (typeof x.kind === "string" && x.kind !== "" && x.kind !== "all") {
+      parts.push(x.kind);
+    }
+    if (x.from !== undefined || x.to !== undefined) {
+      parts.push((x.from === undefined ? "" : text_of(x.from, "null")) + ".." + (x.to === undefined ? "" : text_of(x.to, "null")));
+    }
+    return { head: parts.join(" "), blocks: [] };
+  }],
   ["spawn",      (x) => ({ head: tasks_show(x.tasks), blocks: list(x.tasks).flatMap(task_block) })],
   ["tell",       (x) => said_show(x.name, x.message)],
   ["stop",       (x) => ({ head: text_of(x.name), blocks: text_block(x.why) })],

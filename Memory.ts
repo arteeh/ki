@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import { basename } from "node:path";
 import { AskAI, type Again, type Asked, type Block, type Call, type End as Answered, type Event, type Img, type Kind, type Media, type Say } from "./AskAI.ts";
-import { tool_name } from "./Call.ts";
-import { clip_page, text_pages } from "./Clip.ts";
+import { call_parse, tool_name } from "./Call.ts";
+import { CAP, clip_page, text_pages } from "./Clip.ts";
 import * as config from "./Config.ts";
 import { Disk } from "./Disk.ts";
 import { err_code, err_why } from "./Err.ts";
@@ -49,6 +49,8 @@ type Served = "compactor" | "import";
 type Share = Omit<Asked, "blocks">;
 
 export type Room = { take: (n: number) => string | null; wrote: (n: number) => void; end: () => void };
+
+export type SearchKind = "all" | "chat" | "user" | "reply" | "work";
 
 type Stream = "main" | "tree";
 
@@ -569,7 +571,7 @@ export namespace Memory {
       const label = m.line.startsWith(head) ? head.length : 0;
       return { text: m.line, runs: [[label, 0], [m.line.length, 1]] };
     }
-    if (m.kind === "echo" && tool_name(m.tool ?? "") === "zoom") {
+    if (m.kind === "echo" && (tool_name(m.tool ?? "") === "zoom" || tool_name(m.tool ?? "") === "search_memory")) {
       return { text: "", runs: [] };
     }
     const body = pages.map((p) => p.text).join("");
@@ -1929,7 +1931,10 @@ export namespace Memory {
 
   // a leaf whole, as it was summarized (a message a line stands for
   // whole): an incoming page, or its work, laid or for now
-  export function zoom(mem: Memory, id: number, n: number, at: number): string {
+  export function zoom(mem: Memory, id: number, n: number, at: number, depth = 1): string {
+    if (!Number.isInteger(depth) || depth < 1) {
+      throw new Error("depth must be a positive integer.");
+    }
     const now = n === 1 && Number.isInteger(id) && Memory.leaf(mem, id) !== undefined;
     const part = Memory.part(mem, id, n) ?? (now ? { l: 0, i: id } : null);
     const leaf = part === null || n !== 1 ? null : Memory.leaf(mem, id) ?? null;
@@ -1945,11 +1950,134 @@ export namespace Memory {
       const images = at === 0 ? root.images : undefined;
       return id + " · " + Memory.when(root.date) + "|" + Memory.show({ ...root, text: clip_page(root.text, at), images });
     }
-    return Memory.halves(part).map((half) => {
-      const node = Memory.node(mem, half);
-      const at = " · " + Memory.span_when(mem, half);
-      return node === null ? Memory.line(half, Prompts.prompt("not-summarized"), at) : Memory.entry(mem, half, node, at);
-    }).join("\n");
+    const down = Math.min(depth, part.l);
+    const count = 2 ** down;
+    const l = part.l - down;
+    const start = part.i * count;
+    const lines = Array.from({ length: count }, (_, k) => {
+      const child = { l, i: start + k };
+      const node = Memory.node(mem, child);
+      const when = " · " + Memory.span_when(mem, child);
+      return node === null ? Memory.line(child, Prompts.prompt("not-summarized"), when) : Memory.entry(mem, child, node, when);
+    });
+    return clip_page(lines.join("\n"), at);
+  }
+
+  export function search(mem: Memory, re: RegExp, kind: SearchKind = "all", from?: number, to?: number): string {
+    const pending = Memory.pending(mem);
+    const total = mem.leaves.length + pending.length;
+    const lo = Math.max(0, from ?? 0);
+    const hi = Math.min(total, to ?? total);
+    if (lo >= hi) {
+      return "No matches.";
+    }
+    const msgs = new Map<number, Root>();
+    const read = (i: number): Root => {
+      let m = msgs.get(i);
+      if (m === undefined) {
+        m = Memory.at(mem, i);
+        msgs.set(i, m);
+      }
+      return m;
+    };
+    const pages_end = (i: number): number => {
+      let b = i + 1;
+      while (b < mem.count && read(b - 1).more) {
+        b++;
+      }
+      return b;
+    };
+    const leaf_of_j = (j: number): Leaf => (j < mem.leaves.length ? mem.leaves[j] : pending[j - mem.leaves.length]);
+    const end_of_j = (j: number): Leaf => {
+      if (j + 1 === mem.leaves.length) {
+        return { a: mem.grouped, x: 0, work: true };
+      }
+      return j + 1 < total ? leaf_of_j(j + 1) : { a: mem.count, x: 0, work: false };
+    };
+    const want = (k: Kind): boolean => kind === "all"
+      || (kind === "user" && k === "user")
+      || (kind === "reply" && k === "reply")
+      || (kind === "chat" && (k === "user" || k === "reply"))
+      || (kind === "work" && (k === "tool" || k === "echo" || k === "work"));
+    const skip = (m: Root): boolean => {
+      if (m.aside === true) {
+        return true;
+      }
+      if (m.kind === "tool") {
+        const name = call_parse(m.text).name;
+        return name === "zoom" || name === "search_memory";
+      }
+      if (m.kind === "echo") {
+        const name = tool_name(m.tool ?? "");
+        return name === "zoom" || name === "search_memory";
+      }
+      return false;
+    };
+    const label_of = (m: Root): string => (m.imported && (m.kind === "reply" || m.kind === "tool") ? "ai" : m.kind);
+    const footer = (oldest: number) => "\n[output capped at " + CAP + " chars; older matches exist — pass to=" + oldest + " to continue, or narrow pattern/range]";
+    const hits: Array<{ id: number; line: string }> = [];
+    let chars = 0;
+    let capped = false;
+    for (let j = hi - 1; j >= lo; j--) {
+      const leaf = leaf_of_j(j);
+      let found: string | null = null;
+      if (!leaf.work) {
+        const m = read(leaf.a);
+        if (!skip(m) && want(m.kind)) {
+          const text = Memory.without_lead(m).text;
+          re.lastIndex = 0;
+          const hit = re.exec(text);
+          if (hit !== null) {
+            found = j + " · " + Memory.when(m.date) + " · " + label_of(m) + " | " + search_snippet(text, hit.index, hit[0].length);
+          }
+        }
+      } else {
+        const end = end_of_j(j);
+        for (let q = leaf.a; q < end.a || (q === end.a && end.x > 0); ) {
+          const pb = pages_end(q);
+          const m = read(q);
+          if (!skip(m) && want(m.kind)) {
+            const head_len = m.kind.length + 2;
+            let body = Memory.without_lead(m).text;
+            for (let p = q + 1; p < pb; p++) {
+              body += read(p).text;
+            }
+            const start = q === leaf.a ? Math.max(0, leaf.x - head_len) : 0;
+            const stop = q === end.a ? Math.max(0, end.x - head_len) : body.length;
+            const text = body.slice(start, stop);
+            re.lastIndex = 0;
+            const hit = re.exec(text);
+            if (hit !== null) {
+              found = j + " · " + Memory.when(m.date) + " · " + label_of(m) + " | " + search_snippet(text, hit.index, hit[0].length);
+              break;
+            }
+          }
+          q = pb;
+        }
+      }
+      if (found === null) {
+        continue;
+      }
+      const sep = hits.length === 0 ? 0 : 1;
+      if (hits.length === 0 || chars + sep + found.length <= CAP) {
+        hits.push({ id: j, line: found });
+        chars += sep + found.length;
+      } else {
+        capped = true;
+        while (hits.length > 1 && chars + footer(hits[hits.length - 1].id).length > CAP) {
+          const dropped = hits.pop();
+          if (dropped !== undefined) {
+            chars -= 1 + dropped.line.length;
+          }
+        }
+        break;
+      }
+    }
+    if (hits.length === 0) {
+      return "No matches.";
+    }
+    const body = hits.map((h) => h.line).join("\n");
+    return capped ? body + footer(hits[hits.length - 1].id) : body;
   }
 
   export function span_when(mem: Memory, part: Part): string {
@@ -2201,6 +2329,40 @@ function head_tag(): string {
 }
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+function search_snippet(text: string, at: number, len: number): string {
+  const SNIP = 160;
+  const PAD = 320;
+  const pre = Math.max(0, at - PAD);
+  const post = Math.min(text.length, at + len + PAD);
+  const lo = pre > 0 && (text.charCodeAt(pre) >> 10) === 0x37 ? pre - 1 : pre;
+  const hi = post < text.length && (text.charCodeAt(post) >> 10) === 0x37 ? post + 1 : post;
+  const flat = (s: string) => s.replace(/\s+/g, " ");
+  const before = flat(text.slice(lo, at));
+  const matched = flat(text.slice(at, at + len));
+  const after = flat(text.slice(at + len, hi));
+  const full = (before + matched + after).trim();
+  if (lo === 0 && hi === text.length && full.length <= SNIP) {
+    return full;
+  }
+  const lead_trim = before.length - before.trimStart().length;
+  const raw = before + matched + after;
+  const mid = Math.floor((before.length + before.length + matched.length) / 2);
+  let start = Math.max(lo === 0 ? lead_trim : 0, mid - Math.floor(SNIP / 2));
+  let end = Math.min(raw.length, start + SNIP);
+  if (end - start < SNIP) {
+    start = Math.max(lo === 0 ? lead_trim : 0, end - SNIP);
+  }
+  if (start > 0 && (raw.charCodeAt(start) >> 10) === 0x37) {
+    start++;
+  }
+  if (end < raw.length && (raw.charCodeAt(end) >> 10) === 0x37) {
+    end--;
+  }
+  const left_cut = lo > 0 || start > lead_trim;
+  const right_cut = hi < text.length || end < raw.trimEnd().length;
+  return (left_cut ? "…" : "") + raw.slice(start, end).trim() + (right_cut ? "…" : "");
+}
 
 function day_step(iso: string, prev: Day | null): [string, string, Day] {
   const d = stamp(iso);

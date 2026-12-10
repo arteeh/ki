@@ -8,7 +8,7 @@ import * as config from "./Config.ts";
 import { INT, JOB, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
 import { clip_page } from "./Clip.ts";
 import { Mcp, NAME_MOST, type Held, type Servers } from "./Mcp.ts";
-import { Memory, type Room } from "./Memory.ts";
+import { Memory, type Room, type SearchKind } from "./Memory.ts";
 import { Pick as Picks } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import { Team } from "./Team.ts";
@@ -101,7 +101,14 @@ const DEVICE = { device: { type: "string", description: "Device name from Device
 
 const OWN: Spec[] = [
   spec("stop_job", "Stop a background job (a shell command that moved to background) by device and id (e.g. \"j12\"), killing its entire process group/tree.", { ...DEVICE, job: STR }, ["device", "job"]),
-  spec("zoom", "Inspect memory tree line id+n (splits into two n/2 child lines with timestamps) or leaf n=1 (original messages with timestamps, images, and any other media supported by your current model, omitting zoom results; inspect files on disk via shell if unsupported or too large to attach inline). Long text pages from char offset `at`. Omit `agent` for your own memory; pass an agent name for their memory, or a subagent name with id=0 for its full chat.", { id: INT, n: INT, at: INT, agent: STR }, ["id"]),
+  spec("zoom", "Expand memory node id+n by `depth` levels (default 1, returning 2^depth child summary lines with timestamps, stopping at summary leaves +1) or leaf n=1 into verbatim text and model-supported media (omits prior zoom/search_memory outputs; page long text from char offset `at`). Set `agent` for another team agent's memory, or a subagent with id=0 for its full log.", { id: INT, n: INT, depth: INT, at: INT, agent: STR }, ["id"]),
+  spec("search_memory", "Regex search over raw memory leaves (newest-first, case-insensitive) returning matching leaf IDs, timestamps, and snippets ready for `zoom`. Output caps at 30000 chars; pass `to=<oldest_shown_id>` to continue.", {
+    pattern : STR,
+    kind    : { type: "string", enum: ["all", "chat", "user", "reply", "work"] },
+    from    : INT,
+    to      : INT,
+    agent   : STR,
+  }, ["pattern"]),
 ];
 // built at each listing: spawn names the models offered now, which
 // Settings change while Ki runs
@@ -568,6 +575,11 @@ export namespace Tools {
     const mem = seat.mem;
     switch (name) {
       case "zoom": {
+        const raw_depth = args.depth;
+        const depth = raw_depth === undefined || raw_depth === null ? 1 : typeof raw_depth === "number" ? raw_depth : NaN;
+        if (!Number.isInteger(depth) || depth < 1) {
+          return { text: "depth must be a positive integer.", fail: true };
+        }
         // a blank name is the caller's own memory, as a model may send one
         // for an argument it leaves out (#207)
         const name = args.agent === undefined || args.agent === null ? "" : text_of(args.agent).trim();
@@ -590,7 +602,7 @@ export namespace Tools {
         if (copy !== null && from !== undefined && copy.copy !== undefined) {
           const imgs = at === 0 ? Memory.images(from.mem, copy.copy) : [];
           const media = at === 0 ? filter_media(Memory.media(from.mem, copy.copy, (u) => Tools.stored_media(tools, from.mem, u))) : [];
-          return { text: (Team.get(copy.from ?? "")?.name ?? "") + "'s message " + copy.copy + ":\n" + Memory.zoom(from.mem, Memory.leaf_of(from.mem, copy.copy), 1, at), fail: false, imgs, ...(media.length > 0 ? { media } : {}) };
+          return { text: (Team.get(copy.from ?? "")?.name ?? "") + "'s message " + copy.copy + ":\n" + Memory.zoom(from.mem, Memory.leaf_of(from.mem, copy.copy), 1, at, depth), fail: false, imgs, ...(media.length > 0 ? { media } : {}) };
         }
         const line = copy?.kind === "team" ? Memory.node(there.mem, { l: 0, i: id }) : null;
         if (copy !== null && line !== null) {
@@ -600,7 +612,52 @@ export namespace Tools {
         const ok_leaf = n === 1 && at === 0 && Number.isInteger(id) && Memory.leaf(there.mem, id) !== undefined;
         const imgs = ok_leaf ? Memory.leaf_images(there.mem, id) : [];
         const media = ok_leaf ? filter_media(Memory.leaf_media(there.mem, id, (u) => Tools.stored_media(tools, there.mem, u))) : [];
-        return { text: Memory.zoom(there.mem, id, n, at), fail: false, imgs, ...(media.length > 0 ? { media } : {}) };
+        return { text: Memory.zoom(there.mem, id, n, at, depth), fail: false, imgs, ...(media.length > 0 ? { media } : {}) };
+      }
+      case "search_memory": {
+        const pattern = typeof args.pattern === "string" ? args.pattern : "";
+        if (pattern === "") {
+          return { text: "pattern must be a non-empty string.", fail: true };
+        }
+        let re: RegExp;
+        try {
+          re = new RegExp(pattern, "i");
+        } catch (err) {
+          return { text: "Invalid regex: " + err_why(err), fail: true };
+        }
+        const kinds: SearchKind[] = ["all", "chat", "user", "reply", "work"];
+        const raw_kind = args.kind;
+        const kind: SearchKind = raw_kind === undefined || raw_kind === null ? "all" : typeof raw_kind === "string" && (kinds as string[]).includes(raw_kind) ? raw_kind as SearchKind : "" as SearchKind;
+        if (!kinds.includes(kind)) {
+          return { text: "kind must be one of: all, chat, user, reply, work.", fail: true };
+        }
+        const bound = (v: unknown, label: string): number | undefined | string => {
+          if (v === undefined || v === null) {
+            return undefined;
+          }
+          if (typeof v !== "number" || !Number.isInteger(v) || v < 0) {
+            return label + " must be a non-negative integer.";
+          }
+          return v;
+        };
+        const from = bound(args.from, "from");
+        if (typeof from === "string") {
+          return { text: from, fail: true };
+        }
+        const to = bound(args.to, "to");
+        if (typeof to === "string") {
+          return { text: to, fail: true };
+        }
+        const name = args.agent === undefined || args.agent === null ? "" : text_of(args.agent).trim();
+        if (name !== "" && seat.subs?.show(name) != null) {
+          return { text: name + " is a subagent — use zoom(agent=" + JSON.stringify(name) + ", id=0) to read its full chat.", fail: true };
+        }
+        const them = name === "" ? null : Team.by_name(name);
+        const there = name === "" ? seat : them === null || them.archived !== 0 ? undefined : Tools.seat(tools, them.id);
+        if (there === undefined) {
+          return { text: "No agent " + name + " in the team.", fail: true };
+        }
+        return { text: Memory.search(there.mem, re, kind, from, to), fail: false };
       }
       case "stop_job": {
         const subs = seat.subs?.working().map((s) => s.split(" ")[0]) ?? [];

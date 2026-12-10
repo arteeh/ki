@@ -16,7 +16,8 @@ const KIND: Record<Kind, Look> = {
 };
 
 const TOOL: Record<string, string> = {
-  zoom       : "🔍",
+  zoom          : "🔍",
+  search_memory : "🔎",
   shell      : "⌨️",
   view_media : "🖼️",
   schedule   : "⏰",

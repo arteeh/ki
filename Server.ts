@@ -894,7 +894,7 @@ namespace Chat {
   // the memory holds already (#188)
   export function line_of(text: string): string | undefined {
     const call = call_parse(text);
-    return call.name === "zoom" ? "tool: " + call_text(call) : undefined;
+    return call.name === "zoom" || call.name === "search_memory" ? "tool: " + call_text(call) : undefined;
   }
 
   // what waited (behind), in order, once the calls before it are logged
