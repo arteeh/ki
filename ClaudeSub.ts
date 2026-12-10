@@ -2,10 +2,10 @@ import * as child from "node:child_process";
 import * as path from "node:path";
 import type { ModelInfo, Options, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage, SpawnOptions, SyncHookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import * as Prompts from "./Prompts.ts";
-import { AskAI, type Ask, type Cap, type End, type Event, type Img, type Try } from "./AskAI.ts";
+import { AskAI, type Ask, type Cap, type End, type Event, type Img, type Say, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit, type Entry } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
-import { Limit, type Off } from "./Limit.ts";
+import { CLAUDE_MEDIA, Limit, type Off } from "./Limit.ts";
 import { Pick } from "./Pick.ts";
 import { live_push, type Live } from "./View.ts";
 import * as config from "./Config.ts";
@@ -77,7 +77,11 @@ type Code = {
   gone    : () => void;
   steered : boolean;
   imgs    : number;
+  bytes   : number;
+  key     : string;
 };
+
+const BUDGETS = new Map<string, { route: string; imgs: () => number; bytes: () => number }>();
 
 type Out = Partial<End> & { limit?: { until: number | null; text: string; usage: boolean }; steered?: boolean };
 
@@ -203,12 +207,17 @@ export namespace ClaudeSub {
     };
   }
 
-  export function mcp(server: string, input: number, model: string): Parameters<Query["setMcpServers"]>[0] {
-    return server ? { [MCP]: { type: "http", url: ClaudeSub.url(server, input, model), alwaysLoad: true, timeout: OUTLASTS_CLAUDE_CODES_MCP_TIMEOUT } } : {};
+  export function mcp(server: string, input: number, model: string, key = ""): Parameters<Query["setMcpServers"]>[0] {
+    return server ? { [MCP]: { type: "http", url: ClaudeSub.url(server, input, model, key), alwaysLoad: true, timeout: OUTLASTS_CLAUDE_CODES_MCP_TIMEOUT } } : {};
   }
 
-  export function url(server: string, input: number, model: string): string {
-    return server + "?prefix=mcp__" + MCP + "__&vendor=claude-sub&model=" + encodeURIComponent(model) + "&input=" + input;
+  export function url(server: string, input: number, model: string, key = ""): string {
+    return server + "?prefix=mcp__" + MCP + "__&vendor=claude-sub&model=" + encodeURIComponent(model) + "&input=" + input + (key === "" ? "" : "&claude=" + encodeURIComponent(key));
+  }
+
+  export function budget(key: string, route: string): { imgs: number; bytes: number } {
+    const b = BUDGETS.get(key);
+    return b?.route === route ? { imgs: b.imgs(), bytes: b.bytes() } : { imgs: 0, bytes: 0 };
   }
 
 
@@ -252,7 +261,7 @@ export namespace ClaudeSub {
     if (held) {
       void exit.then(ClaudeSub.free);
     }
-    const code = { box, proc: null, exit, gone, steered: false, imgs: 0 } as Omit<Code, "q"> as Code;
+    const code = { box, proc: null, exit, gone, steered: false, imgs: 0, bytes: 0, key: crypto.randomUUID() } as Omit<Code, "q"> as Code;
     const spawn = (o: SpawnOptions) => {
       const proc = child.spawn(o.command, o.args, { cwd: o.cwd, env: o.env, signal: o.signal, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
       code.proc = proc;
@@ -274,6 +283,7 @@ export namespace ClaudeSub {
   }
 
   export function close(code: Code): Promise<void> {
+    BUDGETS.delete(code.key);
     code.box.close();
     try {
       code.q.close();
@@ -296,7 +306,8 @@ export namespace ClaudeSub {
     if (server === "") {
       return null;
     }
-    const out = await Agent.unless_stopped(code.q.setMcpServers(ClaudeSub.mcp(server, input, model)), signal);
+    BUDGETS.set(code.key, { route: new URL(server).pathname, imgs: () => code.imgs, bytes: () => code.bytes });
+    const out = await Agent.unless_stopped(code.q.setMcpServers(ClaudeSub.mcp(server, input, model, code.key)), signal);
     const err = out?.errors?.ki;
     return err === undefined ? null : "claude-sub couldn't reach Ki's tools: " + err;
   }
@@ -328,9 +339,23 @@ export namespace ClaudeSub {
       live_push(seen, kind, text, fresh);
       on({ $: "Delta", kind, text, fresh });
     };
+    const done: Array<Extract<Event, { $: "Entry" }> | Say> = [];
+    const started = new Set<string>();
+    const turn = ask.steer !== undefined;
+    const init_steers: Say[] = [...(ask.taken ?? [])];
     const log = (ev: Event) => {
       said = true;
+      if (ev.$ === "Start") {
+        started.add(ev.of);
+      } else if (turn && ev.$ === "Entry" && (ev.kind === "reply" || ev.kind === "tool" || ev.kind === "echo")) {
+        done.push(ev);
+      }
       on(ev);
+    };
+    const steered = (say: Say) => {
+      if (turn) {
+        done.push(say);
+      }
     };
     const acted = { v: false };
     let code: Code | null = null;
@@ -341,9 +366,17 @@ export namespace ClaudeSub {
       for (let tries = 0; !signal.aborted; ) {
         const input_tokens = Pick.input(Pick.named(ask, config.OFFER.catalog), config.OFFER.catalog);
         if (code === null) {
-          await AskAI.steered(ask);
+          const pre = await AskAI.steered(ask);
+          if (pre !== null) {
+            if (done.length === 0) {
+              init_steers.push(pre);
+            } else {
+              steered(pre);
+            }
+          }
           const blocks = ask.blocks.filter((b) => b.text !== "");
-          const parts = [...blocks, ...(ask.handoff ?? []), ...(ask.taken ?? [])];
+          const extra = done.length > 0 ? AskAI.handoff(done, started).filter((b) => b.text !== "") : [];
+          const parts = [...blocks, ...(ask.handoff ?? []), ...init_steers, ...extra];
           const mark = blocks.slice(0, -1).findLastIndex((b) => b.mark);
           const text_bytes = Buffer.byteLength(ask.system) + Buffer.byteLength(ask.own ?? "") + parts.reduce((n, p) => n + Buffer.byteLength(p.text), 0);
           const fit = await Limit.fit_claude_parts(input_tokens, parts, text_bytes);
@@ -363,9 +396,19 @@ export namespace ClaudeSub {
             return {};
           }
           code.imgs = fit.reduce((n, p) => n + (p.imgs?.length ?? 0), 0);
+          code.bytes = text_bytes + fit.reduce((n, p) => n + (p.imgs ?? []).reduce((s, img) => s + img.data.length, 0), 0);
           code.box.put(fit, mark);
         } else {
-          await ClaudeSub.go_on(code, ask, lead, input_tokens);
+          const res = await ClaudeSub.go_on(code, ask, lead, input_tokens, steered);
+          if (res === "rebuild") {
+            void ClaudeSub.close(code);
+            code = null;
+            lead = [];
+            continue;
+          }
+          if (res !== null) {
+            return { text: res.error, stop: "fail" };
+          }
         }
         let got: Out | null;
         try {
@@ -419,17 +462,41 @@ export namespace ClaudeSub {
   }
 
   // a kept Claude Code's turn goes on (after a limit's reset: lead), with
-  // the messages steered in since, in one message: two would start two turns
-  export async function go_on(code: Code, ask: Ask, lead: string[], input_tokens: number): Promise<void> {
+  // the messages steered in since, in one message: two would start two turns;
+  // returns "rebuild" when adding steered images requires evicting past images
+  export async function go_on(code: Code, ask: Ask, lead: string[], input_tokens: number, on_steer: (say: Say) => void): Promise<"rebuild" | { error: string } | null> {
     const say = await AskAI.steered(ask);
+    if (say !== null) {
+      on_steer(say);
+    }
+    const lead_parts = lead.map((text) => ({ text: AskAI.labeled({ text, imgs: [], from: Prompts.sender("ki") }) }));
+    const added_text = lead_parts.reduce((n, p) => n + Buffer.byteLength(p.text), 0) + (say === null ? 0 : Buffer.byteLength(say.text));
+    const max_imgs = Limit.claude_max_images(input_tokens);
     let steered = say;
     if (say !== null && say.imgs.length > 0) {
-      const imgs = await Limit.fit_claude_images(say.imgs, input_tokens, code.imgs);
-      code.imgs += imgs.length;
-      steered = { ...say, imgs };
+      const next_count = code.imgs + say.imgs.length;
+      if (next_count > max_imgs) {
+        return "rebuild";
+      }
+      const crossing_many = code.imgs <= CLAUDE_MEDIA.many && next_count > CLAUDE_MEDIA.many;
+      const fitted = await Limit.fit_claude_images(say.imgs, code.imgs);
+      const added_imgs = fitted.reduce((s, img) => s + img.data.length, 0);
+      if (crossing_many || code.bytes + added_text + added_imgs > CLAUDE_MEDIA.request) {
+        return "rebuild";
+      }
+      const bad = await Limit.check_media("claude-sub", input_tokens, fitted, code.bytes + added_text, code.imgs);
+      if (bad !== null) {
+        return { error: bad };
+      }
+      code.imgs += fitted.length;
+      code.bytes += added_text + added_imgs;
+      steered = { ...say, imgs: fitted };
+    } else {
+      code.bytes += added_text;
     }
-    const parts = [...lead.map((text) => ({ text: AskAI.labeled({ text, imgs: [], from: Prompts.sender("ki") }) })), ...(steered === null ? [] : [steered])];
+    const parts = [...lead_parts, ...(steered === null ? [] : [steered])];
     code.box.put(parts.length === 0 ? [{ text: AskAI.labeled({ text: Prompts.prompt("continue"), imgs: [], from: Prompts.sender("ki") }) }] : parts);
+    return null;
   }
 
   export function died_before_saying(err: unknown, said: boolean, signal: AbortSignal): boolean {
@@ -485,7 +552,11 @@ export namespace ClaudeSub {
       hit ||= msg.type === "assistant" && msg.error === "rate_limit";
       err = msg.type === "assistant" ? msg.error ?? err : err;
       if (msg.type === "user" && Array.isArray(msg.message.content)) {
-        ClaudeSub.backs(msg.message.content).forEach((e) => log({ $: "Entry", ...e }));
+        for (const e of ClaudeSub.backs(msg.message.content)) {
+          code.imgs += e.imgs?.length ?? 0;
+          code.bytes += (e.imgs ?? []).reduce((s, img) => s + img.data.length, 0);
+          log({ $: "Entry", ...e });
+        }
       }
       if (msg.type !== "result") {
         continue;

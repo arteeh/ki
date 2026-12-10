@@ -1718,17 +1718,17 @@ export namespace Memory {
     }
     let prev = last_day(prefix);
     let at = talk;
+    const seen = new Set<string>();
     for (const to of stops) {
       let text = "";
       const imgs: Img[] = [];
       const media: Media[] = [];
-      const seen = new Set<string>();
       for (let i = at; i < to; i++) {
         const msg = Memory.at(mem, i);
         const [day_head, time_at, next] = day_step(msg.date, prev);
         prev = next;
         text += day_head + Memory.talk_line(mem, i, time_at) + "\n";
-        if (attach) {
+        if (attach && (msg.kind === "user" || msg.kind === "work" || msg.kind === "team")) {
           imgs.push(...Memory.images(mem, i));
           if (media_of !== undefined) {
             for (const m of media_of(msg.text)) {

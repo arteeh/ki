@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type { Block, Media } from "./AskAI.ts";
 import type { Out } from "./Agent.ts";
 import { Agy, type Hand } from "./Agy.ts";
+import { ClaudeSub } from "./ClaudeSub.ts";
 import * as config from "./Config.ts";
 import { INT, JOB, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
 import { clip_page } from "./Clip.ts";
@@ -276,6 +277,7 @@ export namespace Tools {
     const model = url.searchParams.get("model") ?? "";
     const input = Number(url.searchParams.get("input")) || Infinity;
     const hand = Agy.hand(url.searchParams.get("hand") ?? "", url.pathname);
+    const claude = ClaudeSub.budget(url.searchParams.get("claude") ?? "", url.pathname);
     const tools = CHATS.get(key);
     const caller = tools?.seats.has(who) === true;
     const msg: unknown = await req.json().catch(() => ({}));
@@ -303,7 +305,7 @@ export namespace Tools {
         return new Response(null, { status: 202 });
       }
       const no = { error: { code: -32601, message: "no method " + String(method) } };
-      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hand, vendor, model, input).then(
+      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hand, vendor, model, input, claude).then(
         (result) => (result === null ? no : { result }),
         (err: unknown) => ({ error: { code: -32603, message: err_why(err) } }),
       );
@@ -320,7 +322,7 @@ export namespace Tools {
   // in the same NAME_MOST characters (#190); drop: an argument the caller
   // adds to every call of its own (Antigravity's toolSummary); hand: where
   // a tool's images go instead of its result (Antigravity's, #264)
-  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hand?: Hand, vendor = "", model = "", input = Infinity): Promise<object | null> {
+  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hand?: Hand, vendor = "", model = "", input = Infinity, claude: { imgs: number; bytes: number } = { imgs: 0, bytes: 0 }): Promise<object | null> {
     switch (method) {
       case "initialize": {
         const protocolVersion = params.protocolVersion ?? "2025-06-18";
@@ -347,10 +349,10 @@ export namespace Tools {
         const out = has ? await Tools.call(tools, who, name, args, signal, id, vendor, model) : mcp !== null ? await Mcp.call(tools.mcp, mcp, name, args, signal) : no;
         let imgs = out.imgs ?? [];
         if (imgs.length > 0 && vendor === "claude-sub") {
-          if (name === "zoom") {
-            imgs = await Limit.fit_claude_images(imgs, input);
+          if (name === "zoom" || name === "view_media") {
+            imgs = await Limit.fit_claude_images(imgs, claude.imgs);
           }
-          const bad = await Limit.check_tool_images(vendor, input, imgs);
+          const bad = await Limit.check_tool_images(vendor, input, imgs, claude.imgs, claude.bytes);
           if (bad !== null) {
             return { content: [{ type: "text", text: bad }], isError: true };
           }

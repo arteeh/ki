@@ -1373,7 +1373,8 @@ namespace Chat {
     const log = Memory.agent(chat.mem, sub.name) ?? [];
     const parts = Memory.agent_view(start === undefined ? log : log.filter((root) => root.i < start.id), start === undefined ? [] : log.filter((root) => root.i >= start.id));
     const taken = new Set(msgs.filter((m) => m.note === undefined).flatMap((m) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k)));
-    const media = log.filter((root) => taken.has(root.i)).flatMap((root) => Main.media_in(root.text));
+    const seen_media = new Set<string>();
+    const media = log.filter((root) => taken.has(root.i) && (root.kind === "user" || root.kind === "work" || root.kind === "team")).flatMap((root) => Main.media_in(root.text)).filter((m) => (seen_media.has(m.path) ? false : (seen_media.add(m.path), true)));
     const history = { text: Prompts.prompt("sub-folder", { Name: sub.name }) + "\n\n" + parts.before + "\n\n", mark: true, ...(parts.after === "" && media.length > 0 ? { media } : {}) };
     const agent = Team.get(chat.id);
     const own = agent === null ? "" : Prompts.prompt("sub-prompt", { prompt: Team.prompt(agent) });

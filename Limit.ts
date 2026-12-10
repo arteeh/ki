@@ -28,7 +28,7 @@ export const AGY_ITEM_MAX = 20 * MB;
 // Verified first-party Messages API limits for claude-sub:
 // https://platform.claude.com/docs/en/build-with-claude/vision
 // https://platform.claude.com/docs/en/api/overview#request-size-limits
-const CLAUDE_MEDIA = { images_200k: 100, images: 600, image_b64: 10 * MB, request: 128 * MB, side: 8000, side_many: 3000, many: 20 };
+export const CLAUDE_MEDIA = { images_200k: 100, images: 600, image_b64: 10 * MB, request: 128 * MB, side: 8000, side_many: 3000, many: 20 };
 
 let ANSWERING: () => { queued: boolean; busy: boolean } = () => ({ queued: false, busy: false });
 
@@ -169,11 +169,16 @@ export namespace Limit {
     return img;
   }
 
-  export async function fit_claude_images(imgs: Img[], input_tokens: number, prior = 0): Promise<Img[]> {
-    const total = prior + imgs.length;
-    if (total > Limit.claude_max_images(input_tokens)) {
-      return imgs;
+  export async function claude_image_ok(img: Img, max_side: number): Promise<boolean> {
+    if (img.data.length > CLAUDE_MEDIA.image_b64) {
+      return false;
     }
+    const size = await new Bun.Image(Buffer.from(img.data, "base64")).metadata().catch(() => null);
+    return size !== null && size.width <= max_side && size.height <= max_side;
+  }
+
+  export async function fit_claude_images(imgs: Img[], prior = 0): Promise<Img[]> {
+    const total = prior + imgs.length;
     const max_side = total > CLAUDE_MEDIA.many ? CLAUDE_MEDIA.side_many : CLAUDE_MEDIA.side;
     return Promise.all(imgs.map((img) => Limit.fit_claude_image(img, max_side)));
   }
@@ -204,7 +209,22 @@ export namespace Limit {
     const out: T[] = [];
     for (const part of trimmed) {
       const imgs = part.imgs;
-      out.push(imgs === undefined || imgs.length === 0 ? part : { ...part, imgs: await Promise.all(imgs.map((img) => Limit.fit_claude_image(img, max_side))) });
+      if (imgs === undefined || imgs.length === 0) {
+        out.push(part);
+        continue;
+      }
+      const fitted = await Promise.all(imgs.map((img) => Limit.fit_claude_image(img, max_side)));
+      if (part.past !== true) {
+        out.push({ ...part, imgs: fitted });
+        continue;
+      }
+      const kept: Img[] = [];
+      for (const img of fitted) {
+        if (await Limit.claude_image_ok(img, max_side)) {
+          kept.push(img);
+        }
+      }
+      out.push({ ...part, imgs: kept });
     }
     let bytes = text_bytes + out.reduce((n, p) => n + (p.imgs ?? []).reduce((s, img) => s + img.data.length, 0), 0);
     for (let k = 0; k < out.length && bytes > CLAUDE_MEDIA.request; k++) {
@@ -224,16 +244,17 @@ export namespace Limit {
     return bad ?? out;
   }
 
-  export async function check_media(vendor: string, input_tokens: number, imgs: Img[], text_bytes: number): Promise<string | null> {
+  export async function check_media(vendor: string, input_tokens: number, imgs: Img[], text_bytes: number, prior_imgs = 0): Promise<string | null> {
     if (vendor !== "claude-sub") {
       return null;
     }
     const c = CLAUDE_MEDIA;
     const max_imgs = Limit.claude_max_images(input_tokens);
-    if (imgs.length > max_imgs) {
-      return "claude-sub allows at most " + max_imgs + " images per request" + (input_tokens <= 200_000 ? " on 200K-context models" : "") + " (got " + imgs.length + ").";
+    const total_imgs = prior_imgs + imgs.length;
+    if (total_imgs > max_imgs) {
+      return "claude-sub allows at most " + max_imgs + " images per request" + (input_tokens <= 200_000 ? " on 200K-context models" : "") + " (got " + total_imgs + ").";
     }
-    const max_side = imgs.length > c.many ? c.side_many : c.side;
+    const max_side = total_imgs > c.many ? c.side_many : c.side;
     let total = text_bytes;
     for (const img of imgs) {
       if (img.data.length > c.image_b64) {
@@ -242,7 +263,7 @@ export namespace Limit {
       total += img.data.length;
       const size = await new Bun.Image(Buffer.from(img.data, "base64")).metadata().catch(() => null);
       if (size !== null && (size.width > max_side || size.height > max_side)) {
-        return "claude-sub allows at most " + max_side + "x" + max_side + " px per image" + (imgs.length > c.many ? " when a request has more than " + c.many + " images" : "") + " (got " + size.width + "x" + size.height + ").";
+        return "claude-sub allows at most " + max_side + "x" + max_side + " px per image" + (total_imgs > c.many ? " when a request has more than " + c.many + " images" : "") + " (got " + size.width + "x" + size.height + ").";
       }
     }
     if (total > c.request) {
@@ -251,9 +272,8 @@ export namespace Limit {
     return null;
   }
 
-  // per-call check; Claude's own error covers cumulative multi-call limits
-  export function check_tool_images(vendor: string, input_tokens: number, imgs: Img[]): Promise<string | null> {
-    return Limit.check_media(vendor, input_tokens, imgs, 0);
+  export function check_tool_images(vendor: string, input_tokens: number, imgs: Img[], prior_imgs = 0, prior_bytes = 0): Promise<string | null> {
+    return Limit.check_media(vendor, input_tokens, imgs, prior_bytes, prior_imgs);
   }
 
 }
