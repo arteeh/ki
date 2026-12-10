@@ -6,7 +6,7 @@ import type { Out } from "./Agent.ts";
 import { CAP, clip } from "./Clip.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, list as listed, text_of } from "./Json.ts";
-import { FIT, HEAD, MOVED, PIXELS } from "./View.ts";
+import { FIT, MOVED, PIXELS } from "./View.ts";
 import { command } from "./Service.ts";
 import { Win, type WinJob } from "./Win.ts";
 import { write_whole } from "./Write.ts";
@@ -846,7 +846,7 @@ export namespace Machine {
     return left;
   }
 
-  export function head(file: string, len = HEAD): Buffer {
+  export function head(file: string, len: number): Buffer {
     const fd = fs.openSync(file, "r");
     try {
       const buf = Buffer.alloc(len);

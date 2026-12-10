@@ -15,7 +15,7 @@ import { Memory, type Msg as Log, type Pair, type Room, type Root } from "./Memo
 import { OpenAI } from "./OpenAI.ts";
 import { Owner } from "./Owner.ts";
 import { Catalog } from "./Catalog.ts";
-import { Pick, type Modality } from "./Pick.ts";
+import { Pick } from "./Pick.ts";
 import { ACTIVE_MS, Push } from "./Push.ts";
 import { Reap } from "./Reap.ts";
 import { Settings } from "./Settings.ts";
@@ -30,7 +30,7 @@ import * as Timer from "./Timer.ts";
 import { Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_by_ext, media_name, media_query_name, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -208,21 +208,6 @@ WEB["/settings"] = WEB["/"];
 WEB["/tree"]     = WEB["/"];
 WEB["/new"]      = WEB["/"];
 Object.assign(WEB, HEADS);
-
-const MEDIA_ATTACH: ReadonlyMap<string, { kind: Modality; type: string }> = new Map([
-  ["mp4",  { kind: "video", type: "video/mp4" }],
-  ["m4v",  { kind: "video", type: "video/mp4" }],
-  ["webm", { kind: "video", type: "video/webm" }],
-  ["mpeg", { kind: "video", type: "video/mpeg" }],
-  ["mpg",  { kind: "video", type: "video/mpeg" }],
-  ["mov",  { kind: "video", type: "video/quicktime" }],
-  ["wav",  { kind: "audio", type: "audio/wav" }],
-  ["mp3",  { kind: "audio", type: "audio/mpeg" }],
-  ["ogg",  { kind: "audio", type: "audio/ogg" }],
-  ["oga",  { kind: "audio", type: "audio/ogg" }],
-  ["m4a",  { kind: "audio", type: "audio/mp4" }],
-  ["pdf",  { kind: "file",  type: "application/pdf" }],
-]);
 
 // an agent's pages: /a/<id>, /a/<id>/edit, /a/<id>/s/<Name> (a subagent's chat)
 const AGENT_PAGE = /^\/a\/[a-z0-9]{1,16}(\/edit|\/s\/[A-Za-z]{2,40})?$/;
@@ -2570,7 +2555,7 @@ namespace Main {
     for (const [, , label, url] of Md.md_pasted(text)) {
       const [base, query = ""] = url.split("?");
       const ext = base.slice(base.lastIndexOf(".") + 1).toLowerCase();
-      const info = MEDIA_ATTACH.get(ext);
+      const info = media_by_ext(ext);
       if (info === undefined) {
         continue;
       }

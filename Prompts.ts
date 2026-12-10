@@ -32,6 +32,8 @@ import TEAM from "./prompts/team.md" with { type: "text" };
 import TOOL_IMAGES from "./prompts/tool-images.md" with { type: "text" };
 import TOOL_IMAGES_NEXT from "./prompts/tool-images-next.md" with { type: "text" };
 import TURN from "./prompts/turn.md" with { type: "text" };
+import VIEW_MEDIA from "./prompts/view-media.md" with { type: "text" };
+import VIEW_MEDIA_OMITTED from "./prompts/view-media-omitted.md" with { type: "text" };
 import LEADER from "./prompts/leader.md" with { type: "text" };
 import YOU from "./prompts/you.md" with { type: "text" };
 
@@ -42,7 +44,7 @@ import YOU from "./prompts/you.md" with { type: "text" };
 // one prompt for both, a turn sometimes came back a summary), the parts
 // the system prompt is laid out with, an agent's default prompt, and the
 // fixed text of each turn's and each compaction's request
-const BUILT = { agent: AGENT, compact: COMPACT, "compact-agent": COMPACT_AGENT, continue: CONTINUE, device: DEVICE, "device-shell": DEVICE_SHELL, devices: DEVICES, "devices-none": DEVICES_NONE, "go-on": GO_ON, handoff: HANDOFF, jobs: JOBS, leaf: LEAF, merge: MERGE, message: MESSAGE, "message-working": MESSAGE_WORKING, "not-summarized": NOT_SUMMARIZED, over: OVER, prompt: PROMPT, restarted: RESTARTED, senders: SENDERS, skills: SKILLS, "skill-used": SKILL_USED, steer: STEER, sub: SUB, "sub-folder": SUB_FOLDER, "sub-prompt": SUB_PROMPT, subs: SUBS, talking: TALKING, team: TEAM, "tool-images": TOOL_IMAGES, "tool-images-next": TOOL_IMAGES_NEXT, turn: TURN, leader: LEADER, you: YOU };
+const BUILT = { agent: AGENT, compact: COMPACT, "compact-agent": COMPACT_AGENT, continue: CONTINUE, device: DEVICE, "device-shell": DEVICE_SHELL, devices: DEVICES, "devices-none": DEVICES_NONE, "go-on": GO_ON, handoff: HANDOFF, jobs: JOBS, leaf: LEAF, merge: MERGE, message: MESSAGE, "message-working": MESSAGE_WORKING, "not-summarized": NOT_SUMMARIZED, over: OVER, prompt: PROMPT, restarted: RESTARTED, senders: SENDERS, skills: SKILLS, "skill-used": SKILL_USED, steer: STEER, sub: SUB, "sub-folder": SUB_FOLDER, "sub-prompt": SUB_PROMPT, subs: SUBS, talking: TALKING, team: TEAM, "tool-images": TOOL_IMAGES, "tool-images-next": TOOL_IMAGES_NEXT, turn: TURN, "view-media": VIEW_MEDIA, "view-media-omitted": VIEW_MEDIA_OMITTED, leader: LEADER, you: YOU };
 
 export type Which = keyof typeof BUILT;
 

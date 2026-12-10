@@ -146,8 +146,14 @@ export async function run(given: string | undefined): Promise<void> {
   const job = async (id: string, job: Job) => {
     const abort = new AbortController();
     jobs.set(id, abort);
-    const out = await run_job(job, url, token, abort.signal);
-    jobs.delete(id);
+    let out: Out;
+    try {
+      out = await run_job(job, url, token, abort.signal);
+    } catch (err) {
+      out = { text: err_why(err), fail: true };
+    } finally {
+      jobs.delete(id);
+    }
     const act = { $: "out" as const, id: crypto.randomUUID(), job: id, out };
     outs.set(act.id, act);
     send(act);
@@ -200,7 +206,12 @@ async function view_media(job: Job, url: string, token: string, signal: AbortSig
   const cwd = Machine.agent_dir(job.cwd);
   const shown = text_of(job.input.path);
   const file = Machine.at(cwd, shown);
-  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  let stat: fs.Stats | undefined;
+  try {
+    stat = fs.statSync(file, { throwIfNoEntry: false });
+  } catch (err) {
+    return { text: err_why(err), fail: true };
+  }
   if (stat === undefined || !stat.isFile()) {
     return { text: stat === undefined ? "No file " + shown + "." : shown + " is not a file.", fail: true };
   }
@@ -210,12 +221,21 @@ async function view_media(job: Job, url: string, token: string, signal: AbortSig
   } catch (err) {
     return { text: err_why(err), fail: true };
   }
+  const route = text_of(job.input.route, "current model");
+  const max_bytes = typeof job.input.max_bytes === "number" && job.input.max_bytes > 0 ? job.input.max_bytes : null;
   const img = image_kind(head);
   if (img !== null) {
     try {
       const data = fs.readFileSync(file);
       const out = await Machine.image(data, img, Machine.side(job.input.max_side));
-      return out ?? { text: "Not a readable " + img + " (" + data.length + " bytes).", fail: true };
+      if (out === null) {
+        return { text: "Not a readable " + img + " (" + data.length + " bytes).", fail: true };
+      }
+      const raw_bytes = out.imgs?.[0] === undefined ? 0 : Buffer.from(out.imgs[0].data, "base64").length;
+      if (max_bytes !== null && raw_bytes > max_bytes) {
+        return { text: shown + " is " + bytes_label(raw_bytes) + ", over " + route + "'s " + bytes_label(max_bytes) + " per-item limit.", fail: true };
+      }
+      return out;
     } catch (err) {
       return { text: err_why(err), fail: true };
     }
@@ -225,12 +245,14 @@ async function view_media(job: Job, url: string, token: string, signal: AbortSig
     return { text: "Not a supported image or media file (images: png, jpeg, gif, webp; video: mp4, webm, mpeg, mov; audio: wav, mp3, ogg, m4a; file: pdf).", fail: true };
   }
   const accept = Array.isArray(job.input.accept) ? job.input.accept.map(String) : [];
-  const route = text_of(job.input.route, "current model");
   if (!accept.includes(info.type)) {
     return { text: media_unsupported(info.kind, info.type, accept, route), fail: true };
   }
   if (stat.size === 0) {
     return { text: shown + " is empty (0 bytes).", fail: true };
+  }
+  if (max_bytes !== null && stat.size > max_bytes) {
+    return { text: shown + " is " + bytes_label(stat.size) + ", over " + route + "'s " + bytes_label(max_bytes) + " per-item limit.", fail: true };
   }
   const upload = text_of(job.input.upload);
   if (upload === "") {

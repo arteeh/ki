@@ -23,6 +23,7 @@ const STAGGER      = 60e3;
 const STAGGER_LOOK = 1e3;
 
 const MB = 1024 * 1024;
+const AGY_ITEM_MAX = 20 * MB;
 
 // Verified first-party Messages API limits for claude-sub:
 // https://platform.claude.com/docs/en/build-with-claude/vision
@@ -111,7 +112,14 @@ export namespace Limit {
     }
   }
 
+  export function media_max_bytes(vendor: string): number | null {
+    return vendor === "google-sub" ? AGY_ITEM_MAX : null;
+  }
+
   export function media_note(vendor: string): string {
+    if (vendor === "google-sub") {
+      return " google-sub limit: up to " + (AGY_ITEM_MAX / MB) + " MB per media item.";
+    }
     if (vendor !== "claude-sub") {
       return "";
     }

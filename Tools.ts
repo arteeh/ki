@@ -12,7 +12,7 @@ import { Pick as Picks } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import { Team } from "./Team.ts";
 import * as Timer from "./Timer.ts";
-import { media_name, PING, type BgJob, type Slash } from "./View.ts";
+import { bytes_label, media_name, openrouter_media, PING, type BgJob, type Slash } from "./View.ts";
 import { Sub, type Spawn } from "./Sub.ts";
 import { err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
@@ -80,7 +80,7 @@ export type Tools = {
   views   : Map<string, Set<string>>;
 };
 
-type ViewSlot = { tools: Tools; who: string; accept: string[]; open: boolean; media: Media | null; busy: boolean };
+type ViewSlot = { tools: Tools; who: string; accept: string[]; max_bytes: number | null; route: string; open: boolean; media: Media | null; busy: boolean; cancel: (() => void) | null };
 
 const GRACE = 3 * PING;
 
@@ -404,11 +404,7 @@ export namespace Tools {
   export function media_accept(vendor: string, model: string): string[] {
     if (vendor === "openrouter-api") {
       const mods = Picks.modalities({ vendor: "openrouter-api", model, effort: "", speed: "" }, config.OFFER.catalog);
-      return [
-        ...(mods.includes("video") ? ["video/mp4", "video/webm", "video/mpeg", "video/quicktime"] : []),
-        ...(mods.includes("audio") ? ["audio/wav", "audio/mpeg"] : []),
-        ...(mods.includes("file") ? ["application/pdf"] : []),
-      ];
+      return openrouter_media(mods).map((m) => m.type);
     }
     if (vendor === "google-sub") {
       return Agy.media_accept(model);
@@ -430,9 +426,9 @@ export namespace Tools {
     }
   }
 
-  export function view_open(tools: Tools, who: string, accept: string[]): { token: string; slot: ViewSlot } {
+  export function view_open(tools: Tools, who: string, accept: string[], max_bytes: number | null = null, route = "current model"): { token: string; slot: ViewSlot } {
     const token = crypto.randomUUID();
-    const slot: ViewSlot = { tools, who, accept, open: true, media: null, busy: false };
+    const slot: ViewSlot = { tools, who, accept, max_bytes, route, open: true, media: null, busy: false, cancel: null };
     VIEW_SLOTS.set(token, slot);
     return { token, slot };
   }
@@ -442,6 +438,7 @@ export namespace Tools {
     if (slot !== undefined) {
       slot.open = false;
       VIEW_SLOTS.delete(token);
+      slot.cancel?.();
     }
   }
 
@@ -456,23 +453,45 @@ export namespace Tools {
       return { error: "Unsupported media type." };
     }
     slot.busy = true;
-    fs.mkdirSync(VIEW_DIR, { recursive: true, mode: 0o700 });
     const tmp = VIEW_DIR + "/" + crypto.randomUUID() + "." + ext;
-    const out = await fs.promises.open(tmp, "wx");
-    const reader = body.getReader();
+    let out: fs.promises.FileHandle | null = null;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let [size, done] = [0, false];
     try {
+      fs.mkdirSync(VIEW_DIR, { recursive: true, mode: 0o700 });
+      out = await fs.promises.open(tmp, "wx");
+      reader = body.getReader();
+      slot.cancel = () => {
+        void reader?.cancel().catch(() => {});
+      };
+      if (!slot.open) {
+        return { error: "Turn ended." };
+      }
       for (let got = await reader.read(); !got.done; got = await reader.read()) {
+        if (!slot.open) {
+          return { error: "Turn ended." };
+        }
         const piece = got.value;
         size += piece.length;
+        if (slot.max_bytes !== null && size > slot.max_bytes) {
+          return { error: file + " is over " + slot.route + "'s " + bytes_label(slot.max_bytes) + " per-item limit." };
+        }
         const why = room.take(piece.length);
         if (why !== null) {
           return { error: why };
         }
-        await out.write(piece);
-        room.wrote(piece.length);
+        let off = 0;
+        while (off < piece.length) {
+          const { bytesWritten } = await out.write(piece, off, piece.length - off);
+          if (bytesWritten <= 0) {
+            throw new Error("Short write saving " + file + ".");
+          }
+          room.wrote(bytesWritten);
+          off += bytesWritten;
+        }
       }
       await out.close();
+      out = null;
       if (size === 0) {
         return { error: "File is empty." };
       }
@@ -488,9 +507,11 @@ export namespace Tools {
     } catch (err) {
       return { error: err_why(err) };
     } finally {
+      slot.cancel = null;
+      slot.busy = false;
       room.end();
-      await out.close().catch(() => {});
-      reader.cancel().catch(() => {});
+      await out?.close().catch(() => {});
+      await reader?.cancel().catch(() => {});
       if (!done) {
         fs.rmSync(tmp, { force: true });
       }
@@ -582,11 +603,12 @@ export namespace Tools {
       }
       case "view_media": {
         const accept = Tools.media_accept(vendor, model);
+        const max_bytes = Limit.media_max_bytes(vendor);
         const route = model === "" ? vendor || "current model" : model + (vendor === "" ? "" : " on " + vendor);
-        const opened = accept.length === 0 ? null : Tools.view_open(tools, who, accept);
+        const opened = accept.length === 0 ? null : Tools.view_open(tools, who, accept, max_bytes, route);
         try {
           const { device, ...rest } = args;
-          const input = { ...rest, accept, route, ...(opened === null ? {} : { upload: opened.token }) };
+          const input = { ...rest, accept, route, ...(max_bytes === null ? {} : { max_bytes }), ...(opened === null ? {} : { upload: opened.token }) };
           const out = await Tools.job(tools, String(device), { name, input, cwd: who }, signal, id);
           if (opened !== null) {
             opened.slot.open = false;

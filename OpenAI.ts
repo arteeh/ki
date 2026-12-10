@@ -5,6 +5,8 @@ import { Agent, type Emit, type Entry, type Item, type Step, type Tool, type Use
 import * as config from "./Config.ts";
 import { get, str, text_of } from "./Json.ts";
 import { Pick, type Modality } from "./Pick.ts";
+import * as Prompts from "./Prompts.ts";
+import { media_by_type } from "./View.ts";
 
 export type MediaCache = Map<string, string | null>;
 
@@ -28,7 +30,6 @@ type State = { res: Res | null; error: Fail };
 // schema makes a tool with no strict strict, every argument required, and a
 // model then fills one it would leave out (#207)
 const LOOSE = ["zoom", "spawn", "schedule", "view_media"];
-const VIDEO_MIMES = new Set(["video/mp4", "video/webm", "video/mpeg"]);
 const MEDIA_CHUNK = 256 * 1024;
 
 export namespace OpenAI {
@@ -93,14 +94,24 @@ export namespace OpenAI {
         const out: unknown[] = [];
         const extra: unknown[] = [];
         for (const b of item.backs) {
-          const output = [{ type: "input_text", text: b.out.text }, ...(b.out.imgs ?? []).map(OpenAI.image)];
-          out.push({ type: "function_call_output", call_id: b.id, output });
+          const got: unknown[] = [];
+          let dropped = 0;
           for (const m of b.out.media ?? []) {
-            extra.push(...await OpenAI.media(m, modalities, state));
+            const seen = state.paths.has(m.path);
+            const parts = await OpenAI.media(m, modalities, state);
+            if (parts.length > 0) {
+              got.push(...parts);
+            } else if (!seen) {
+              dropped += 1;
+            }
           }
+          extra.push(...got);
+          const text = dropped > 0 && got.length === 0 ? b.out.text + "\n" + Prompts.prompt("view-media-omitted") : b.out.text;
+          const output = [{ type: "input_text", text }, ...(b.out.imgs ?? []).map(OpenAI.image)];
+          out.push({ type: "function_call_output", call_id: b.id, output });
         }
         if (extra.length > 0) {
-          out.push({ role: "user", content: [{ type: "input_text", text: "Media attached from view_media:" }, ...extra] });
+          out.push({ role: "user", content: [{ type: "input_text", text: Prompts.prompt("view-media") }, ...extra] });
         }
         return out;
       }
@@ -108,20 +119,13 @@ export namespace OpenAI {
   }
 
   export async function media(m: Media, modalities: Modality[], state: MediaState): Promise<unknown[]> {
-    if (!modalities.includes(m.kind)) {
+    const spec = media_by_type(m.type);
+    const or = spec?.openrouter;
+    if (spec === undefined || or === undefined || !modalities.includes(spec.kind)) {
       return [];
     }
-    const format = m.kind === "audio" ? (m.type === "audio/wav" ? "wav" : m.type === "audio/mpeg" ? "mp3" : null) : null;
-    if (m.kind === "audio" && format === null) {
-      return [];
-    }
-    const video = m.kind === "video" ? (m.type === "video/quicktime" ? "video/mov" : VIDEO_MIMES.has(m.type) ? m.type : null) : null;
-    if (m.kind === "video" && video === null) {
-      return [];
-    }
-    if (m.kind === "file" && m.type !== "application/pdf") {
-      return [];
-    }
+    const format = spec.kind === "audio" ? or.format ?? null : null;
+    const video = spec.kind === "video" ? or.mime ?? null : null;
     if (state.paths.has(m.path)) {
       return [];
     }

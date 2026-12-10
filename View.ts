@@ -282,37 +282,47 @@ export const IMAGES     = "Images are png, jpeg, gif or webp.";
 
 export type MediaInfo = { kind: Modality; type: string; ext: string };
 
-const MEDIA_EXT: ReadonlyMap<string, MediaInfo> = new Map([
-  ["mp4",  { kind: "video", type: "video/mp4",       ext: "mp4"  }],
-  ["m4v",  { kind: "video", type: "video/mp4",       ext: "mp4"  }],
-  ["webm", { kind: "video", type: "video/webm",      ext: "webm" }],
-  ["mpeg", { kind: "video", type: "video/mpeg",      ext: "mpeg" }],
-  ["mpg",  { kind: "video", type: "video/mpeg",      ext: "mpeg" }],
-  ["mov",  { kind: "video", type: "video/quicktime", ext: "mov"  }],
-  ["wav",  { kind: "audio", type: "audio/wav",       ext: "wav"  }],
-  ["mp3",  { kind: "audio", type: "audio/mpeg",      ext: "mp3"  }],
-  ["ogg",  { kind: "audio", type: "audio/ogg",       ext: "ogg"  }],
-  ["oga",  { kind: "audio", type: "audio/ogg",       ext: "ogg"  }],
-  ["m4a",  { kind: "audio", type: "audio/mp4",       ext: "m4a"  }],
-  ["flac", { kind: "audio", type: "audio/flac",      ext: "flac" }],
-  ["aac",  { kind: "audio", type: "audio/aac",       ext: "aac"  }],
-  ["pdf",  { kind: "file",  type: "application/pdf", ext: "pdf"  }],
-]);
-
-const MIME_LABEL: Record<string, string> = {
-  "video/mp4"       : "mp4",
-  "video/webm"      : "webm",
-  "video/mpeg"      : "mpeg",
-  "video/quicktime" : "mov",
-  "audio/wav"       : "wav",
-  "audio/mpeg"      : "mp3",
-  "audio/ogg"       : "ogg",
-  "audio/mp4"       : "m4a",
-  "application/pdf" : "pdf",
+export type MediaSpec = MediaInfo & {
+  exts        : readonly string[];
+  openrouter? : { format?: string; mime?: string };
+  agy?        : boolean;
 };
 
+const MEDIA_SPECS: readonly MediaSpec[] = [
+  { kind: "video", type: "video/mp4",       ext: "mp4",  exts: ["mp4", "m4v"],   openrouter: { mime: "video/mp4" },  agy: true },
+  { kind: "video", type: "video/webm",      ext: "webm", exts: ["webm"],         openrouter: { mime: "video/webm" }, agy: true },
+  { kind: "video", type: "video/mpeg",      ext: "mpeg", exts: ["mpeg", "mpg"],  openrouter: { mime: "video/mpeg" } },
+  { kind: "video", type: "video/quicktime", ext: "mov",  exts: ["mov"],          openrouter: { mime: "video/mov" } },
+  { kind: "audio", type: "audio/wav",       ext: "wav",  exts: ["wav"],          openrouter: { format: "wav" },      agy: true },
+  { kind: "audio", type: "audio/mpeg",      ext: "mp3",  exts: ["mp3"],          openrouter: { format: "mp3" },      agy: true },
+  { kind: "audio", type: "audio/ogg",       ext: "ogg",  exts: ["ogg", "oga"],                                       agy: true },
+  { kind: "audio", type: "audio/mp4",       ext: "m4a",  exts: ["m4a"],                                              agy: true },
+  { kind: "file",  type: "application/pdf", ext: "pdf",  exts: ["pdf"],          openrouter: {},                     agy: true },
+];
+
+const MEDIA_BY_TYPE: ReadonlyMap<string, MediaSpec> = new Map(MEDIA_SPECS.map((m) => [m.type, m]));
+const MEDIA_BY_EXT: ReadonlyMap<string, MediaSpec> = new Map(MEDIA_SPECS.flatMap((m) => m.exts.map((ext) => [ext, m] as const)));
+
+const MP4_BRANDS = new Set([
+  "mp41", "mp42", "isom", "iso2", "iso3", "iso4", "iso5", "iso6",
+  "avc1", "mp4v", "M4V ", "3gp4", "3gp5", "3gp6", "3gp7", "3g2a",
+  "dash", "f4v ", "msnv", "mmp4",
+]);
+
+export function media_by_type(type: string): MediaSpec | undefined {
+  return MEDIA_BY_TYPE.get(type);
+}
+
+export function media_by_ext(ext: string): MediaSpec | undefined {
+  return MEDIA_BY_EXT.get(ext.toLowerCase());
+}
+
+export function openrouter_media(modalities: readonly Modality[]): MediaSpec[] {
+  return MEDIA_SPECS.filter((m) => m.openrouter !== undefined && modalities.includes(m.kind));
+}
+
 function mime_kind(type: string): Modality | null {
-  return type === "application/pdf" ? "file" : type.startsWith("video/") ? "video" : type.startsWith("audio/") ? "audio" : null;
+  return MEDIA_BY_TYPE.get(type)?.kind ?? (type === "application/pdf" ? "file" : type.startsWith("video/") ? "video" : type.startsWith("audio/") ? "audio" : null);
 }
 
 export function media_detect(head: Uint8Array, file: string): MediaInfo | null {
@@ -336,13 +346,22 @@ export function media_detect(head: Uint8Array, file: string): MediaInfo | null {
   }
   if (head.length >= 12 && text.slice(4, 8) === "ftyp") {
     const brand = text.slice(8, 12);
-    if (brand === "qt  " || ext === "mov") {
+    if (brand === "qt  ") {
       return { kind: "video", type: "video/quicktime", ext: "mov" };
     }
-    if (brand === "M4A " || brand === "M4B " || ext === "m4a") {
+    if (brand === "M4A " || brand === "M4B ") {
       return { kind: "audio", type: "audio/mp4", ext: "m4a" };
     }
-    return { kind: "video", type: "video/mp4", ext: "mp4" };
+    if (MP4_BRANDS.has(brand)) {
+      if (ext === "mov") {
+        return { kind: "video", type: "video/quicktime", ext: "mov" };
+      }
+      if (ext === "m4a") {
+        return { kind: "audio", type: "audio/mp4", ext: "m4a" };
+      }
+      return { kind: "video", type: "video/mp4", ext: "mp4" };
+    }
+    return null;
   }
   if (text.startsWith("ID3") || (head.length >= 2 && head[0] === 0xff && (head[1] & 0xe0) === 0xe0 && (head[1] & 0x06) === 0x02 && (head[1] & 0x18) !== 0x08)) {
     return { kind: "audio", type: "audio/mpeg", ext: "mp3" };
@@ -350,15 +369,15 @@ export function media_detect(head: Uint8Array, file: string): MediaInfo | null {
   if (head.length >= 4 && head[0] === 0x00 && head[1] === 0x00 && head[2] === 0x01 && (head[3] === 0xba || head[3] === 0xb3)) {
     return { kind: "video", type: "video/mpeg", ext: "mpeg" };
   }
-  return MEDIA_EXT.get(ext) ?? null;
+  return null;
 }
 
 export function media_unsupported(kind: Modality, type: string, accept: string[], route: string): string {
   const same = accept.filter((t) => mime_kind(t) === kind);
   if (same.length > 0) {
-    const list = same.map((t) => MIME_LABEL[t] ?? t).join(", ");
+    const list = same.map((t) => MEDIA_BY_TYPE.get(t)?.ext ?? t).join(", ");
     const how = kind === "video" ? "Convert it with ffmpeg via shell, or extract frames with ffmpeg and inspect them with view_media." : "Convert it via shell (e.g. ffmpeg) or inspect/transcribe it via shell.";
-    return "This route (" + route + ") does not accept " + type + " natively (supported " + kind + ": " + list + "). " + how;
+    return "The active model (" + route + ") does not accept " + type + " natively (supported " + kind + ": " + list + "). " + how;
   }
   if (kind === "video") {
     return "The active model (" + route + ") does not accept video natively. Inspect it via shell instead (e.g. extract frames with ffmpeg and inspect them with view_media).";
