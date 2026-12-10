@@ -1,4 +1,4 @@
-// Codex 0.175.0's app server protocol, the types Codex.ts uses: made by release/harnesses.js from `codex app-server generate-ts --experimental`
+// Codex 0.176.0's app server protocol, the types Codex.ts uses: made by release/harnesses.js from `codex app-server generate-ts --experimental`
 export type ClientInfo = { name: string, title: string | null, version: string, };
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 export type InitializeCapabilities = {
@@ -10,7 +10,7 @@ mcpServerOpenaiFormElicitation?: boolean,
 optOutNotificationMethods?: Array<string> | null,
 extensions?: { [key in string]?: JsonValue } | null, };
 export type InitializeParams = { clientInfo: ClientInfo, capabilities: InitializeCapabilities | null, };
-export type PlanType = "free" | "go" | "plus" | "pro" | "prolite" | "promax" | "team" | "self_serve_business_prolite" | "self_serve_business_usage_based" | "business" | "ent26" | "enterprise_cbp_automation" | "enterprise_cbp_usage_based" | "enterprise" | "edu" | "edu_plus" | "edu_pro" | "sci" | "sci_plus" | "unknown";
+export type PlanType = "free" | "go" | "plus" | "pro" | "prolite" | "promax" | "team" | "self_serve_business_prolite" | "self_serve_business_usage_based" | "business" | "ent26" | "hc_consumption" | "law" | "finserv" | "enterprise_cbp_automation" | "enterprise_cbp_usage_based" | "enterprise" | "edu" | "edu_plus" | "edu_pro" | "sci" | "sci_plus" | "unknown";
 export type CreditsSnapshot = { hasCredits: boolean, unlimited: boolean, balance: string | null, };
 export type RateLimitReachedType = "rate_limit_reached" | "workspace_owner_credits_depleted" | "workspace_member_credits_depleted" | "workspace_owner_usage_limit_reached" | "workspace_member_usage_limit_reached";
 export type RateLimitWindow = { usedPercent: number, windowDurationMins: number | null, resetsAt: number | null, };
@@ -28,7 +28,8 @@ export type MultiAgentMode = { "custom": string } | "explicitRequestOnly" | "pro
 export type Personality = "none" | "friendly" | "pragmatic";
 export type ApprovalsReviewer = "user" | "auto_review" | "guardian_subagent";
 export type AskForApproval = "untrusted" | "on-request" | { "granular": { sandbox_approval: boolean, rules: boolean, skill_approval: boolean, request_permissions: boolean, mcp_elicitations: boolean, } } | "never";
-export type DynamicToolFunctionSpec = { name: string, description: string, inputSchema: JsonValue, deferLoading?: boolean, };
+export type DynamicToolFunctionSpec = { name: string, description: string, inputSchema: JsonValue,
+outputSchema?: JsonValue, deferLoading?: boolean, };
 export type DynamicToolNamespaceTool = { "type": "function" } & DynamicToolFunctionSpec;
 export type DynamicToolNamespaceSpec = { name: string, description: string, tools: Array<DynamicToolNamespaceTool>, };
 export type DynamicToolSpec = { "type": "function" } & DynamicToolFunctionSpec | { "type": "namespace" } & DynamicToolNamespaceSpec;
@@ -44,7 +45,8 @@ export type ThreadStartSource = "startup" | "clear";
 export type LegacyAppPathString = string;
 export type TurnEnvironmentParams = { environmentId: string, cwd: LegacyAppPathString,
 runtimeWorkspaceRoots?: Array<LegacyAppPathString> | null, };
-export type ThreadStartParams = { model?: string | null, modelProvider?: string | null,
+export type ThreadStartParams = {
+useSearchMcp?: boolean | null, model?: string | null, modelProvider?: string | null,
 allowProviderModelFallback?: boolean, serviceTier?: string | null | null, cwd?: string | null,
 runtimeWorkspaceRoots?: Array<AbsolutePathBuf> | null, approvalPolicy?: AskForApproval | null,
 approvalsReviewer?: ApprovalsReviewer | null, sandbox?: SandboxMode | null,
@@ -84,7 +86,7 @@ export type ImageDetail = "auto" | "low" | "high" | "original";
 export type FunctionCallOutputContentItem = { "type": "input_text", text: string, } | { "type": "input_image", detail?: ImageDetail, } & ({ image_url: string, } | { file_id: string, }) | { "type": "input_audio", } & ({ audio_url: string, } | { file_id: string, }) | { "type": "encrypted_content", encrypted_content: string, };
 export type FunctionCallOutputBody = string | Array<FunctionCallOutputContentItem>;
 export type ImageGenerationFailure = { "type": "usageLimitExceeded", limitId: string, resetsAt: number | null, };
-export type ImageGenerationInputImage = { path: AbsolutePathBuf,
+export type ImageGenerationInputImage = { path: LegacyAppPathString,
 sha256: string, };
 export type ImageGenerationItem = { id: string, status: string, revisedPrompt: string | null, transparentBackground?: boolean, failure: ImageGenerationFailure | null, savedPath?: AbsolutePathBuf,
 inputImages?: Array<ImageGenerationInputImage>,
@@ -176,6 +178,7 @@ export type TurnItemsView = "notLoaded" | "summary" | "full";
 export type TurnStatus = "completed" | "interrupted" | "failed" | "inProgress";
 export type Turn = {
 id: string,
+clientTurnId: string | null,
 rootTurnId: string | null,
 items: Array<ThreadItem>,
 itemsView: TurnItemsView, status: TurnStatus,
