@@ -321,6 +321,10 @@ export function openrouter_media(modalities: readonly Modality[]): MediaSpec[] {
   return MEDIA_SPECS.filter((m) => m.openrouter !== undefined && modalities.includes(m.kind));
 }
 
+export function agy_media(): MediaSpec[] {
+  return MEDIA_SPECS.filter((m) => m.agy === true);
+}
+
 function mime_kind(type: string): Modality | null {
   return MEDIA_BY_TYPE.get(type)?.kind ?? (type === "application/pdf" ? "file" : type.startsWith("video/") ? "video" : type.startsWith("audio/") ? "audio" : null);
 }

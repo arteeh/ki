@@ -355,15 +355,22 @@ export namespace Tools {
             return { content: [{ type: "text", text: bad }], isError: true };
           }
         }
-        const img_note = imgs.length === 0 || hand === undefined ? null : await hand.imgs(name, imgs, signal);
         const media = out.media ?? [];
-        const handed = media.length === 0 || hand === undefined ? null : await hand.media(name, media, signal);
-        if (handed !== null && "error" in handed) {
-          return { content: [{ type: "text", text: handed.error }], isError: true };
+        let hand_note: string | null = null;
+        if (vendor === "google-sub" && (imgs.length > 0 || media.length > 0)) {
+          const handed = hand === undefined ? null : await hand(name, imgs, media, signal);
+          if (handed === null) {
+            if (media.length > 0) {
+              return { content: [{ type: "text", text: "google-sub session is not accepting media." }], isError: true };
+            }
+          } else if ("error" in handed) {
+            return { content: [{ type: "text", text: handed.error }], isError: true };
+          } else {
+            hand_note = handed.note;
+          }
         }
-        const notes = [img_note, handed?.note ?? null].filter((n): n is string => n !== null && n !== "");
-        const text = notes.length === 0 ? out.text : [out.text, ...notes].filter((s) => s !== "").join("\n");
-        const parts = img_note === null ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
+        const text = hand_note === null || hand_note === "" ? out.text : [out.text, hand_note].filter((s) => s !== "").join("\n");
+        const parts = hand_note === null ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
         const meta = vendor === "openrouter-api" && media.length > 0 ? { _meta: { media } } : {};
         return { content: [{ type: "text", text }, ...parts], isError: out.fail, ...meta };
       }

@@ -1,17 +1,16 @@
 import * as fs from "node:fs";
+import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import { pathToFileURL } from "node:url";
 import type { Subprocess } from "bun";
-import { HOOK_NAME, type QueueBatch } from "./AgyHook.ts";
 import { AskAI, type Ask, type Block, type End, type Event, type Img, type Media, type Say, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
-import { Limit } from "./Limit.ts";
+import { AGY_ITEM_MAX, Limit } from "./Limit.ts";
 import { OpenAI } from "./OpenAI.ts";
 import type { Listed } from "./Pick.ts";
-import { live_push, type Live } from "./View.ts";
+import { agy_media, bytes_label, live_push, media_by_type, type Live } from "./View.ts";
 import * as config from "./Config.ts";
-import { err_code, err_why } from "./Err.ts";
+import { err_why } from "./Err.ts";
 import { get, list, rec, str, text_of } from "./Json.ts";
 import { Gone, json_rpc, Refused, type Msg, type Peer } from "./JsonRpc.ts";
 import { Machine } from "./Machine.ts";
@@ -39,28 +38,9 @@ const AGENT = "ki";
 // URL names (hand=, on that call's route only) and sent as a prompt of their
 // own: agy keeps a tool result's image only up to about 10 KB, and puts a
 // bigger one in a file the model never sees (#264); null: the call took none
-export type Hand = {
-  imgs  : (tool: string, imgs: Img[], signal: AbortSignal) => Promise<string | null>;
-  media : (tool: string, media: Media[], signal: AbortSignal) => Promise<{ note: string } | { error: string } | null>;
-};
+export type Hand = (tool: string, imgs: Img[], media: Media[], signal: AbortSignal) => Promise<{ note: string } | { error: string } | null>;
 const HANDS = new Map<string, { route: string; hand: Hand }>();
-
-const AGY_MEDIA: ReadonlyMap<string, string> = new Map([
-  ["video/mp4",       "mp4"],
-  ["video/webm",      "webm"],
-  ["audio/wav",       "wav"],
-  ["audio/mpeg",      "mp3"],
-  ["audio/ogg",       "ogg"],
-  ["audio/mp4",       "m4a"],
-  ["application/pdf", "pdf"],
-]);
-
-type Staged = { id: string; name: string; mimeType: string; path: string };
-
-type Stage = {
-  enqueue : (kind: "init" | "steer" | "tool", media: Media[], marker: string | null) => { items: Staged[]; failed: string[] };
-  problem : () => string | null;
-};
+const MEDIA_CHUNK = 256 * 1024;
 
 // how long the tool's result waits for agy to queue that prompt, so the
 // model sees the images before it answers
@@ -136,6 +116,7 @@ const SIGNED_OUT = /authentication required|unauthenticated|not (signed|logged) 
 
 // what a call that went quiet or was stopped ends as
 class Halted extends Error {}
+class MediaFail extends Error {}
 
 const CLEANED = { done: false };
 
@@ -176,7 +157,7 @@ type Turn = {
   last_at       : number;
   missed_step   : boolean;
   steered_at    : number | null;
-  handed        : Set<string>;
+  handed        : Map<string, { imgs: Img[]; media: Media[] }>;
 };
 
 function fence_open(line: string): Fence | null {
@@ -190,6 +171,22 @@ function fence_open(line: string): Fence | null {
 function fence_close(line: string, fence: Fence): boolean {
   const m = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line.replace(/\r$/, ""));
   return m !== null && m[1][0] === fence.ch && m[1].length >= fence.len;
+}
+
+function b64_bytes(data: string): number {
+  const pad = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((data.length * 3) / 4) - pad);
+}
+
+function hand_label(imgs: Img[], media: Media[]): string {
+  const parts: string[] = [];
+  if (imgs.length > 0) {
+    parts.push(imgs.length === 1 ? "an image" : imgs.length + " images");
+  }
+  if (media.length > 0) {
+    parts.push(media.length === 1 ? (media[0].kind === "video" ? "a video" : media[0].kind === "audio" ? "an audio clip" : "a PDF") : media.length + " media files");
+  }
+  return parts.join(" and ");
 }
 
 export namespace Agy {
@@ -248,122 +245,102 @@ export namespace Agy {
   }
 
   export function supports_media(model: string): boolean {
-    return /^gemini-/i.test(model);
+    return /^gemini-4-/i.test(model);
   }
 
   export function media_accept(model: string): string[] {
-    return Agy.supports_media(model) ? [...AGY_MEDIA.keys()] : [];
+    return Agy.supports_media(model) ? agy_media().map((m) => m.type) : [];
   }
 
-  export function hook_cmd(): string {
-    const bun = /^bun(\.exe)?$/i.test(path.basename(process.execPath));
-    const args = bun ? [process.execPath, path.join(import.meta.dir, "Cli.ts"), "agy-hook"] : [process.execPath, "agy-hook"];
-    return process.platform === "win32"
-      ? args.map((a) => '"' + a.replaceAll('"', '""') + '"').join(" ")
-      : args.map((a) => "'" + a.replaceAll("'", "'\\''") + "'").join(" ");
-  }
-
-  export function authorized_path(file: string): string | null {
+  export async function read_media(m: Media): Promise<{ ok: true; data: string } | { ok: false; error: string }> {
+    let fh: fsp.FileHandle | null = null;
     try {
-      const real = fs.realpathSync(file);
-      const root = fs.realpathSync(config.DIR);
-      const rel = path.relative(root, real);
-      if (rel.startsWith("..") || path.isAbsolute(rel)) {
-        return null;
+      const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+      fh = await fsp.open(m.path, flags);
+      const st = await fh.stat();
+      if (!st.isFile() || st.size <= 0) {
+        return { ok: false, error: m.name + ": empty or unreadable media file." };
       }
-      const segs = rel.split(path.sep);
-      const ok = (segs[0] === "tmp" && segs[1] === "view" && segs.length === 3)
-        || (segs[0] === "agents" && segs[2] === "docs" && segs[3] === "media" && segs.length === 5);
-      if (!ok) {
-        return null;
+      if (st.size > AGY_ITEM_MAX) {
+        return { ok: false, error: m.name + " is " + bytes_label(st.size) + ", over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit." };
       }
-      const stat = fs.statSync(real);
-      return stat.isFile() && stat.size > 0 ? real : null;
-    } catch {
-      return null;
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const buf = Buffer.allocUnsafe(MEDIA_CHUNK);
+      for (;;) {
+        const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+        if (bytesRead === 0) {
+          break;
+        }
+        total += bytesRead;
+        if (total > AGY_ITEM_MAX) {
+          return { ok: false, error: m.name + " is over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit." };
+        }
+        chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+      }
+      if (total === 0) {
+        return { ok: false, error: m.name + ": empty media file." };
+      }
+      const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+      return { ok: true, data: raw.toString("base64") };
+    } catch (err) {
+      return { ok: false, error: m.name + ": " + err_why(err) };
+    } finally {
+      await fh?.close().catch(() => {});
     }
   }
 
-  export function stage(dir: string): Stage {
-    const media_dir = path.join(dir, ".agents", "media");
-    const files_dir = path.join(media_dir, "files");
-    const queue_dir = path.join(media_dir, "queue");
-    const error_log = path.join(media_dir, "error.log");
-    let seq = 0;
-    let next_id = 0;
-    const enqueue: Stage["enqueue"] = (kind, media, marker) => {
-      const seen = new Set<string>();
-      const items: Staged[] = [];
-      const failed: string[] = [];
-      const batch_items: QueueBatch["items"] = [];
-      for (const m of media) {
-        const ext = AGY_MEDIA.get(m.type);
-        if (ext === undefined || seen.has(m.path)) {
+  export async function encode(blocks: Block[], media_ok: boolean, next_id: () => string): Promise<{ parts: unknown[] } | { error: string }> {
+    const parts: unknown[] = [];
+    const seen = new Set<string>();
+    for (const b of blocks) {
+      if (b.text !== "") {
+        parts.push({ type: "text", text: b.text });
+      }
+      for (const img of b.imgs ?? []) {
+        const raw = b64_bytes(img.data);
+        if (raw > AGY_ITEM_MAX) {
+          if (b.past === true) {
+            continue;
+          }
+          return { error: "An image is " + bytes_label(raw) + ", over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit." };
+        }
+        parts.push({ type: "image", mimeType: img.type, data: img.data });
+      }
+      for (const m of b.media ?? []) {
+        if (!media_ok) {
+          continue;
+        }
+        const spec = media_by_type(m.type);
+        if (spec?.agy !== true || seen.has(m.path)) {
           continue;
         }
         seen.add(m.path);
-        const real = Agy.authorized_path(m.path);
-        if (real === null) {
-          failed.push(m.name + ": unreadable or unauthorized media file");
-          continue;
-        }
-        const id = "m" + (++next_id);
-        const dst = path.join(files_dir, id + "." + ext);
-        try {
-          fs.mkdirSync(files_dir, { recursive: true, mode: 0o700 });
-          try {
-            fs.linkSync(real, dst);
-          } catch (err) {
-            const code = err_code(err);
-            if (code === "EXDEV" || code === "EPERM" || code === "EACCES" || code === "ENOTSUP") {
-              fs.copyFileSync(real, dst);
-            } else {
-              throw err;
-            }
+        const got = await Agy.read_media(m);
+        if (!got.ok) {
+          if (b.past === true) {
+            continue;
           }
-          const uri = pathToFileURL(dst).href;
-          items.push({ id, name: m.name, mimeType: m.type, path: m.path });
-          batch_items.push({ id, mimeType: m.type, uri });
-        } catch (err) {
-          failed.push(m.name + ": " + err_why(err));
+          return { error: got.error };
+        }
+        if (spec.kind === "audio") {
+          parts.push({ type: "audio", mimeType: spec.type, data: got.data });
+        } else {
+          parts.push({ type: "resource", resource: { uri: "ki://media/" + next_id() + "." + spec.ext, mimeType: spec.type, blob: got.data } });
         }
       }
-      if (batch_items.length > 0) {
-        fs.mkdirSync(queue_dir, { recursive: true, mode: 0o700 });
-        seq += 1;
-        const batch: QueueBatch = { seq, kind, marker, items: batch_items };
-        const tmp = path.join(queue_dir, ".tmp-" + crypto.randomUUID());
-        fs.writeFileSync(tmp, JSON.stringify(batch));
-        fs.renameSync(tmp, path.join(queue_dir, String(seq).padStart(6, "0") + ".json"));
-      }
-      return { items, failed };
-    };
-    const problem: Stage["problem"] = () => {
-      const errs = fs.existsSync(error_log) ? fs.readFileSync(error_log, "utf8").trim() : "";
-      if (errs !== "") {
-        return errs.split("\n")[0];
-      }
-      const left = fs.existsSync(queue_dir) ? fs.readdirSync(queue_dir).filter((f) => /^\d+\.json$/.test(f)) : [];
-      return left.length > 0 ? "PreInvocation hook did not claim " + left.length + " staged media batch" + (left.length === 1 ? "" : "es") : null;
-    };
-    return { enqueue, problem };
+    }
+    return { parts };
   }
 
   // agy for one call, started in a folder of its own with Ki's agent; till
   // it's up, halt (going quiet, a stop) ends it
-  export async function start(system: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt: Promise<never> = new Promise(() => {}), hooks = false): Promise<Session> {
+  export async function start(system: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt: Promise<never> = new Promise(() => {})): Promise<Session> {
     const bin = await Harness.bin("agy", say);
     Agy.clean();
     const dir = path.join(Agy.home(), "calls", process.pid + "-" + crypto.randomUUID());
     fs.mkdirSync(path.join(dir, ".agents", "agents"), { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(dir, ".agents", "agents", AGENT + ".md"), Agy.agent(system, search));
-    if (hooks) {
-      fs.writeFileSync(path.join(dir, ".agents", "hooks.json"), JSON.stringify({
-        [HOOK_NAME]: {
-          PreInvocation: [{ type: "command", command: Agy.hook_cmd(), timeout: 10 }],
-        },
-      }, null, 2));
-    }
     const proc = Bun.spawn([bin, "acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry", "--agent", AGENT], { cwd: dir, env: Agy.env(), stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
     const s: Session = { peer: json_rpc(proc, (m) => {
       const u = get(m.params, "update");
@@ -393,11 +370,12 @@ export namespace Agy {
   }
 
   // and its session, with Ki's tools if it has a server (Agy.mcp)
-  export async function open(system: string, server: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt?: Promise<never>, hooks = false): Promise<Session> {
-    const s = await Agy.start(system, search, heard, say, halt, hooks);
+  export async function open(system: string, server: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt?: Promise<never>): Promise<Session> {
+    const s = await Agy.start(system, search, heard, say, halt);
     try {
       const mcpServers = server === "" ? [] : [{ type: "http", name: MCP, url: server, headers: [] }];
-      const made = await Promise.race([s.peer.call<unknown>("session/new", { cwd: s.dir, mcpServers }), halt ?? new Promise<never>(() => {})]);
+      const meta = mcpServers.length > 0 ? { _meta: { antigravity: { eagerMcpServers: [MCP] } } } : {};
+      const made = await Promise.race([s.peer.call<unknown>("session/new", { cwd: s.dir, mcpServers, ...meta }), halt ?? new Promise<never>(() => {})]);
       return Object.assign(s, { id: str(get(made, "sessionId")) ?? "", models: made, tier: text_of(get(get(get(get(made, "_meta"), "antigravity"), "tier"), "name")) });
     } catch (err) {
       await Agy.close(s);
@@ -534,7 +512,7 @@ export namespace Agy {
   // step from agy's start on, it ends
   export async function call(ask: Ask, blocks: Block[], extra: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steer: { wake: () => void }, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string } }> {
     const start_at = ask.context?.at() ?? 0;
-    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, steered_at: null, handed: new Set() };
+    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, steered_at: null, handed: new Map() };
     let timer: Timer | undefined;
     let why: "quiet" | "stop" | null = null;
     let closed = false;
@@ -558,21 +536,28 @@ export namespace Agy {
       stop();
     }
     const media_ok = Agy.supports_media(ask.model);
-    const eligible = (m: Media) => media_ok && AGY_MEDIA.has(m.type);
+    const eligible = (m: Media) => media_ok && media_by_type(m.type)?.agy === true;
     const max = Math.max(0, blocks.length - 1);
     const img = blocks.findIndex((b) => (b.imgs?.length ?? 0) > 0 || (b.media ?? []).some(eligible));
     const split = img < 0 ? max : Math.min(img, max);
     const prefix = blocks.slice(0, split).map((b) => b.text).join("");
     const tail = [...blocks.slice(split), ...extra];
     const system = prefix === "" ? OpenAI.system(ask) : OpenAI.system(ask) + "\n\n" + prefix;
+    let media_seq = 0;
+    const next_id = () => "m" + (++media_seq);
+    const init_encoded = await Agy.encode(tail, media_ok, next_id);
+    if ("error" in init_encoded) {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      return { text: init_encoded.error, why: init_encoded.error, stop: "fail" };
+    }
     const key = crypto.randomUUID();
     let s: Session | null = null;
     try {
       s = await Agy.open(system, ask.server === "" ? "" : Agy.mcp(ask.server, key, ask.model), ask.searches, (m) => {
         Agy.update(t, m);
         arm(IDLE);
-      }, undefined, halted, media_ok);
-      const stage = media_ok ? Agy.stage(s.dir) : null;
+      }, undefined, halted);
       const id = s.id;
       const peer = s.peer;
       const set = (configId: string, value: string) => Promise.race([peer.call<unknown>("session/set_config_option", { sessionId: id, configId, value }), halted]);
@@ -615,13 +600,13 @@ export namespace Agy {
         Agy.used(ask, got);
         t.quota ??= Agy.quota_meta(got);
       };
-      const send = (payload: Block[]) => {
+      const send = (prompt: unknown[]) => {
         if (latest_got !== null) {
           supersede(latest_got.got);
           latest_got = null;
         }
         const my = ++seq;
-        const p = peer.call<unknown>("session/prompt", { sessionId: id, prompt: Agy.prompt(payload) });
+        const p = peer.call<unknown>("session/prompt", { sessionId: id, prompt });
         active.add(p);
         p.then(
           (got) => {
@@ -669,20 +654,15 @@ export namespace Agy {
               break;
             }
             t.steered_at = ask.context?.at() ?? t.step_at;
-            const steer_media = (say.media ?? []).filter(eligible);
-            let steer_text = say.text;
-            if (stage !== null && steer_media.length > 0) {
-              const marker = "ki-media-" + crypto.randomUUID().slice(0, 12);
-              const staged = stage.enqueue("steer", steer_media, marker);
-              if (staged.failed.length > 0) {
-                console.error("google-sub: steer media stage failed: " + staged.failed.join("; "));
-              }
-              if (staged.items.length > 0) {
-                const ref = "[Attached media (" + marker + "): " + staged.items.map((i) => i.id + " (" + i.name + ", " + i.mimeType + ")").join(", ") + "]";
-                steer_text = steer_text === "" ? ref : steer_text + "\n" + ref;
-              }
+            const enc = await Agy.encode([{ text: say.text, mark: false, imgs: say.imgs, media: say.media }], media_ok, next_id);
+            if ("error" in enc) {
+              fail_with(new MediaFail(enc.error));
+              return;
             }
-            send([{ text: steer_text, mark: false, imgs: say.imgs }]);
+            if (closed || why !== null) {
+              break;
+            }
+            send(enc.parts);
             arm(IDLE);
           }
         } catch (err) {
@@ -720,64 +700,32 @@ export namespace Agy {
       };
       // (sent alongside the prompt as a steer is: agy takes it before the
       // model's next step)
-      const hand: Hand = {
-        imgs: async (tool, imgs, call_signal) => {
-          if (closed || why !== null || call_signal.aborted) {
-            return null;
-          }
-          const images = imgs.length === 1 ? "an image" : imgs.length + " images";
-          const mark = crypto.randomUUID().slice(0, 8);
-          send([{ text: Prompts.prompt("tool-images", { tool, images, mark }), mark: false, imgs }]);
-          await Promise.race([Machine.nap(HAND_WAIT, call_signal), finished, halted]).catch(() => {});
-          const note = Prompts.prompt("tool-images-next", { images, mark });
-          t.handed.add(note);
-          return note;
-        },
-        media: (_tool, items, call_signal) => {
-          if (closed || why !== null || call_signal.aborted || stage === null) {
-            return Promise.resolve({ error: "google-sub session is not accepting media." });
-          }
-          const staged = stage.enqueue("tool", items, null);
-          if (staged.failed.length > 0 || staged.items.length === 0) {
-            return Promise.resolve({ error: "Failed to stage media: " + (staged.failed.join("; ") || "unsupported media format") });
-          }
-          const note = "Attached media: " + staged.items.map((i) => i.id + " (" + i.name + ", " + i.mimeType + ")").join(", ") + ".";
-          t.handed.add(note);
-          return Promise.resolve({ note });
-        },
+      const hand: Hand = async (tool, imgs, media, call_signal) => {
+        if (closed || why !== null || call_signal.aborted) {
+          return media.length > 0 ? { error: "google-sub session is not accepting media." } : null;
+        }
+        if (media.length > 0 && !media_ok) {
+          return { error: "This google-sub model does not accept media attachments." };
+        }
+        const items = hand_label(imgs, media);
+        const mark = crypto.randomUUID().slice(0, 8);
+        const enc = await Agy.encode([{ text: Prompts.prompt("tool-media", { tool, items, mark }), mark: false, imgs, media }], media_ok, next_id);
+        if ("error" in enc) {
+          return { error: enc.error };
+        }
+        if (closed || why !== null || call_signal.aborted) {
+          return media.length > 0 ? { error: "google-sub session is not accepting media." } : null;
+        }
+        send(enc.parts);
+        await Promise.race([Machine.nap(HAND_WAIT, call_signal), finished, halted]).catch(() => {});
+        const note = Prompts.prompt("tool-media-next", { items, mark });
+        t.handed.set(note, { imgs, media });
+        return { note };
       };
       if (ask.server !== "") {
         HANDS.set(key, { route: new URL(ask.server).pathname, hand });
       }
-      const init_media = stage === null ? [] : tail.flatMap((b) => (b.media ?? []).filter(eligible));
-      let init_tail = tail;
-      if (stage !== null && init_media.length > 0) {
-        const staged = stage.enqueue("init", init_media, null);
-        if (staged.failed.length > 0) {
-          console.error("google-sub: init media stage failed: " + staged.failed.join("; "));
-        }
-        const by_path = new Map(staged.items.map((i) => [i.path, i]));
-        const used_paths = new Set<string>();
-        init_tail = tail.map((b) => {
-          const mine = (b.media ?? []).flatMap((m) => {
-            if (used_paths.has(m.path)) {
-              return [];
-            }
-            const hit = by_path.get(m.path);
-            if (hit === undefined) {
-              return [];
-            }
-            used_paths.add(m.path);
-            return [hit];
-          });
-          if (mine.length === 0) {
-            return b;
-          }
-          const ref = "[Attached media: " + mine.map((i) => i.id + " (" + i.name + ", " + i.mimeType + ")").join(", ") + "]";
-          return { ...b, text: b.text === "" ? ref : b.text + "\n" + ref };
-        });
-      }
-      send(init_tail);
+      send(init_encoded.parts);
       steer.wake = kick;
       if (ask.steer?.pending() === true) {
         kick();
@@ -786,7 +734,7 @@ export namespace Agy {
         closed = true;
         t.prompting = false;
         steer.wake = () => {};
-        if (err instanceof Halted) {
+        if (err instanceof Halted || err instanceof MediaFail) {
           peer.notify("session/cancel", { sessionId: id });
           await Promise.race([Promise.allSettled([...active]), Bun.sleep(5e3)]);
         }
@@ -823,17 +771,15 @@ export namespace Agy {
         }
         Agy.flush_mind(t);
         Agy.flush(t);
-        const problem = stage?.problem() ?? null;
-        if (problem !== null) {
-          console.error("google-sub: " + problem);
-          return { text: "google-sub media delivery failed: " + problem, why: problem, stop: "fail" };
-        }
         return { ok: true, text: t.replies.join("\n\n") };
       }
       return stopped === "cancelled" ? {} : { text: "Antigravity CLI stopped: " + text_of(stopped, "no reason given"), why: "stopReason " + text_of(stopped), stop: "down" };
     } catch (err) {
       if (why === "stop") {
         return {};
+      }
+      if (err instanceof MediaFail) {
+        return { text: err.message, why: err.message, stop: "fail" };
       }
       if (why === "quiet") {
         return { text: t.spoke ? BUSY : "Antigravity CLI gave no word in " + FIRST / 60e3 + " minutes: Ki's agent file may name a tool it doesn't have", why: "agy was quiet", stop: "down", off: true };
@@ -945,13 +891,6 @@ export namespace Agy {
       body = body.slice(1);
     }
     return body === "" || /^[ \t\u00A0]/.test(body);
-  }
-
-  export function prompt(blocks: Block[]): unknown[] {
-    return blocks.flatMap((b) => [
-      ...(b.text === "" ? [] : [{ type: "text", text: b.text }]),
-      ...(b.imgs ?? []).map((img) => ({ type: "image", mimeType: img.type, data: img.data })),
-    ]);
   }
 
   // prompt-result usage aggregates across the turn's tool loop, not live
@@ -1176,13 +1115,9 @@ export namespace Agy {
         const name = text_of(get(u, "name"));
         const search = get(u, "kind") === "search" || name === "search_web";
         const raw = get(u, "rawInput");
-        const mcp_call = !search && name === "call_mcp_tool" && rec(raw) && raw.ServerName === MCP && typeof raw.ToolName === "string" && raw.ToolName !== ""
-          ? { name: raw.ToolName, args: raw.Arguments }
-          : null;
-        const args = mcp_call !== null ? mcp_call.args : raw;
-        const input: Record<string, unknown> = rec(args) ? { ...args } : {};
+        const input: Record<string, unknown> = rec(raw) ? { ...raw } : {};
         delete input[SUMMARY];
-        const shown = search ? "web_search" : (mcp_call?.name ?? name).replace(new RegExp("^mcp_" + MCP + "_"), "");
+        const shown = search ? "web_search" : name.replace(new RegExp("^mcp_" + MCP + "_"), "");
         Agy.release_held(t);
         if (t.steered_at !== null) {
           const pending = t.pending_used;
@@ -1209,9 +1144,10 @@ export namespace Agy {
         }
         t.tools.delete(id);
         const said = list(content).map((c) => text_of(get(get(c, "content"), "text"))).join("\n").trim() || text_of(get(u, "rawOutput")).trim();
-        const shown = Agy.unhanded(t, said);
-        const text = shown !== "" ? shown : search ? "Done. Google gives no details of what it found." : "(no output shown)";
-        t.on({ $: "Entry", kind: "echo", text: (status === "failed" ? "error: " : "") + text, of: id });
+        const handed = Agy.unhanded(t, said);
+        const text = handed.text !== "" ? handed.text : search ? "Done. Google gives no details of what it found." : "(no output shown)";
+        const ok = status === "completed";
+        t.on({ $: "Entry", kind: "echo", text: (status === "failed" ? "error: " : "") + text, of: id, ...(ok && handed.imgs.length > 0 ? { imgs: handed.imgs } : {}), ...(ok && handed.media.length > 0 ? { media: handed.media } : {}) });
         t.fresh();
         if (t.tools.size === 0) {
           Agy.reset_step(t, true);
@@ -1222,14 +1158,16 @@ export namespace Agy {
   }
 
   // a tool's result as the tool gave it: without the note Ki put at its end
-  // that its images were handed (Hand), as no later turn sees them
-  export function unhanded(t: Turn, said: string): string {
-    const note = [...t.handed].find((n) => said === n || said.endsWith("\n" + n));
-    if (note === undefined) {
-      return said;
+  // that its images/media were handed (Hand), returning any handed attachments
+  // transiently for retry/fallback handoff
+  export function unhanded(t: Turn, said: string): { text: string; imgs: Img[]; media: Media[] } {
+    const entry = [...t.handed.entries()].find(([n]) => said === n || said.endsWith("\n" + n));
+    if (entry === undefined) {
+      return { text: said, imgs: [], media: [] };
     }
+    const [note, handed] = entry;
     t.handed.delete(note);
-    return said.slice(0, -note.length).trimEnd();
+    return { text: said.slice(0, -note.length).trimEnd(), ...handed };
   }
 
   // agy's list of models, as the Google AI plan signed in has them: each

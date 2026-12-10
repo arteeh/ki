@@ -123,7 +123,7 @@ export namespace Agent {
       throw new Error("no API key: set " + wire.key.toUpperCase() + "_API_KEY");
     }
     const tools = await Agent.server(run);
-    const parts = [...ask.blocks, ...(ask.handoff ?? [])].filter((b) => b.text !== "");
+    const parts = [...ask.blocks, ...(ask.handoff ?? [])].filter((b) => b.text !== "" || (b.imgs?.length ?? 0) > 0 || (b.media?.length ?? 0) > 0);
     const items: Item[] = [{ $: "User", parts }];
     const media: MediaCache = new Map();
     try {
@@ -150,7 +150,7 @@ export namespace Agent {
           end.acted = true;
           on({ $: "Start", of: use.id });
           const out = await Agent.use(run, tools, use);
-          on({ $: "Entry", kind: "echo", text: (out.fail ? "error: " : "") + out.text, of: use.id, imgs: out.imgs });
+          on({ $: "Entry", kind: "echo", text: (out.fail ? "error: " : "") + out.text, of: use.id, imgs: out.imgs, ...(out.media && out.media.length > 0 ? { media: out.media } : {}) });
           backs.push({ id: use.id, out });
         }
         if (signal.aborted) {

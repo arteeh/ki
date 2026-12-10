@@ -86,7 +86,7 @@ export type Cap = "usage" | "credit" | "rate";
 
 export type Event =
   | { $: "Delta"; kind: Kind; text: string; fresh?: boolean; at?: At }
-  | { $: "Entry"; kind: Kind; text: string; of?: string; queued?: boolean; imgs?: Img[] }
+  | { $: "Entry"; kind: Kind; text: string; of?: string; queued?: boolean; imgs?: Img[]; media?: Media[] }
   | { $: "Start"; of: string }
   | { $: "Limit"; limit: Parked | null }
   | { $: "Again"; again: Again | null }
@@ -280,7 +280,8 @@ export namespace AskAI {
       }
       const kind = event.kind === "tool" ? "tool call" : event.kind === "echo" ? "tool result" : "assistant reply";
       const no_result = event.kind === "tool" && event.of !== undefined && !results.has(event.of);
-      return [{ text: JSON.stringify({ kind, id: event.of, text: event.text, ...(no_result ? { status: "no recorded result; may have run" } : {}), ...images }), imgs }];
+      const media = event.media ?? [];
+      return [{ text: JSON.stringify({ kind, id: event.of, text: event.text, ...(no_result ? { status: "no recorded result; may have run" } : {}), ...images }), imgs, ...(media.length > 0 ? { media } : {}) }];
     });
     if (lines.length === 0) {
       return [];

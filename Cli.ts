@@ -13,12 +13,6 @@ if (process.env.KI_RELAY !== undefined) {
   await (await import("./Machine.ts")).Machine.relay(process.env.KI_RELAY);
 }
 
-// workspace-local agy PreInvocation hook helper (#273)
-if (process.argv[2] === "agy-hook") {
-  (await import("./AgyHook.ts")).cli();
-  process.exit(0);
-}
-
 const SET = /^--env=(KI_DIR|XDG_CONFIG_HOME)=(.+)$/;
 const ARGS = process.argv.slice(2).filter((a) => !SET.test(a));
 const SETS = process.argv.slice(2).filter((a) => SET.test(a));

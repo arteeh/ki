@@ -1,6 +1,5 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { get, list, rec, str } from "../../Json.ts";
 import { agy_quota_warning } from "./cases.ts";
 import { CONTROL, type Order } from "./server.ts";
@@ -30,10 +29,11 @@ const MODELS: Array<[string, string, string[]]> = [
 const LEVEL: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" };
 const ROOM = 1048576;
 const INLINE = 10240;
+const ITEM_MAX = 20 * 1024 * 1024;
 
 type Live = { id: number; steers: unknown[]; cancel: () => void };
 
-const sessions = new Map<string, { cwd: string; mcp: string; model: string; level: string; live: Live | null }>();
+const sessions = new Map<string, { cwd: string; mcp: string; eager: string[]; model: string; level: string; live: Live | null }>();
 
 function send(m: Omit<Rpc, "jsonrpc">): void {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
@@ -60,78 +60,33 @@ function chunks(text: string): string[] {
   return text.match(/(\S+\s*){1,3}|\s+/g) ?? [""];
 }
 
-type HookMedia = { mimeType: string; uri: string; size: number; sha256: string };
-type HookStep = { systemMessage: string; media: HookMedia[] };
+type MediaSummary = { type: string; mimeType: string; uri?: string; size: number; sha256: string };
 
-async function run_hooks(cwd: string, sessionId: string, model: string, lastUserInput: string, invocationNum: number, alive_uris: Set<string>): Promise<{ steps: HookStep[]; missing: string[] }> {
-  const missing: string[] = [];
-  for (const uri of alive_uris) {
-    try {
-      const p = fileURLToPath(uri);
-      if (!fs.statSync(p).isFile()) {
-        missing.push(uri);
+function inspect_media(parts: unknown[]): { items: MediaSummary[]; error: string | null } {
+  const items: MediaSummary[] = [];
+  for (const part of parts) {
+    const kind = str(get(part, "type"));
+    if (kind === "image" || kind === "audio") {
+      const mimeType = str(get(part, "mimeType")) ?? "";
+      const data = str(get(part, "data")) ?? "";
+      const buf = Buffer.from(data, "base64");
+      if (buf.length > ITEM_MAX) {
+        return { items, error: "media exceeds 20MB limit" };
       }
-    } catch {
-      missing.push(uri);
+      items.push({ type: kind, mimeType, size: buf.length, sha256: new Bun.CryptoHasher("sha256").update(buf).digest("hex") });
+    } else if (kind === "resource") {
+      const r = get(part, "resource");
+      const mimeType = str(get(r, "mimeType")) ?? "";
+      const uri = str(get(r, "uri")) ?? "";
+      const blob = str(get(r, "blob")) ?? "";
+      const buf = Buffer.from(blob, "base64");
+      if (buf.length > ITEM_MAX) {
+        return { items, error: "media exceeds 20MB limit" };
+      }
+      items.push({ type: "resource", mimeType, uri, size: buf.length, sha256: new Bun.CryptoHasher("sha256").update(buf).digest("hex") });
     }
   }
-  const hooks_dir = path.join(cwd, ".agents");
-  const hooks_file = path.join(hooks_dir, "hooks.json");
-  if (!fs.existsSync(hooks_file)) {
-    return { steps: [], missing };
-  }
-  const raw: unknown = JSON.parse(fs.readFileSync(hooks_file, "utf8"));
-  if (!rec(raw)) {
-    return { steps: [], missing };
-  }
-  const payload = JSON.stringify({
-    conversationId : sessionId,
-    workspacePaths : [cwd],
-    modelName      : model,
-    lastUserInput,
-    hookEventName  : "PreInvocation",
-    cwd,
-    invocationNum,
-  });
-  const steps: HookStep[] = [];
-  for (const cfg of Object.values(raw)) {
-    if (!rec(cfg) || cfg.enabled === false) {
-      continue;
-    }
-    for (const h of list(cfg.PreInvocation)) {
-      const cmd = str(get(h, "command"));
-      if (cmd === undefined || cmd === "") {
-        continue;
-      }
-      const proc = Bun.spawn(["sh", "-c", cmd], { cwd: hooks_dir, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-      await proc.stdin.write(payload);
-      await proc.stdin.end();
-      const out = await new Response(proc.stdout).text();
-      await proc.exited;
-      let parsed: unknown = {};
-      try {
-        parsed = JSON.parse(out.trim() || "{}");
-      } catch {}
-      for (const step of list(get(parsed, "injectSteps"))) {
-        const sm = get(step, "systemMessage");
-        if (!rec(sm)) {
-          continue;
-        }
-        const media: HookMedia[] = [];
-        for (const m of list(sm.media)) {
-          const mimeType = str(get(m, "mimeType")) ?? "";
-          const uri = str(get(m, "uri")) ?? "";
-          const p = fileURLToPath(uri);
-          const buf = fs.readFileSync(p);
-          const sha256 = new Bun.CryptoHasher("sha256").update(buf).digest("hex");
-          alive_uris.add(uri);
-          media.push({ mimeType, uri, size: buf.length, sha256 });
-        }
-        steps.push({ systemMessage: str(sm.systemMessage) ?? "", media });
-      }
-    }
-  }
-  return { steps, missing };
+  return { items, error: null };
 }
 
 async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<void> {
@@ -140,9 +95,14 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
     send({ id, error: { code: -32602, message: "session not found" } });
     return;
   }
+  const checked = inspect_media(parts);
+  if (checked.error !== null) {
+    send({ id, error: { code: -32602, message: checked.error } });
+    return;
+  }
   const texts = parts.map((p) => str(get(p, "text")) ?? "").filter((t) => t !== "");
   if (s.live !== null) {
-    // real agy 1.5.21 resolves the superseded session/prompt immediately with
+    // real agy 1.5.21+ resolves the superseded session/prompt immediately with
     // end_turn and hands the rest of the turn to the latest prompt id
     send({ id: s.live.id, result: { stopReason: "end_turn" } });
     s.live.id = id;
@@ -160,9 +120,6 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
   const history: string[] = parts.map((p) => str(get(p, "text")) ?? JSON.stringify(p));
   let step_parts = parts;
   let latest = (texts.at(-1)?.replace(/<chat>[\s\S]*<\/chat>/, "").split(/^A new message from [^:\n]+:$/m).pop() ?? "").trim();
-  let last_user_input = texts.join("\n");
-  let invocation_num = 0;
-  const alive_uris = new Set<string>();
   const usage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 0 };
   const take_steers = () => {
     const got = live.steers.splice(0);
@@ -171,13 +128,9 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
   };
   try {
     for (;;) {
-      invocation_num += 1;
-      const hooked = await run_hooks(s.cwd, sessionId, s.model, last_user_input, invocation_num, alive_uris);
-      if (hooked.missing.length > 0) {
-        send({ id: live.id, error: { code: -32000, message: "Previously injected media URI missing: " + hooked.missing.join(", ") } });
-        return;
-      }
-      const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, latest, first: texts[0] ?? "", parts: step_parts, hook_steps: hooked.steps, alive_uris: alive_uris.size, segs: [system, tools.join(), ...history] }) });
+      const media = inspect_media(step_parts).items;
+      const hooks_present = fs.existsSync(path.join(s.cwd, ".agents", "hooks.json"));
+      const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, eager_mcp: s.eager, hooks_present, latest, first: texts[0] ?? "", parts: step_parts, media, segs: [system, tools.join(), ...history] }) });
       const { order, used } = (await res.json()) as { order: Order; used: { input: number; read: number; write: number } };
       if (order.what === "error") {
         if (order.think !== undefined) {
@@ -297,7 +250,6 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
         if (steered.parts.length > 0 && !stop.signal.aborted) {
           step_parts = steered.parts;
           latest = steered.texts.join("\n\n");
-          last_user_input = steered.texts.join("\n");
           continue;
         }
         usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
@@ -351,9 +303,6 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
       const steered = take_steers();
       step_parts = [...seen, ...steered.parts];
       latest = [...results, ...steered.texts].join("\n");
-      if (steered.texts.length > 0) {
-        last_user_input = steered.texts.join("\n");
-      }
     }
   } finally {
     if (s.live === live) {
@@ -380,7 +329,7 @@ async function call(m: Rpc): Promise<void> {
   const sessionId = str(get(p, "sessionId")) ?? "";
   switch (m.method) {
     case "initialize": {
-      send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, sessionCapabilities: { close: {} }, mcpCapabilities: { http: true }, auth: { logout: {} } }, agentInfo: { name: "Antigravity ACP Server", version: "fake" }, authMethods: [{ id: "oauth-personal", name: "Log in with Google" }] } });
+      send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: true, embeddedContext: true }, sessionCapabilities: { close: {} }, mcpCapabilities: { http: true }, auth: { logout: {} } }, agentInfo: { name: "Antigravity ACP Server", version: "fake" }, authMethods: [{ id: "oauth-personal", name: "Log in with Google" }] } });
       return;
     }
     case "session/new": {
@@ -391,7 +340,8 @@ async function call(m: Rpc): Promise<void> {
       const sid = crypto.randomUUID();
       const cwd = str(get(p, "cwd")) ?? process.cwd();
       const http = list(get(p, "mcpServers")).find((s) => get(s, "type") === "http");
-      sessions.set(sid, { cwd, mcp: str(get(http, "url")) ?? "", model: "gemini-3.8-flash", level: "high", live: null });
+      const eager = list(get(get(get(p, "_meta"), "antigravity"), "eagerMcpServers")).map((v) => str(v) ?? "").filter((v) => v !== "");
+      sessions.set(sid, { cwd, mcp: str(get(http, "url")) ?? "", eager, model: "gemini-3.8-flash", level: "high", live: null });
       fs.mkdirSync(path.join(STATE, "conversations"), { recursive: true });
       fs.writeFileSync(path.join(STATE, "conversations", sid + ".db"), "");
       fs.mkdirSync(path.join(STATE, "brain", sid), { recursive: true });

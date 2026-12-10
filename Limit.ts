@@ -23,7 +23,7 @@ const STAGGER      = 60e3;
 const STAGGER_LOOK = 1e3;
 
 const MB = 1024 * 1024;
-const AGY_ITEM_MAX = 20 * MB;
+export const AGY_ITEM_MAX = 20 * MB;
 
 // Verified first-party Messages API limits for claude-sub:
 // https://platform.claude.com/docs/en/build-with-claude/vision
