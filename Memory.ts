@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { basename } from "node:path";
 import { AskAI, type Again, type Asked, type Block, type Call, type End as Answered, type Event, type Img, type Kind, type Media, type Say } from "./AskAI.ts";
 import { tool_name } from "./Call.ts";
 import { clip_page, text_pages } from "./Clip.ts";
@@ -6,11 +7,12 @@ import * as config from "./Config.ts";
 import { Disk } from "./Disk.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, rec } from "./Json.ts";
+import * as Md from "./Md.ts";
 import * as Names from "./Names.ts";
 import { Pick } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import type { Timer } from "./Timer.ts";
-import { HEAD, image_kind, LINES, MEDIA, media_ext, STORED, TOKEN, type Aside, type Pending } from "./View.ts";
+import { HEAD, image_kind, LINES, MEDIA, media_by_ext, media_ext, media_name, STORED, TOKEN, type Aside, type Pending } from "./View.ts";
 import { move_over, write_whole } from "./Write.ts";
 
 export type Root = Msg & { i: number; size: number; date: string };
@@ -635,6 +637,51 @@ export namespace Memory {
   export function leaf_images(mem: Memory, j: number): Img[] {
     const [a, b] = Memory.leaf_pages(mem, j);
     return Array.from({ length: b - a }, (_, k) => Memory.images(mem, a + k)).flat();
+  }
+
+  export function stored(mem: Memory, url: string): string | null {
+    const m = /^\/media\/(?:[a-z0-9]{1,16}\/)?([^/]+)$/.exec(url);
+    return m === null ? null : Memory.media_file(mem, m[1]);
+  }
+
+  export function media_in(text: string, stored: (url: string) => string | null): Media[] {
+    const out: Media[] = [];
+    const seen = new Set<string>();
+    for (const [, , label, url] of Md.md_pasted(text)) {
+      const [base, query = ""] = url.split("?");
+      const ext = base.slice(base.lastIndexOf(".") + 1).toLowerCase();
+      const info = media_by_ext(ext);
+      if (info === undefined) {
+        continue;
+      }
+      const file = stored(base);
+      if (file === null || seen.has(file)) {
+        continue;
+      }
+      seen.add(file);
+      const qname = query === "" ? "" : media_name(new URLSearchParams(query).get("name") ?? "");
+      const name = qname || label.trim() || basename(file);
+      out.push({ path: file, name, type: info.type, kind: info.kind });
+    }
+    return out;
+  }
+
+  export function media(mem: Memory, id: number, stored?: (url: string) => string | null): Media[] {
+    if (Memory.message(mem, id) === null) {
+      return [];
+    }
+    const [a, b] = Memory.pages_of(mem, id);
+    const text = Array.from({ length: b - a }, (_, k) => Memory.at(mem, a + k).text).join("");
+    return Memory.media_in(text, stored ?? ((url) => Memory.stored(mem, url)));
+  }
+
+  export function leaf_media(mem: Memory, j: number, stored?: (url: string) => string | null): Media[] {
+    const leaf = Memory.leaf(mem, j);
+    if (leaf === undefined) {
+      return [];
+    }
+    const text = leaf.work ? Memory.worked(mem, j, true) : Memory.at(mem, leaf.a).text;
+    return Memory.media_in(text, stored ?? ((url) => Memory.stored(mem, url)));
   }
 
   // the leaves that hold all before message i: those that start before it

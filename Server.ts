@@ -30,7 +30,7 @@ import * as Timer from "./Timer.ts";
 import { Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_by_ext, media_name, media_query_name, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -2560,25 +2560,7 @@ namespace Main {
   }
 
   export function media_in(text: string): Media[] {
-    const out: Media[] = [];
-    const seen = new Set<string>();
-    for (const [, , label, url] of Md.md_pasted(text)) {
-      const [base, query = ""] = url.split("?");
-      const ext = base.slice(base.lastIndexOf(".") + 1).toLowerCase();
-      const info = media_by_ext(ext);
-      if (info === undefined) {
-        continue;
-      }
-      const file = Main.stored(base);
-      if (file === null || seen.has(file)) {
-        continue;
-      }
-      seen.add(file);
-      const qname = query === "" ? "" : media_name(new URLSearchParams(query).get("name") ?? "");
-      const name = qname || label.trim() || path.basename(file);
-      out.push({ path: file, name, type: info.type, kind: info.kind });
-    }
-    return out;
+    return Memory.media_in(text, Main.stored);
   }
 
   // an uploaded picture, kept in the agent's own store: /media/<id>/<name>

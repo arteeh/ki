@@ -123,6 +123,12 @@ export namespace Pick {
     return m === undefined ? undefined : { ...m, label };
   }
 
+  // OpenRouter's entry for a google-sub model: Claude ids map to Anthropic's, others to Google's
+  export function google_routed(id: string, lists: Lists): Listed | undefined {
+    const target = id.startsWith("claude-") ? "anthropic/claude-" + Pick.claude_label(id) : "google/" + id;
+    return lists.router.find((r) => r.label === target);
+  }
+
   // what each vendor offers of models, as lists say: a plan only what its
   // own list has, once it has one; OpenRouter, with zdr on, only models
   // with a Zero Data Retention endpoint
@@ -149,8 +155,11 @@ export namespace Pick {
       }
       const speeds = v === "openai-sub" ? SPEEDS : ["slow"];
       const id = mine?.id ?? (COMPANY[v] === "anthropic" ? "claude-" + label.replace(/\./g, "-") : label);
-      const modalities = v === "openrouter-api" && (meta.modalities?.length ?? 0) > 0 ? meta.modalities : undefined;
-      return [{ label, id, speeds, efforts: meta.efforts, effort: meta.effort, input: meta.input || UNKNOWN.input, known: listed !== undefined, ...(modalities === undefined ? {} : { modalities }) }];
+      const fallback = v === "google-sub" ? Pick.google_routed(id, lists) : undefined;
+      const raw_mods = v === "openrouter-api" ? meta.modalities : v === "google-sub" ? (meta.modalities ?? fallback?.modalities) : undefined;
+      const modalities = (raw_mods?.length ?? 0) > 0 ? raw_mods : undefined;
+      const input = meta.input || fallback?.input || UNKNOWN.input;
+      return [{ label, id, speeds, efforts: meta.efforts, effort: meta.effort, input, known: listed !== undefined, ...(modalities === undefined ? {} : { modalities }) }];
     })]));
   }
 

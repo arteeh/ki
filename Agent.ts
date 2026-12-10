@@ -19,7 +19,7 @@ type Doing = {
   limit : Limit;
 };
 
-type Back = { id: string; out: Out };
+type Back = { id: string; name: string; out: Out };
 
 type Room = { holders: number; retrying: number; wait: Array<() => void> };
 
@@ -151,7 +151,7 @@ export namespace Agent {
           on({ $: "Start", of: use.id });
           const out = await Agent.use(run, tools, use);
           on({ $: "Entry", kind: "echo", text: (out.fail ? "error: " : "") + out.text, of: use.id, imgs: out.imgs, ...(out.media && out.media.length > 0 ? { media: out.media } : {}) });
-          backs.push({ id: use.id, out });
+          backs.push({ id: use.id, name: use.name, out });
         }
         if (signal.aborted) {
           return;

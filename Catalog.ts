@@ -50,7 +50,7 @@ export namespace Catalog {
     const router = await Catalog.router();
     failed ||= router.failed;
     const routed: Lists = { own: was.own, router: router.models ?? was.router, stt: router.stt ?? was.stt };
-    const [plan, codex, agy] = await Promise.all([got(Catalog.claude_code(routed)), got(Catalog.codex(routed)), got(Catalog.agy())]);
+    const [plan, codex, agy] = await Promise.all([got(Catalog.claude_code(routed)), got(Catalog.codex(routed)), got(Catalog.agy(routed))]);
     const own = { ...was.own, ...(plan === null ? {} : { "claude-sub": plan }), ...(codex === null ? {} : { "openai-sub": codex }), ...(agy === null ? {} : { "google-sub": agy }) };
     const now: Lists = { own, router: routed.router, stt: routed.stt };
     const gone = Catalog.gone(was, now);
@@ -133,11 +133,16 @@ export namespace Catalog {
   }
 
   // Antigravity CLI's, signed in to a Google AI plan
-  export async function agy(): Promise<Listed[] | null> {
+  export async function agy(lists: Lists): Promise<Listed[] | null> {
     if (!config.config_usable().includes("google-sub")) {
       return null;
     }
-    return Promise.race([Agy.models(), Bun.sleep(WAIT * 3).then(() => { throw new Error("Antigravity CLI gave no models list"); })]);
+    const models = await Promise.race([Agy.models(), Bun.sleep(WAIT * 3).then(() => { throw new Error("Antigravity CLI gave no models list"); })]);
+    return models.map((m) => {
+      const r = Pick.google_routed(m.id, lists);
+      const modalities = r?.modalities;
+      return { ...m, input: m.input || r?.input || 0, ...(modalities !== undefined && modalities.length > 0 ? { modalities } : {}) };
+    });
   }
 
   // what a vendor's list leaves out, from OpenRouter's entry for it: its

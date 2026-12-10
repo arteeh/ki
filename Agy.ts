@@ -7,7 +7,7 @@ import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import { AGY_ITEM_MAX, Limit } from "./Limit.ts";
 import { OpenAI } from "./OpenAI.ts";
-import type { Listed } from "./Pick.ts";
+import { Pick, type Listed, type Modality } from "./Pick.ts";
 import { agy_media, bytes_label, live_push, media_by_type, type Live } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_why } from "./Err.ts";
@@ -38,7 +38,7 @@ const AGENT = "ki";
 // URL names (hand=, on that call's route only) and sent as a prompt of their
 // own: agy keeps a tool result's image only up to about 10 KB, and puts a
 // bigger one in a file the model never sees (#264); null: the call took none
-export type Hand = (tool: string, imgs: Img[], media: Media[], signal: AbortSignal) => Promise<{ note: string } | { error: string } | null>;
+export type Hand = (tool: string, imgs: Img[], media: Media[], signal: AbortSignal) => Promise<{ note?: string; skip?: string } | { error: string } | null>;
 const HANDS = new Map<string, { route: string; hand: Hand }>();
 const MEDIA_CHUNK = 256 * 1024;
 
@@ -106,7 +106,6 @@ const SIGNED_OUT = /authentication required|unauthenticated|not (signed|logged) 
 
 // what a call that went quiet or was stopped ends as
 class Halted extends Error {}
-class MediaFail extends Error {}
 
 const CLEANED = { done: false };
 
@@ -234,15 +233,17 @@ export namespace Agy {
     return "---\nname: " + AGENT + "\ndescription: Ki\nmainAgent: true\nsubagent: false\ntools:" + yaml(tools) + "\ndisabledTools:" + yaml(off) + "\n---\n" + system + "\n";
   }
 
-  export function supports_media(model: string): boolean {
-    return /^gemini-4-/i.test(model);
+  // agy 1.5.27 omits application/pdf resource blocks on Claude models as unsupported
+  export function modalities(model: string): Modality[] {
+    const mods = Pick.modalities({ vendor: "google-sub", model, effort: "", speed: "" }, config.OFFER.catalog);
+    return /^claude-/i.test(model) ? mods.filter((m) => m !== "file") : mods;
   }
 
   export function media_accept(model: string): string[] {
-    return Agy.supports_media(model) ? agy_media().map((m) => m.type) : [];
+    return agy_media(Agy.modalities(model)).map((m) => m.type);
   }
 
-  export async function read_media(m: Media): Promise<{ ok: true; data: string } | { ok: false; error: string }> {
+  export async function read_media(m: Media): Promise<{ ok: true; data: string } | { ok: false; error: string; oversized?: boolean; size?: number }> {
     let fh: fsp.FileHandle | null = null;
     try {
       const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
@@ -252,7 +253,7 @@ export namespace Agy {
         return { ok: false, error: m.name + ": empty or unreadable media file." };
       }
       if (st.size > AGY_ITEM_MAX) {
-        return { ok: false, error: m.name + " is " + bytes_label(st.size) + ", over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit." };
+        return { ok: false, oversized: true, size: st.size, error: m.name + " is " + bytes_label(st.size) + ", over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit." };
       }
       const chunks: Buffer[] = [];
       let total = 0;
@@ -264,7 +265,7 @@ export namespace Agy {
         }
         total += bytesRead;
         if (total > AGY_ITEM_MAX) {
-          return { ok: false, error: m.name + " is over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit." };
+          return { ok: false, oversized: true, error: m.name + " is over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit." };
         }
         chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
       }
@@ -280,47 +281,73 @@ export namespace Agy {
     }
   }
 
-  export async function encode(blocks: Block[], media_ok: boolean, next_id: () => string): Promise<{ parts: unknown[] } | { error: string }> {
+  export async function encode(
+    blocks: Block[],
+    modalities: readonly Modality[],
+    next_id: () => string,
+    mode: "prompt" | "tool" | "strict" = "prompt",
+  ): Promise<{ parts: unknown[]; imgs: Img[]; media: Media[]; notes: string[]; error?: string }> {
     const parts: unknown[] = [];
+    const imgs: Img[] = [];
+    const media: Media[] = [];
+    const all_notes: string[] = [];
     const seen = new Set<string>();
+    const fail = (error: string) => ({ parts: [], imgs: [], media: [], notes: [], error });
     for (const b of blocks) {
-      if (b.text !== "") {
-        parts.push({ type: "text", text: b.text });
+      const notes: string[] = [];
+      const text_part = b.text !== "" ? { type: "text", text: b.text } : null;
+      if (text_part !== null) {
+        parts.push(text_part);
       }
       for (const img of b.imgs ?? []) {
         const raw = b64_bytes(img.data);
         if (raw > AGY_ITEM_MAX) {
-          if (b.past === true) {
-            continue;
+          if (mode === "strict") {
+            return fail("An image is " + bytes_label(raw) + ", over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit.");
           }
-          return { error: "An image is " + bytes_label(raw) + ", over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit." };
+          notes.push("[An image (" + bytes_label(raw) + ") was not attached because it exceeds google-sub's " + bytes_label(AGY_ITEM_MAX) + " inline limit; the file is on disk.]");
+          continue;
         }
+        imgs.push(img);
         parts.push({ type: "image", mimeType: img.type, data: img.data });
       }
       for (const m of b.media ?? []) {
-        if (!media_ok) {
-          continue;
-        }
         const spec = media_by_type(m.type);
-        if (spec?.agy !== true || seen.has(m.path)) {
+        if (spec?.agy !== true || !modalities.includes(spec.kind) || seen.has(m.path)) {
           continue;
         }
         const got = await Agy.read_media(m);
         if (!got.ok) {
-          if (b.past === true) {
-            continue;
+          if (mode === "strict") {
+            return fail(got.error);
           }
-          return { error: got.error };
+          if (got.oversized) {
+            seen.add(m.path);
+            const size = got.size === undefined ? "" : " (" + bytes_label(got.size) + ")";
+            notes.push("[" + m.name + size + " was not attached because it exceeds google-sub's " + bytes_label(AGY_ITEM_MAX) + " inline limit; the file is on disk.]");
+          }
+          continue;
         }
         seen.add(m.path);
+        media.push(m);
         if (spec.kind === "audio") {
           parts.push({ type: "audio", mimeType: spec.type, data: got.data });
         } else {
           parts.push({ type: "resource", resource: { uri: "ki://media/" + next_id() + "." + spec.ext, mimeType: spec.type, blob: got.data } });
         }
       }
+      if (notes.length > 0) {
+        all_notes.push(...notes);
+        if (mode === "prompt") {
+          if (text_part !== null) {
+            text_part.text += "\n" + notes.join("\n");
+          } else {
+            parts.push({ type: "text", text: notes.join("\n") });
+          }
+        }
+      }
     }
-    return { parts };
+    return { parts, imgs, media, notes: all_notes };
   }
 
   // agy for one call, started in a folder of its own with Ki's agent; till
@@ -531,8 +558,11 @@ export namespace Agy {
     if (signal.aborted) {
       stop();
     }
-    const media_ok = Agy.supports_media(ask.model);
-    const eligible = (m: Media) => media_ok && media_by_type(m.type)?.agy === true;
+    const modalities = Agy.modalities(ask.model);
+    const eligible = (m: Media) => {
+      const spec = media_by_type(m.type);
+      return spec?.agy === true && modalities.includes(spec.kind);
+    };
     const max = Math.max(0, blocks.length - 1);
     const img = blocks.findIndex((b) => (b.imgs?.length ?? 0) > 0 || (b.media ?? []).some(eligible));
     const split = img < 0 ? max : Math.min(img, max);
@@ -541,12 +571,7 @@ export namespace Agy {
     const system = prefix === "" ? OpenAI.system(ask) : OpenAI.system(ask) + "\n\n" + prefix;
     let media_seq = 0;
     const next_id = () => "m" + (++media_seq);
-    const init_encoded = await Agy.encode(tail, media_ok, next_id);
-    if ("error" in init_encoded) {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", stop);
-      return { text: init_encoded.error, why: init_encoded.error, stop: "fail" };
-    }
+    const init_encoded = await Agy.encode(tail, modalities, next_id, "prompt");
     const key = crypto.randomUUID();
     let s: Session | null = null;
     try {
@@ -650,11 +675,7 @@ export namespace Agy {
               break;
             }
             t.steered_at = ask.context?.at() ?? t.step_at;
-            const enc = await Agy.encode([{ text: say.text, mark: false, imgs: say.imgs, media: say.media }], media_ok, next_id);
-            if ("error" in enc) {
-              fail_with(new MediaFail(enc.error));
-              return;
-            }
+            const enc = await Agy.encode([{ text: say.text, mark: false, imgs: say.imgs, media: say.media }], modalities, next_id, "prompt");
             if (closed || why !== null) {
               break;
             }
@@ -697,26 +718,34 @@ export namespace Agy {
       // (sent alongside the prompt as a steer is: agy takes it before the
       // model's next step)
       const hand: Hand = async (tool, imgs, media, call_signal) => {
+        const strict = tool === "view_media";
         if (closed || why !== null || call_signal.aborted) {
-          return media.length > 0 ? { error: "google-sub session is not accepting media." } : null;
+          return strict && media.length > 0 ? { error: "google-sub session is not accepting media." } : null;
         }
-        if (media.length > 0 && !media_ok) {
+        const ok_media = media.filter(eligible);
+        if (strict && ok_media.length < media.length) {
           return { error: "This google-sub model does not accept media attachments." };
         }
-        const items = hand_label(imgs, media);
-        const mark = crypto.randomUUID().slice(0, 8);
-        const enc = await Agy.encode([{ text: Prompts.prompt("tool-media", { tool, items, mark }), mark: false, imgs, media }], media_ok, next_id);
-        if ("error" in enc) {
+        if (imgs.length === 0 && ok_media.length === 0) {
+          return null;
+        }
+        const enc = await Agy.encode([{ text: "", mark: false, imgs, media: ok_media }], modalities, next_id, strict ? "strict" : "tool");
+        if (enc.error !== undefined) {
           return { error: enc.error };
         }
-        if (closed || why !== null || call_signal.aborted) {
-          return media.length > 0 ? { error: "google-sub session is not accepting media." } : null;
+        if (enc.imgs.length === 0 && enc.media.length === 0) {
+          return enc.notes.length > 0 ? { skip: enc.notes.join("\n") } : null;
         }
-        send(enc.parts);
+        if (closed || why !== null || call_signal.aborted) {
+          return strict && ok_media.length > 0 ? { error: "google-sub session is not accepting media." } : null;
+        }
+        const items = hand_label(enc.imgs, enc.media);
+        const mark = crypto.randomUUID().slice(0, 8);
+        send([{ type: "text", text: Prompts.prompt("tool-media", { tool, items, mark }) }, ...enc.parts]);
         await Promise.race([Machine.nap(HAND_WAIT, call_signal), finished, halted]).catch(() => {});
         const note = Prompts.prompt("tool-media-next", { items, mark });
-        t.handed.set(note, { imgs, media });
-        return { note };
+        t.handed.set(note, { imgs: enc.imgs, media: enc.media });
+        return { note, ...(enc.notes.length > 0 ? { skip: enc.notes.join("\n") } : {}) };
       };
       if (ask.server !== "") {
         HANDS.set(key, { route: new URL(ask.server).pathname, hand });
@@ -730,7 +759,7 @@ export namespace Agy {
         closed = true;
         t.prompting = false;
         steer.wake = () => {};
-        if (err instanceof Halted || err instanceof MediaFail) {
+        if (err instanceof Halted) {
           peer.notify("session/cancel", { sessionId: id });
           await Promise.race([Promise.allSettled([...active]), Bun.sleep(5e3)]);
         }
@@ -773,9 +802,6 @@ export namespace Agy {
     } catch (err) {
       if (why === "stop") {
         return {};
-      }
-      if (err instanceof MediaFail) {
-        return { text: err.message, why: err.message, stop: "fail" };
       }
       if (why === "quiet") {
         return { text: t.spoke ? BUSY : "Antigravity CLI gave no word in " + FIRST / 60e3 + " minutes: Ki's agent file may name a tool it doesn't have", why: "agy was quiet", stop: "down", off: true };

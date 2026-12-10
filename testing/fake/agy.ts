@@ -24,6 +24,7 @@ const MODELS: Array<[string, string, string[]]> = [
   ["gemini-4-neon", "Gemini 4 Neon", ["low", "medium", "high", "xhigh"]],
   ["gemini-4-argon", "Gemini 4 Argon", ["low", "medium", "high"]],
   ["gemini-3.8-flash", "Gemini 3.8 Flash", ["low", "medium", "high"]],
+  ["claude-sonnet-5-5", "Claude Sonnet 5.5", ["low", "medium", "high"]],
   ["gpt-oss-120b-medium", "GPT-OSS 120B (Medium)", []],
 ];
 const LEVEL: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" };

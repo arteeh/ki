@@ -101,7 +101,7 @@ const DEVICE = { device: { type: "string", description: "Device name from Device
 
 const OWN: Spec[] = [
   spec("stop_job", "Stop a background job (a shell command that moved to background) by device and id (e.g. \"j12\"), killing its entire process group/tree.", { ...DEVICE, job: STR }, ["device", "job"]),
-  spec("zoom", "Inspect memory tree line id+n (splits into two n/2 child lines with timestamps) or leaf n=1 (original messages with timestamps and images, omitting zoom results). Long text pages from char offset `at`. Omit `agent` for your own memory; pass an agent name for their memory, or a subagent name with id=0 for its full chat.", { id: INT, n: INT, at: INT, agent: STR }, ["id"]),
+  spec("zoom", "Inspect memory tree line id+n (splits into two n/2 child lines with timestamps) or leaf n=1 (original messages with timestamps, images, and any other media supported by your current model, omitting zoom results; inspect files on disk via shell if unsupported or too large to attach inline). Long text pages from char offset `at`. Omit `agent` for your own memory; pass an agent name for their memory, or a subagent name with id=0 for its full chat.", { id: INT, n: INT, at: INT, agent: STR }, ["id"]),
 ];
 // built at each listing: spawn names the models offered now, which
 // Settings change while Ki runs
@@ -359,20 +359,22 @@ export namespace Tools {
         }
         const media = out.media ?? [];
         let hand_note: string | null = null;
+        let hand_skip: string | null = null;
         if (vendor === "google-sub" && (imgs.length > 0 || media.length > 0)) {
           const handed = hand === undefined ? null : await hand(name, imgs, media, signal);
           if (handed === null) {
-            if (media.length > 0) {
+            if (name === "view_media" && media.length > 0) {
               return { content: [{ type: "text", text: "google-sub session is not accepting media." }], isError: true };
             }
           } else if ("error" in handed) {
             return { content: [{ type: "text", text: handed.error }], isError: true };
           } else {
-            hand_note = handed.note;
+            hand_note = handed.note ?? null;
+            hand_skip = handed.skip ?? null;
           }
         }
-        const text = hand_note === null || hand_note === "" ? out.text : [out.text, hand_note].filter((s) => s !== "").join("\n");
-        const parts = hand_note === null ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
+        const text = [out.text, hand_skip ?? "", hand_note ?? ""].filter((s) => s !== "").join("\n");
+        const parts = hand_note === null && !(vendor === "google-sub" && hand_skip !== null) ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
         const meta = vendor === "openrouter-api" && media.length > 0 ? { _meta: { media } } : {};
         return { content: [{ type: "text", text }, ...parts], isError: out.fail, ...meta };
       }
@@ -408,6 +410,26 @@ export namespace Tools {
     const note = Limit.media_note(vendor);
     const kit = note === "" ? KIT : KIT.map((t) => (t.name === "view_media" ? { ...t, info: t.info + note } : t));
     return sub ? [...OWN, ...kit] : [...OWN, ...boss(), ...kit];
+  }
+
+  export function stored_media(tools: Tools, pref: Memory, url: string): string | null {
+    const m = /^\/media\/(?:([a-z0-9]{1,16})\/)?([^/]+)$/.exec(url);
+    if (m === null) {
+      return null;
+    }
+    const [, id, name] = m;
+    const mems = [
+      ...(id === undefined ? [] : [tools.seats.get(id)?.mem].filter((x): x is Memory => x !== undefined)),
+      pref,
+      ...[...tools.seats.values()].map((s) => s.mem),
+    ];
+    for (const mem of mems) {
+      const file = Memory.media_file(mem, name);
+      if (file !== null) {
+        return file;
+      }
+    }
+    return null;
   }
 
   export function media_accept(vendor: string, model: string): string[] {
@@ -561,19 +583,24 @@ export namespace Tools {
         const id = Number(args.id);
         const n = Number(args.n ?? 1);
         const at = Number(args.at ?? 0);
+        const accept = n === 1 && at === 0 ? Tools.media_accept(vendor, model) : [];
+        const filter_media = (found: Media[]) => (accept.length === 0 ? [] : found.filter((m) => accept.includes(m.type)));
         const copy = n === 1 ? Memory.leaf_root(there.mem, id) : null;
         const from = copy?.kind === "team" && copy.from !== undefined && copy.copy !== undefined ? Tools.seat(tools, copy.from) : undefined;
         if (copy !== null && from !== undefined && copy.copy !== undefined) {
           const imgs = at === 0 ? Memory.images(from.mem, copy.copy) : [];
-          return { text: (Team.get(copy.from ?? "")?.name ?? "") + "'s message " + copy.copy + ":\n" + Memory.zoom(from.mem, Memory.leaf_of(from.mem, copy.copy), 1, at), fail: false, imgs };
+          const media = at === 0 ? filter_media(Memory.media(from.mem, copy.copy, (u) => Tools.stored_media(tools, from.mem, u))) : [];
+          return { text: (Team.get(copy.from ?? "")?.name ?? "") + "'s message " + copy.copy + ":\n" + Memory.zoom(from.mem, Memory.leaf_of(from.mem, copy.copy), 1, at), fail: false, imgs, ...(media.length > 0 ? { media } : {}) };
         }
         const line = copy?.kind === "team" ? Memory.node(there.mem, { l: 0, i: id }) : null;
         if (copy !== null && line !== null) {
           // a deleted agent's message: its line is all that's left
           return { text: id + "+1 · " + Memory.when(copy.date) + "|" + line, fail: false };
         }
-        const imgs = n === 1 && at === 0 && Number.isInteger(id) && Memory.leaf(there.mem, id) !== undefined ? Memory.leaf_images(there.mem, id) : [];
-        return { text: Memory.zoom(there.mem, id, n, at), fail: false, imgs };
+        const ok_leaf = n === 1 && at === 0 && Number.isInteger(id) && Memory.leaf(there.mem, id) !== undefined;
+        const imgs = ok_leaf ? Memory.leaf_images(there.mem, id) : [];
+        const media = ok_leaf ? filter_media(Memory.leaf_media(there.mem, id, (u) => Tools.stored_media(tools, there.mem, u))) : [];
+        return { text: Memory.zoom(there.mem, id, n, at), fail: false, imgs, ...(media.length > 0 ? { media } : {}) };
       }
       case "stop_job": {
         const subs = seat.subs?.working().map((s) => s.split(" ")[0]) ?? [];

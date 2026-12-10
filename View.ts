@@ -321,8 +321,8 @@ export function openrouter_media(modalities: readonly Modality[]): MediaSpec[] {
   return MEDIA_SPECS.filter((m) => m.openrouter !== undefined && modalities.includes(m.kind));
 }
 
-export function agy_media(): MediaSpec[] {
-  return MEDIA_SPECS.filter((m) => m.agy === true);
+export function agy_media(modalities: readonly Modality[]): MediaSpec[] {
+  return MEDIA_SPECS.filter((m) => m.agy === true && modalities.includes(m.kind));
 }
 
 function mime_kind(type: string): Modality | null {

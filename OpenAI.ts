@@ -92,7 +92,7 @@ export namespace OpenAI {
       }
       case "Back": {
         const out: unknown[] = [];
-        const extra: unknown[] = [];
+        const extra: Array<{ tool: string; parts: unknown[] }> = [];
         for (const b of item.backs) {
           const got: unknown[] = [];
           let dropped = 0;
@@ -105,13 +105,16 @@ export namespace OpenAI {
               dropped += 1;
             }
           }
-          extra.push(...got);
-          const text = dropped > 0 && got.length === 0 ? b.out.text + "\n" + Prompts.prompt("view-media-omitted") : b.out.text;
+          if (got.length > 0) {
+            extra.push({ tool: b.name, parts: got });
+          }
+          const text = dropped > 0 && got.length === 0 ? b.out.text + "\n" + Prompts.prompt("view-media-omitted", { tool: b.name }) : b.out.text;
           const output = [{ type: "input_text", text }, ...(b.out.imgs ?? []).map(OpenAI.image)];
           out.push({ type: "function_call_output", call_id: b.id, output });
         }
         if (extra.length > 0) {
-          out.push({ role: "user", content: [{ type: "input_text", text: Prompts.prompt("view-media") }, ...extra] });
+          const content = extra.flatMap((e) => [{ type: "input_text", text: Prompts.prompt("view-media", { tool: e.tool }) }, ...e.parts]);
+          out.push({ role: "user", content });
         }
         return out;
       }
