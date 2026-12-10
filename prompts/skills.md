@@ -1,1 +1,1 @@
-Skills on the devices open now, each with the devices that have it and their SKILL.md paths: when a task matches one's description, read the SKILL.md on the device where the work happens (via shell on that device), then follow it; its other files are next to it.
+Available skills (when a task matches one, read its SKILL.md on that device and follow it):

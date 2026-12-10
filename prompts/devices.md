@@ -1,3 +1,3 @@
-Devices open now:
+Devices:
 {devices}
-Media and files in the chat, /media/{id}/<name> (ignoring any ?… query suffix), are the files {media}<name> on the server's computer.
+Chat `/media/{id}/<name>` URLs (strip `?…`) map to `{media}<name>` on the server host.

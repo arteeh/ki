@@ -116,17 +116,6 @@ export namespace Limit {
     return vendor === "google-sub" ? AGY_ITEM_MAX : null;
   }
 
-  export function media_note(vendor: string): string {
-    if (vendor === "google-sub") {
-      return " google-sub limit: up to " + (AGY_ITEM_MAX / MB) + " MB per media item.";
-    }
-    if (vendor !== "claude-sub") {
-      return "";
-    }
-    const c = CLAUDE_MEDIA;
-    return " claude-sub limits: up to " + (c.image_b64 / MB) + " MB/image (base64), " + c.side + "x" + c.side + " px (" + c.side_many + "x" + c.side_many + " px with >" + c.many + " images), " + c.images_200k + " images on 200K-context models (" + c.images + " on larger context), " + (c.request / MB) + " MB/request.";
-  }
-
   export function claude_max_images(input_tokens: number): number {
     return input_tokens <= 200_000 ? CLAUDE_MEDIA.images_200k : CLAUDE_MEDIA.images;
   }

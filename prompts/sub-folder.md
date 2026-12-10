@@ -1,1 +1,1 @@
-Your scratch folder on a device is <scratch>/{Name}, <scratch> being the scratch dir Devices lists for it.
+Your device scratch folder is <scratch>/{Name}.

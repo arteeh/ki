@@ -313,7 +313,7 @@ export namespace AskAI {
     }
     const media = says.flatMap((s) => s.media ?? []);
     const say: Say = {
-      text: says.map((s) => AskAI.labeled(s, true) + "\n\n" + Prompts.prompt("steer")).join("\n\n"),
+      text: says.map((s) => AskAI.labeled(s, true)).join("\n\n"),
       imgs: says.flatMap((s) => s.imgs),
       ...(media.length > 0 ? { media } : {}),
     };

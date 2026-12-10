@@ -1,1 +1,1 @@
-Conversation mode is on from line {id}: from there on, every message is whole, word for word, under the id of the line it is in. Past images and media stay in view up to the route's limit (oldest dropped first); use zoom to bring back a dropped image or model-supported media, or inspect the file on disk via shell when unsupported or too large to attach inline.
+Conversation mode from line {id} (verbatim below; older inline media drops past the route limit—use zoom to reload a leaf's media).

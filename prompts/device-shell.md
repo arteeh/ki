@@ -1,1 +1,1 @@
-, shell {shell} (stopping the device does not kill a process a call left running after its shell ended)
+, shell {shell} (detached processes outlive ki device)

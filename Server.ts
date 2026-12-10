@@ -323,11 +323,12 @@ namespace Chat {
   export function system(chat: Chat): { system: string; own: string } {
     const agent = Team.get(chat.id);
     const name = agent?.name ?? "";
-    const team = Prompts.prompt("team", { Name: name }).split("\n").flatMap((line) => (line.includes("{name}") ? Team.active().map((a) => Prompts.fill(line, { name: a.name, about: a.about })) : [line]));
-    const shared = [
-      Prompts.prompt("prompt", { Name: name }),
-      team.join("\n"),
-    ];
+    const active = Team.active();
+    const shared = [Prompts.prompt("prompt", { Name: name })];
+    if (active.length > 1) {
+      const team = Prompts.prompt("team", { Name: name }).split("\n").flatMap((line) => (line.includes("{name}") ? active.map((a) => Prompts.fill(line, { name: a.name, about: a.about })) : [line]));
+      shared.push(team.join("\n"));
+    }
     const own = [
       Chat.you(chat, name, agent === null ? "" : Team.prompt(agent)),
     ];
@@ -1023,7 +1024,7 @@ namespace Chat {
   export function guess(chat: Chat): number {
     const mem = chat.mem;
     const blocks = [...Memory.view(mem, mem.count, mem.view.parts, mem.talk, mem.talk_cuts, mem.talk_head), Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(Chat.leader(chat))];
-    const texts = [...Object.values(Chat.system(chat)), JSON.stringify(Tools.list(false, chat.pick.vendor)), ...blocks.map((b) => b.text)];
+    const texts = [...Object.values(Chat.system(chat)), JSON.stringify(Tools.list(false)), ...blocks.map((b) => b.text)];
     return Math.ceil(texts.reduce((n, text) => n + Memory.bytes(text), 0) / TOKEN);
   }
 

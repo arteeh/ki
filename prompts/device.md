@@ -1,1 +1,1 @@
-- {name}, work dir {work} (the user's projects), scratch dir {scratch}
+- {name}: work {work}, scratch {scratch}

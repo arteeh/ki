@@ -1,6 +1,5 @@
 # You
 
-{intro}Your scratch folder on a device is <scratch>/{who}, <scratch> being
-the scratch dir Devices lists for it.
+{intro}Your device scratch folder is <scratch>/{who}.
 
 {prompt}

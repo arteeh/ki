@@ -108,9 +108,9 @@ const MAX_TIMER = 2 ** 31 - 1;
 const WAIT = 60;
 
 export const TOOLS: Spec[] = [
-  spec("shell", "Run a command via $SHELL -c (new shell per call; stdout+stderr merged, previewed up to " + CAP + " chars keeping head and tail with the full output saved to a log file when truncated, ending with exit code and duration). Waits up to timeout s; if still running, moves to a background job (returns partial output, pid, log path; reports back when finished; persists if turn stops). Run builds/tests normally without sleeping or polling; detach (& with its own log file) only servers that never exit.", { command: STR, timeout: { type: "integer", minimum: TIMEOUT_MIN, description: "Seconds to wait (>= " + TIMEOUT_MIN + ", default " + WAIT + ") before moving to background." } }, ["command"]),
-  spec("view_media", "Inspect an image file (png, jpeg, gif first frame, webp), or a video, audio, or PDF file when the active model supports it.", { path: STR, max_side: { ...INT, description: "Max side in px (images only; default " + FIT + ")." } }, ["path"]),
-  spec("host", "Upload device files to the chat's media store. Returns one markdown line per file (![name](/media/…) for images/video/audio/scriptless HTML, [name](/media/…) for downloads). Include the returned line in your reply to show it to the user.", { paths: { type: "array", items: STR, minItems: 1 } }, ["paths"]),
+  spec("shell", "Run command via $SHELL -c (fresh shell; merged stdout+stderr; >" + CAP + " chars truncated to head+tail with log path). Waits `timeout` s (set higher for long builds/tests), else moves to background job (returns partial output, pid, log path; reports back as \"[Job id]\"). Detach (& with own log) only daemons that never exit.", { command: STR, timeout: { type: "integer", minimum: TIMEOUT_MIN, description: "Seconds to wait (default " + WAIT + ") before backgrounding." } }, ["command"]),
+  spec("view_media", "Inspect an image (png, jpeg, gif first frame, webp), or a video, audio, or PDF file supported by your model.", { path: STR, max_side: { ...INT, description: "Max side in px (images only; default " + FIT + ")." } }, ["path"]),
+  spec("host", "Copy device files to the chat media store; include the returned markdown line(s) in your reply to display or link them.", { paths: { type: "array", items: STR, minItems: 1 } }, ["paths"]),
 ];
 
 export function spec(name: string, info: string, fields: object, need: string[]): Spec {

@@ -97,10 +97,10 @@ const SESSION = "mcp-session-id";
 
 const LOOK = 3000;
 
-const DEVICE = { device: { type: "string", description: "Device name from Devices." } };
+const DEVICE = { device: STR };
 
 const OWN: Spec[] = [
-  spec("stop_job", "Stop a background job (a shell command that moved to background) by device and id (e.g. \"j12\"), killing its entire process group/tree.", { ...DEVICE, job: STR }, ["device", "job"]),
+  spec("stop_job", "Stop a background job by device and id (e.g. \"j12\"), killing its process tree.", { ...DEVICE, job: STR }, ["device", "job"]),
   spec("zoom", "Expand memory node id+n by `depth` levels (default 1, returning 2^depth child summary lines with timestamps, stopping at summary leaves +1) or leaf n=1 into verbatim text and model-supported media (omits prior zoom/search_memory outputs; page long text from char offset `at`). Set `agent` for another team agent's memory, or a subagent with id=0 for its full log.", { id: INT, n: INT, depth: INT, at: INT, agent: STR }, ["id"]),
   spec("search_memory", "Regex search over raw memory leaves (newest-first, case-insensitive) returning matching leaf IDs, timestamps, and snippets ready for `zoom`. Output caps at 30000 chars; pass `to=<oldest_shown_id>` to continue.", {
     pattern : STR,
@@ -114,26 +114,29 @@ const OWN: Spec[] = [
 // Settings change while Ki runs
 const boss = (): Spec[] => {
   const vendors = Sub.vendors();
+  const team = Team.active().length > 1
+    ? [spec("message", "Message another team agent by name (starts or queues on their chat; no ack-only messages). For running subagents, use `tell`.", { agent: STR, text: STR }, ["agent", "text"])]
+    : [];
   return [
-    spec("schedule", "Manage scheduled messages to yourself (delivered as \"[Timer id]\" turns even while the user is offline). action: \"add\" (needs message, zone, and at or cron), \"list\", or \"cancel\" (needs id).", {
+    spec("schedule", "Manage scheduled messages to yourself (delivered as \"[Timer id]\"). action: \"add\" (needs message, zone, and at or cron), \"list\", or \"cancel\" (needs id).", {
       action  : { type: "string", enum: ["add", "list", "cancel"] },
       id      : { type: "string", description: "For cancel: schedule id." },
-      message : { type: "string", description: "For add: full self-contained task to do then." },
+      message : { type: "string", description: "For add: self-contained task to do then." },
       at      : { type: "string", description: "For add (once): YYYY-MM-DD HH:MM in zone." },
       cron    : { type: "string", description: "For add (recurring): 5-field cron in zone." },
-      zone    : { type: "string", description: "For add: the user's IANA time zone (e.g. Europe/Amsterdam, UTC)." },
+      zone    : { type: "string", description: "For add: IANA time zone (e.g. Europe/Amsterdam, UTC)." },
     }, ["action"]),
-    spec("message", "Send a message to another team agent by name (starts a turn there or queues mid-turn). Only send useful messages (no thanks/acks); a message that needs no answer gets none; plain replies stay in your own chat. Stop and tell the user if the hop limit is reached. Do not use for subagents (use tell while running; reports need no reply).", { agent: STR, text: STR }, ["agent", "text"]),
-    spec("spawn", "Start one subagent per task in parallel and return their names immediately. Each reports back as \"[Name]\" when done (then zoom with agent=Name, id=0 reads its full chat). A usage limit on its first call fails immediately (spawn on another model); later limits park until reset unless stopped or woken via tell." + Sub.catalog(), { tasks: { type: "array", items: { type: "object", properties: {
+    ...team,
+    spec("spawn", "Start parallel subagents (one per task) and return their names. Each reports back as \"[Name]\" when done (zoom agent=Name, id=0 reads its log). First-call usage limits fail immediately; later limits park until reset, stopped, or woken via `tell`." + Sub.catalog(), { tasks: { type: "array", items: { type: "object", properties: {
       task   : STR,
-      vendor : { type: "string", ...(vendors.length > 0 ? { enum: vendors } : {}), description: "Configured vendor from Configured models above (requires model; optional when model is unique or matches your current vendor)." },
-      model  : { type: "string", description: "Configured model from Configured models above (default: yours); set only when a specific model or vendor is needed." },
-      effort : { type: "string", description: "Effort level for the model from Configured models above (default: matches yours or model default)." },
-      memory : { type: "boolean", description: "Include your memory view (default true)." },
-      mcp    : { type: "boolean", description: "Include device MCP tools (default false; enable only when the task needs them)." },
+      vendor : { type: "string", ...(vendors.length > 0 ? { enum: vendors } : {}), description: "Vendor from Configured models (optional if model is unique or on your vendor)." },
+      model  : { type: "string", description: "Model from Configured models (default: yours)." },
+      effort : { type: "string", description: "Effort level (default: yours or model default)." },
+      memory : { type: "boolean", description: "Include your <chat> view (default true)." },
+      mcp    : { type: "boolean", description: "Include device MCP tools (default false)." },
     }, required: ["task"] } } }, ["tasks"]),
-    spec("tell", "Send a follow-up message to a running subagent by name (delivered after its current tool calls; also immediately wakes a subagent parked on a usage limit). Finished/stopped subagents cannot be messaged—spawn a new one.", { name: STR, message: STR }, ["name", "message"]),
-    spec("stop", "Immediately stop a running subagent by name (including mid-call, parked on a limit, or running device jobs). Its jobs end with it.", { name: STR, why: { type: "string", description: "Optional reason for its report." } }, ["name"]),
+    spec("tell", "Send a follow-up message to a running subagent by name (delivered after current tool calls; wakes a limit-parked subagent).", { name: STR, message: STR }, ["name", "message"]),
+    spec("stop", "Stop a running subagent by name immediately, ending its device jobs.", { name: STR, why: { type: "string", description: "Optional reason for its report." } }, ["name"]),
   ];
 };
 const KIT: Spec[] = TOOLS.map((t) => {
@@ -339,7 +342,7 @@ export namespace Tools {
         const bare = tools.seats.get(who)?.mcp === false;
         const all = bare ? [] : await Mcp.list(tools.mcp, Tools.held(tools, who));
         const theirs = all.filter((t) => t.name.length <= NAME_MOST - prefix.length);
-        const list = [...Tools.list(tools.seats.get(who)?.subs === null, vendor), ...theirs].map((t) => ({ name: t.name, description: t.info, inputSchema: t.schema }));
+        const list = [...Tools.list(tools.seats.get(who)?.subs === null), ...theirs].map((t) => ({ name: t.name, description: t.info, inputSchema: t.schema }));
         if (!bare) {
           Tools.shortened(tools, who, all.filter((t) => !theirs.includes(t)).map((t) => t.name), prefix);
         }
@@ -413,10 +416,8 @@ export namespace Tools {
     Tools.views_clear(tools, who);
   }
 
-  export function list(sub = false, vendor = ""): Spec[] {
-    const note = Limit.media_note(vendor);
-    const kit = note === "" ? KIT : KIT.map((t) => (t.name === "view_media" ? { ...t, info: t.info + note } : t));
-    return sub ? [...OWN, ...kit] : [...OWN, ...boss(), ...kit];
+  export function list(sub = false): Spec[] {
+    return sub ? [...OWN, ...KIT] : [...OWN, ...boss(), ...KIT];
   }
 
   export function stored_media(tools: Tools, pref: Memory, url: string): string | null {
