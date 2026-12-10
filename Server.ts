@@ -1648,7 +1648,7 @@ namespace Chat {
   export function batch(chat: Chat, { a, b, said, spent }: Kept): Batch {
     const sizes = Array.from({ length: b - a }, (_, k) => Memory.message(chat.mem, a + k)?.size ?? 0);
     const from = Memory.leaf_at(chat.mem, a);
-    const micros = Import.import_guess(from, sizes);
+    const micros = Import.import_guess(from, sizes, config.SUMMARY_BYTES);
     const batch = { a, b, said, spent, from, micros, open: micros.map((level) => level.length), left: micros.flat().reduce((x, y) => x + y, 0), all: 0 };
     batch.all = Chat.time(batch);
     micros.forEach((level, l) => level.forEach((_, j) => Memory.node(chat.mem, { l, i: Math.floor(from / 2 ** l) + j }) !== null && Chat.built(batch, l, j)));

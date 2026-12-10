@@ -14,17 +14,20 @@ export type Setting = { key: string; def: string; server_only: boolean };
 export type From = "env" | "file" | "default";
 
 type Made = {
-  offer         : Offer;
-  zdr           : boolean;
-  voice         : string;
-  voice_zdr     : boolean;
-  compactor     : Pick;
-  compactor_why : string | null;
-  context       : number;
-  after         : string;
-  hops          : number;
-  thinking      : boolean;
-  off           : string[];
+  offer             : Offer;
+  zdr               : boolean;
+  voice             : string;
+  voice_zdr         : boolean;
+  compactor         : Pick;
+  compactor_why     : string | null;
+  context           : number;
+  summary_bytes     : number;
+  summary_max_bytes : number;
+  memory_context    : number;
+  after             : string;
+  hops              : number;
+  thinking          : boolean;
+  off               : string[];
 };
 
 export type McpServer = {
@@ -57,9 +60,12 @@ export const SETTINGS: Setting[] = [
   { key: "zdr",       def: "on",                                server_only: false },
   { key: "voice",     def: "openai/gpt-transcribe",             server_only: false },
   { key: "voice_zdr", def: "off",                               server_only: false },
-  { key: "compactor", def: "",                                  server_only: false },
+  { key: "compactor",         def: "",                          server_only: false },
   { key: "compactor_context", def: "4",                         server_only: true },
-  { key: "hops",      def: "4",                                 server_only: true },
+  { key: "summary_bytes",     def: "512",                       server_only: true },
+  { key: "summary_max_bytes", def: "768",                       server_only: true },
+  { key: "memory_context",    def: "128",                       server_only: true },
+  { key: "hops",              def: "4",                         server_only: true },
   { key: "thinking",  def: "off",                               server_only: false },
   { key: "after",     def: "",                                  server_only: true },
 ];
@@ -112,9 +118,12 @@ export let   AFTER      = MADE.after;
 export let   HOPS       = MADE.hops;
 export let   THINKING   = MADE.thinking;
 
-export let   COMPACTOR     = MADE.compactor;
-export let   COMPACTOR_WHY = MADE.compactor_why;
+export let   COMPACTOR         = MADE.compactor;
+export let   COMPACTOR_WHY     = MADE.compactor_why;
 export let   COMPACTOR_CONTEXT = MADE.context;
+export let   SUMMARY_BYTES     = MADE.summary_bytes;
+export let   SUMMARY_MAX_BYTES = MADE.summary_max_bytes;
+export let   MEMORY_CONTEXT    = MADE.memory_context;
 // the MCP servers switched off in Settings, for every agent (config.json's mcp_off)
 export let   MCP_OFF    = MADE.off;
 
@@ -334,18 +343,23 @@ export function config_make(file: Record<string, unknown>): Made {
   const { active, names } = config_profiles(file, offer, full);
   offer.profiles = active;
   const comp = config_compactor(config_value(file, "compactor"), offer, full, names);
+  const summary_bytes = config_int("summary_bytes", config_value(file, "summary_bytes"), 128, 4096);
+  const summary_max_bytes = config_int("summary_max_bytes", config_value(file, "summary_max_bytes"), summary_bytes, 8192);
   return {
     offer,
     zdr,
-    voice         : config_value(file, "voice").trim(),
-    voice_zdr     : config_value(file, "voice_zdr") === "on",
-    compactor     : comp.pick,
-    compactor_why : comp.why,
-    context       : config_context(config_value(file, "compactor_context")),
-    after         : config_value(file, "after"),
-    hops          : config_hops(config_value(file, "hops")),
-    thinking      : config_value(file, "thinking") === "on",
-    off           : items(file.mcp_off).filter((name): name is string => typeof name === "string"),
+    voice             : config_value(file, "voice").trim(),
+    voice_zdr         : config_value(file, "voice_zdr") === "on",
+    compactor         : comp.pick,
+    compactor_why     : comp.why,
+    context           : config_context(config_value(file, "compactor_context")),
+    summary_bytes,
+    summary_max_bytes,
+    memory_context    : config_int("memory_context", config_value(file, "memory_context"), 16, 1024) * 1000,
+    after             : config_value(file, "after"),
+    hops              : config_hops(config_value(file, "hops")),
+    thinking          : config_value(file, "thinking") === "on",
+    off               : items(file.mcp_off).filter((name): name is string => typeof name === "string"),
   };
 }
 
@@ -375,6 +389,15 @@ function config_context(text: string): number {
     throw new Error("config: compactor_context is no whole number of KB from 1 to 128: " + text);
   }
   return kb * 1000;
+}
+
+function config_int(key: string, text: string, min: number, max: number): number {
+  const s = text.trim();
+  const n = Number(s);
+  if (!/^\d+$/.test(s) || n < min || n > max) {
+    throw new Error("config: " + key + " must be a whole number from " + min + " to " + max + ", not " + text);
+  }
+  return n;
 }
 
 // none, with no model offered anywhere or its configured model/profile
@@ -602,6 +625,9 @@ export function config_reload(): void {
   COMPACTOR = made.compactor;
   COMPACTOR_WHY = made.compactor_why;
   COMPACTOR_CONTEXT = made.context;
+  SUMMARY_BYTES = made.summary_bytes;
+  SUMMARY_MAX_BYTES = made.summary_max_bytes;
+  MEMORY_CONTEXT = made.memory_context;
   AFTER = made.after;
   HOPS = made.hops;
   THINKING = made.thinking;

@@ -36,9 +36,7 @@ export type Plan = { sessions: Session[]; picked: Session[]; msgs: number; first
 
 type Node = { bytes: number; depth: number };
 
-const NODE = 512;
 
-const LINE = 480;
 
 const COMPACTION_MICRO_USD_FIT = { base: 187, per_source_doubling: 735, per_summary_under: 628 };
 
@@ -238,12 +236,13 @@ export async function* import_body(picked: Session[]): AsyncGenerator<string> {
   yield part;
 }
 
-export function import_guess(a: number, sizes: number[]): number[][] {
+export function import_guess(a: number, sizes: number[], node: number): number[][] {
   const usd: number[][] = [];
+  const target = Math.round(node * 15 / 16);
   let nodes: Node[] = sizes.map((bytes) => ({ bytes, depth: 0 }));
   for (let l = 0, i = a; nodes.length > 0; l++, i = Math.floor(i / 2)) {
-    usd.push(nodes.map(node_usd));
-    const line = (k: number) => (k < 0 ? { bytes: LINE, depth: l } : node_line(nodes[k]));
+    usd.push(nodes.map((item) => node_usd(item, node)));
+    const line = (k: number) => (k < 0 ? { bytes: target, depth: l } : node_line(nodes[k], node, target));
     const from = Math.floor(i / 2);
     nodes = Array.from({ length: Math.floor((i + nodes.length) / 2) - from }, (_, j) => node_merge(line(2 * (from + j) - i), line(2 * (from + j) + 1 - i)));
   }
@@ -258,16 +257,16 @@ export function import_count(n: number, what: string): string {
   return n.toLocaleString("en-US") + " " + what + (n === 1 ? "message" : "messages");
 }
 
-function node_usd(node: Node): number {
-  if (node.bytes <= NODE) {
+function node_usd(item: Node, node: number): number {
+  if (item.bytes <= node) {
     return 0;
   }
   const fit = COMPACTION_MICRO_USD_FIT;
-  return Math.round(fit.base + fit.per_source_doubling * Math.log2(node.bytes / NODE) + fit.per_summary_under * (node.depth + 1));
+  return Math.round(fit.base + fit.per_source_doubling * Math.log2(item.bytes / node) + fit.per_summary_under * (item.depth + 1));
 }
 
-function node_line(node: Node): Node {
-  return node.bytes > NODE ? { bytes: LINE, depth: node.depth + 1 } : { bytes: node.bytes, depth: 0 };
+function node_line(item: Node, node: number, target: number): Node {
+  return item.bytes > node ? { bytes: target, depth: item.depth + 1 } : { bytes: item.bytes, depth: 0 };
 }
 
 function node_merge(a: Node, b: Node): Node {

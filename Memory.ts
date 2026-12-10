@@ -135,8 +135,6 @@ type Hooks = {
 
 export type Memory = Logs & Chosen & Unlogged & Tree & Hooks;
 
-const NODE  = 512;
-
 // a leaf of work's source, at most, in units: a character of the agent's
 // text or a call's input is one, of a tool's result a quarter (#252)
 const LEAF = 4000;
@@ -151,13 +149,9 @@ const LOGGED = 60e3;
 
 const FAILED = new Map<string, number>();
 const TRIES = 5;
-const VIEW_HIGH = 128000;
 
 const TALK_SHARE = 3 / 4;
 
-// of the work not laid yet, at most this many bytes show whole in a
-// view made while the agent works (a subagent's)
-const NOW = VIEW_HIGH / 4;
 const BLOCK = 4;
 
 const SLOT  = 16;
@@ -166,8 +160,6 @@ const DAY   = 864e5;
 const FDS   = 8;
 
 const PIECE = 2 ** 20;
-
-const NODE_RULER = "-".repeat(NODE);
 
 
 const IMAGES = "/docs/images/";
@@ -189,7 +181,7 @@ export namespace Memory {
     fs.mkdirSync(dir, { recursive: true });
     const mem: Memory = {
       dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
-      view: { parts: [], size: 0, batch: false, high: VIEW_HIGH }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
+      view: { parts: [], size: 0, batch: false, high: config.MEMORY_CONTEXT }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
       leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null,
     };
     const saved = Memory.saved(dir);
@@ -1022,7 +1014,7 @@ export namespace Memory {
     for (; k > from; k--) {
       const root = Memory.at(mem, k - 1);
       size += root.lead !== undefined && root.lead > 0 ? Memory.bytes(Memory.show(Memory.without_lead(root))) : root.size;
-      if (k < mem.count && size > VIEW_HIGH) {
+      if (k < mem.count && size > config.MEMORY_CONTEXT) {
         return k;
       }
     }
@@ -1268,7 +1260,7 @@ export namespace Memory {
         }
         return;
       }
-      if (Memory.bytes(one.text) <= NODE) {
+      if (Memory.bytes(one.text) <= config.SUMMARY_BYTES) {
         Memory.store(mem, one);
         stored = true;
       } else {
@@ -1281,22 +1273,66 @@ export namespace Memory {
     }
   }
 
+  export function needed(mem: Memory, view: View, side: number): (Part & { text: string }) | null {
+    if (!(view.size > view.high || view.batch)) {
+      return null;
+    }
+    const end = Memory.end(view);
+    let best: { d: number; part: Part & { text: string } } | null = null;
+    for (let k = 0; k + 1 < view.parts.length; k++) {
+      const [a, b] = [view.parts[k], view.parts[k + 1]];
+      if (a.i % 2 !== 0 || b.l !== a.l || b.i !== a.i + 1) {
+        continue;
+      }
+      if (!Memory.built(mem, a.l, a.i) || !Memory.built(mem, b.l, b.i)) {
+        continue;
+      }
+      const up = { l: a.l + 1, i: a.i / 2 };
+      if (Memory.built(mem, up.l, up.i) || Memory.side(mem, up.l, up.i) !== side) {
+        continue;
+      }
+      const text = Memory.source(mem, up.l, up.i);
+      if (text === null) {
+        continue;
+      }
+      const d = Memory.due(end, a);
+      if (best === null || d > best.d) {
+        best = { d, part: { ...up, text } };
+      }
+    }
+    return best?.part ?? null;
+  }
+
   export function next(mem: Memory): (Part & { text: string }) | null {
     for (const side of [0, 1]) {
       if (mem.hold[side] !== null) {
         continue;
       }
+      for (const i of mem.ready[side][0] ?? []) {
+        const text = Memory.source(mem, 0, i);
+        if (text !== null) {
+          return { l: 0, i, text };
+        }
+      }
+      const view = Memory.needed(mem, mem.view, side);
+      if (view !== null) {
+        return view;
+      }
+      const seen = Memory.needed(mem, mem.seen, side);
+      if (seen !== null) {
+        return seen;
+      }
       const list: Array<Part & { text: string }> = [];
-      mem.ready[side].forEach((queue, l) => {
-        for (const i of queue) {
+      for (let l = 1; l < mem.ready[side].length; l++) {
+        for (const i of mem.ready[side][l] ?? []) {
           const text = Memory.source(mem, l, i);
           if (text !== null) {
             list.push({ l, i, text });
             break;
           }
         }
-      });
-      list.sort((a, b) => Memory.ctx(a.l, a.i) - Memory.ctx(b.l, b.i) || b.l - a.l);
+      }
+      list.sort((a, b) => Memory.ctx(a.l, a.i) - Memory.ctx(b.l, b.i));
       if (list.length > 0) {
         return list[0];
       }
@@ -1367,7 +1403,7 @@ export namespace Memory {
     while (end.ok && end.text.trim() !== "") {
       const line = end.text.trim();
       lines.push(line);
-      if (Memory.bytes(line) <= NODE || lines.length === TRIES || mem.done) {
+      if (Memory.bytes(line) <= config.SUMMARY_MAX_BYTES || lines.length === TRIES || mem.done) {
         break;
       }
       const note = { text: Memory.over(line), mark: false };
@@ -1444,16 +1480,37 @@ export namespace Memory {
       const node = half.l === 0 ? Memory.node(mem, half) : null;
       return node !== null && Memory.is_whole(mem, half.i, node) ? String(half.i) : Memory.ref(half);
     });
-    const vars = { a: x, b: y, id: String(a), end: String(z), limit: String(NODE), ruler: NODE_RULER };
+    const vars = { a: x, b: y, id: String(a), end: String(z), limit: String(config.SUMMARY_BYTES), words: String(Math.round(config.SUMMARY_BYTES / 7.3)) };
     return Prompts.prompt(l === 0 ? "leaf" : "merge", vars) + "\n";
   }
 
-  export function cut(text: string): string {
-    return Buffer.from(text, "utf8").subarray(0, NODE).toString("utf8").replace(/\uFFFD+$/, "");
+  export function split_bytes(text: string, max: number): [string, string] {
+    const buf = Buffer.from(text, "utf8");
+    if (buf.length <= max) {
+      return [text, ""];
+    }
+    let at = max;
+    while (at > 0 && (buf[at] & 0xc0) === 0x80) {
+      at--;
+    }
+    return [buf.subarray(0, at).toString("utf8"), buf.subarray(at).toString("utf8")];
+  }
+
+  export function cut(text: string, max = config.SUMMARY_MAX_BYTES): string {
+    const [head, rest] = Memory.split_bytes(text, max);
+    if (rest === "") {
+      return head;
+    }
+    if (/^\s/.test(rest)) {
+      return head.trimEnd();
+    }
+    const space = head.search(/\s+\S+$/);
+    return space > 0 && Memory.bytes(head.slice(0, space)) >= Math.floor(max * 3 / 4) ? head.slice(0, space) : head;
   }
 
   export function over(line: string): string {
-    return Prompts.prompt("over", { bytes: String(Memory.bytes(line)), limit: String(NODE), cut: Memory.cut(line) });
+    const [cut, rest] = Memory.split_bytes(line, config.SUMMARY_MAX_BYTES);
+    return Prompts.prompt("over", { bytes: String(Memory.bytes(line)), limit: String(config.SUMMARY_MAX_BYTES), cut, rest });
   }
 
   export function text(mem: Memory, part: Part): string {
@@ -1467,12 +1524,13 @@ export namespace Memory {
   export function fit(mem: Memory, next = false, upto?: number): void {
     const gone: Part[] = [];
     let changed = false;
+    mem.view.high = config.MEMORY_CONTEXT;
+    mem.seen.high = config.COMPACTOR_CONTEXT;
+    Memory.reach(mem, mem.view, mem.leaves.length);
     const seen_to = upto ?? (() => {
       const upcoming = Memory.next(mem);
       return upcoming === null ? mem.leaves.length : Math.min(Memory.ctx(upcoming.l, upcoming.i), Memory.first(mem, Memory.side(mem, upcoming.l, upcoming.i)));
     })();
-    mem.seen.high = config.COMPACTOR_CONTEXT;
-    Memory.reach(mem, mem.view, mem.leaves.length);
     Memory.reach(mem, mem.seen, Math.min(mem.leaves.length, seen_to));
     for (const view of [mem.view, mem.seen]) {
       if (view === mem.view && (mem.talk !== null || mem.talk_was !== null)) {
@@ -1641,7 +1699,7 @@ export namespace Memory {
   export function is_whole(mem: Memory, i: number, node: string): boolean {
     let whole = mem.whole.get(i);
     if (whole === undefined) {
-      const root = Memory.bytes(node) <= NODE ? Memory.leaf_root(mem, i) : null;
+      const root = Memory.leaf_root(mem, i);
       whole = root !== null && Memory.alone(root) && root.line === undefined && node === Memory.show(root) && !LISTED.test(node);
       mem.whole.set(i, whole);
     }
@@ -1703,7 +1761,7 @@ export namespace Memory {
   // the view as it is now, while the agent works: all its leaves, and
   // the work not laid yet (#252)
   export function view_now(mem: Memory, parts: Part[]): Block[] {
-    return Memory.blocks(mem, mem.leaves.length, parts, Memory.pending_lines(mem, NOW));
+    return Memory.blocks(mem, mem.leaves.length, parts, Memory.pending_lines(mem, Math.floor(config.MEMORY_CONTEXT / 4)));
   }
 
   // the view before message end
@@ -1821,7 +1879,7 @@ export namespace Memory {
   }
 
   export function talk_room(input: number): number {
-    return input * TOKEN * TALK_SHARE - VIEW_HIGH;
+    return input * TOKEN * TALK_SHARE - config.MEMORY_CONTEXT;
   }
 
   export function talk_size(mem: Memory, end = mem.count, from = mem.talk ?? end): number {
