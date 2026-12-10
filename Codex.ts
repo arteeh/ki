@@ -233,7 +233,12 @@ export namespace Codex {
     try {
       for (let tries = 0; ; tries++) {
         try {
-          const out = await Codex.thread_run(ask, emit, log, signal, limit, acted, () => (seen = []));
+          const out = await Codex.thread_run(ask, emit, log, signal, limit, acted, (why?: string) => {
+            if (why !== undefined && seen.length > 0) {
+              Agent.fail(why, seen, "limit").entries.forEach((e) => on({ $: "Entry", ...e }));
+            }
+            seen = [];
+          });
           ended_ok = out.ok === true;
           fail_why = out.text ?? out.why ?? "";
           return out;
@@ -256,7 +261,7 @@ export namespace Codex {
   // the call on one of its agent's threads: a turn of Ki's view; after a
   // usage limit's wait, the same again, or one that goes on from where the
   // first stopped if that ran a tool; at the end, back to the thread's start
-  export async function thread_run(ask: Ask, emit: Emit, log: (ev: Event) => void, signal: AbortSignal, limit: Limit, acted: { v: boolean }, fresh: () => void): Promise<Partial<End>> {
+  export async function thread_run(ask: Ask, emit: Emit, log: (ev: Event) => void, signal: AbortSignal, limit: Limit, acted: { v: boolean }, fresh: (why?: string) => void): Promise<Partial<End>> {
     if (!config.config_usable().includes("openai-sub")) {
       return { text: SIGN_IN, stop: "down", off: true };
     }
@@ -276,7 +281,7 @@ export namespace Codex {
 
   // a thread that isn't back at its start cleanly (a turn that hung, ended
   // with its app server, or whose revert failed) is deleted, never used again
-  export async function on_thread(app: App, ask: Ask, tools: Tool[], emit: Emit, log: (ev: Event) => void, signal: AbortSignal, limit: Limit, acted: { v: boolean }, fresh: () => void): Promise<Partial<End>> {
+  export async function on_thread(app: App, ask: Ask, tools: Tool[], emit: Emit, log: (ev: Event) => void, signal: AbortSignal, limit: Limit, acted: { v: boolean }, fresh: (why?: string) => void): Promise<Partial<End>> {
     const say = await AskAI.steered(ask);
     const whole = [...ask.blocks, ...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs }])].filter((b) => b.text !== "");
     const thread = await Codex.thread(app, ask, tools);
@@ -310,7 +315,10 @@ export namespace Codex {
         if (off !== null) {
           return Codex.off(ask, off, acted.v);
         }
-        fresh();
+        if (signal.aborted) {
+          return {};
+        }
+        fresh(got.out.limit.why || "limit");
         if (acted.v) {
           input = Codex.input([{ text: AskAI.labeled({ text: Prompts.prompt("go-on"), imgs: [], from: Prompts.sender("ki") }), mark: false }]);
         } else {

@@ -42,7 +42,7 @@ export type Mate = { id: string; name: string; about: string; picture: string; u
 type Logged = Entry & { id?: number; role?: true };
 
 // how: how it runs or ran, as the server said (#180)
-type Page = { name: string; log: Logged[] | null; live: Live[]; from: number; loading: boolean; done: boolean; how: How | null };
+type Page = { name: string; log: Logged[] | null; asides: Map<number, Aside[]>; live: Live[]; from: number; loading: boolean; done: boolean; how: How | null };
 
 export type Progress = { done: number; total: number; why: string | null; msgs: number; open: number[] };
 
@@ -164,13 +164,13 @@ export type Aside = { kind: "note" | "mind"; text: string };
 type Pack = { nodes?: Record<string, Node>; whole?: Record<string, Entry>; notes?: Record<string, Aside[]> };
 
 export type Server =
-  | ({ $: "know" } & Pack)
+  | ({ $: "know"; agent?: string } & Pack)
   | { $: "view"; parts: Part[]; turn: number }
   | { $: "zoom"; ref: string; parts: Part[] }
   | ({ $: "entry"; agent?: string; id?: number; sent?: boolean } & Entry)
   | { $: "delta"; agent?: string; kind: Kind; text: string; fresh?: boolean; at?: At }
   | { $: "live"; agent?: string; live: Live[] }
-  | { $: "agent"; name: string; found: boolean; from: number; before?: number; entries: Logged[]; done: boolean; end?: boolean; how?: How | null }
+  | { $: "agent"; name: string; found: boolean; from: number; before?: number; entries: Logged[]; notes?: Record<string, Aside[]>; done: boolean; end?: boolean; how?: How | null }
   | ({ $: "state"; replaced?: string } & State)
   | { $: "note"; text: string }
   | { $: "team"; agents: Mate[] }
@@ -617,6 +617,20 @@ function view_heard(v: View, msg: Server): Client[] {
       return [];
     }
     case "know": {
+      if (msg.agent !== undefined) {
+        const page = v.pages.get(msg.agent);
+        if (page !== undefined) {
+          for (const [at, items] of Object.entries(msg.notes ?? {})) {
+            page.asides.set(Number(at), items);
+            if (items.some((a) => a.kind === "mind")) {
+              while (page.log?.at(-1)?.kind === "mind" && page.log.at(-1)?.id === undefined) {
+                page.log.pop();
+              }
+            }
+          }
+        }
+        return [];
+      }
       view_learn(v, msg);
       return [];
     }
@@ -638,6 +652,12 @@ function view_heard(v: View, msg: Server): Client[] {
       }
       if (msg.found && (msg.before === undefined || msg.before === page.from)) {
         page.log = [...msg.entries, ...(msg.before === undefined ? [] : page.log ?? [])];
+        if (msg.before === undefined) {
+          page.asides = new Map();
+        }
+        for (const [at, items] of Object.entries(msg.notes ?? {})) {
+          page.asides.set(Number(at), items);
+        }
         [page.from, page.loading] = [msg.from, false];
         return [];
       }
@@ -757,8 +777,16 @@ export function view_copy(v: View, from: number): Server[] {
 export function view_page_copy(page: Page, from: number, minds: boolean): Server[] {
   const log = page.log ?? [];
   const k = Math.max(0, log.findIndex((e) => (e.id ?? Infinity) >= from));
+  const start = page.from + k;
   const entries = minds ? log.slice(k) : log.slice(k).filter((e) => e.kind !== "mind").map(unminded);
-  return [{ $: "agent", name: page.name, found: true, from: page.from + k, entries, done: page.done, how: page.how }, { $: "live", agent: page.name, live: copy_live(page.live, minds) }];
+  const notes = Object.fromEntries([...page.asides].flatMap(([at, items]) => {
+    if (at < start) {
+      return [];
+    }
+    const kept = minds ? items : items.filter((a) => a.kind !== "mind");
+    return kept.length > 0 ? [[at, kept]] : [];
+  }));
+  return [{ $: "agent", name: page.name, found: true, from: start, entries, ...(Object.keys(notes).length > 0 ? { notes } : {}), done: page.done, how: page.how }, { $: "live", agent: page.name, live: copy_live(page.live, minds) }];
 }
 
 function copy_live(live: Live[], minds: boolean): Live[] {
@@ -780,7 +808,7 @@ export function view_page_adopt(v: View, copy: Server[]): void {
   }
   const made = view_new(v.agent);
   made.on = v.agent;
-  made.pages.set(page.name, { ...page });
+  made.pages.set(page.name, { ...page, asides: new Map(page.asides) });
   copy.forEach((msg) => view_heard(made, msg));
   Object.assign(page, made.pages.get(page.name));
 }
@@ -857,7 +885,7 @@ export function view_act(v: View, act: Act): Client[] {
         return [];
       }
       const known = v.pages.get(act.name);
-      v.page = known ?? { name: act.name, log: null, live: [], from: 0, loading: false, done: false, how: null };
+      v.page = known ?? { name: act.name, log: null, asides: new Map(), live: [], from: 0, loading: false, done: false, how: null };
       v.pages.set(act.name, v.page);
       return known === undefined ? [{ $: "agent", name: act.name }] : [];
     }
@@ -903,10 +931,16 @@ export function view_sub(v: View): SubRow | undefined {
 // a subagent's page: its log, earlier entries as it scrolls up (#143),
 // the messages it took but hasn't answered marked (#144)
 function page_rows(page: Page, minds: boolean, sub: SubRow | undefined): Row[] {
-  const log = (page.log ?? []).filter((e) => e.role !== true && (minds || e.kind !== "mind"));
+  const all = page.log ?? [];
+  const log = all.filter((e) => e.role !== true && (minds || e.kind !== "mind"));
   const earlier: Row[] = page.from > 0 ? [{ $: "Cap", text: page.loading ? "Loading…" : "", earlier: true }] : [];
-  const rows = log.flatMap((e, k) => [...(minds ? mind_rows(e) : []), ...sent_rows(e.id !== undefined && sub?.sent.includes(e.id) === true, whole_rows(e.id ?? null, e, log[k - 1]))]);
-  return [...earlier, ...view_lines(rows), ...(page.done && page.log !== null ? [Cap("Done: its report is in the chat that spawned it.")] : [])];
+  const rows = log.flatMap((e, k) => [
+    ...(e.id === undefined ? [] : aside_list_rows(page.asides.get(e.id), minds)),
+    ...(minds ? mind_rows(e) : []),
+    ...sent_rows(e.id !== undefined && sub?.sent.includes(e.id) === true, whole_rows(e.id ?? null, e, log[k - 1])),
+  ]);
+  const end = all.reduce((n, e) => (e.id === undefined ? n : Math.max(n, e.id + 1)), page.from);
+  return [...earlier, ...view_lines(rows), ...aside_list_rows(page.asides.get(end), minds), ...(page.done && page.log !== null ? [Cap("Done: its report is in the chat that spawned it.")] : [])];
 }
 
 // each tool call and its result are one line that opens in place (#121);
@@ -1577,12 +1611,10 @@ function mind_rows(entry: Entry): Row[] {
 }
 
 // the app's notes and unclaimed thinking that came before message at (#223, #277)
-function aside_rows(v: View, at: number): Row[] {
-  const items = v.asides.get(at);
+function aside_list_rows(items: Aside[] | undefined, shown: boolean): Row[] {
   if (items === undefined) {
     return [];
   }
-  const shown = v.thinking !== false;
   const cache = shown ? ASIDES : ASIDES_NOMIND;
   const cached = cache.get(items);
   if (cached !== undefined) {
@@ -1592,6 +1624,10 @@ function aside_rows(v: View, at: number): Row[] {
   const rows = list.flatMap((a) => entry_rows(null, a.kind, a.text));
   cache.set(items, rows);
   return rows;
+}
+
+function aside_rows(v: View, at: number): Row[] {
+  return aside_list_rows(v.asides.get(at), v.thinking !== false);
 }
 
 function whole_rows(id: number | null, entry: Entry, before: Entry | undefined): Row[] {

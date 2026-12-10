@@ -493,7 +493,13 @@ export namespace Agy {
           fail_why = off.say;
           return { text: off.say, why: off.why, stop: "down", off: true, acted: acted.v, until: off.until, limits: off.limits, cap: "usage" };
         }
-        seen = [];
+        if (signal.aborted) {
+          return {};
+        }
+        if (seen.length > 0) {
+          Agent.fail(got.limit.why || "limit", seen, "limit").entries.forEach((e) => on({ $: "Entry", ...e }));
+          seen = [];
+        }
       }
     } catch (err) {
       fail_why = err_why(err);
@@ -773,7 +779,7 @@ export namespace Agy {
         Agy.flush(t);
         return { ok: true, text: t.replies.join("\n\n") };
       }
-      return stopped === "cancelled" ? {} : { text: "Antigravity CLI stopped: " + text_of(stopped, "no reason given"), why: "stopReason " + text_of(stopped), stop: "down" };
+      return stopped === "cancelled" && (why === "stop" || signal.aborted) ? {} : { text: "Antigravity CLI stopped: " + text_of(stopped, "no reason given"), why: "stopReason " + text_of(stopped), stop: "down" };
     } catch (err) {
       if (why === "stop") {
         return {};
@@ -793,7 +799,7 @@ export namespace Agy {
       if (draining_job.p !== null) {
         await draining_job.p;
       }
-      if (t.held !== "" && t.quota === null && Agy.quota_warning(t.held) === null) {
+      if (!signal.aborted && why !== "stop" && t.held !== "" && t.quota === null && Agy.quota_warning(t.held) === null) {
         const held = t.held;
         t.held = "";
         Agy.emit_text(t, held);

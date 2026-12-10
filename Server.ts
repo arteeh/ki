@@ -821,7 +821,7 @@ namespace Chat {
 
   // the app's notes are for the chat page only (#223)
   export function noted(chat: Chat, run: Talk, text: string): void {
-    Chat.behind(chat, run, () => (run === chat.main ? Chat.aside(chat, text) : Chat.sub_put(chat, run, { kind: "note", text, aside: true }, false)), { kind: "note", text });
+    Chat.behind(chat, run, () => (run === chat.main ? Chat.aside(chat, text) : Chat.sub_aside(chat, run, text, "note")), { kind: "note", text });
   }
 
   export function aside(chat: Chat, text: string, kind: "note" | "mind" = "note"): void {
@@ -832,8 +832,14 @@ namespace Chat {
     chat.socks.forEach((sock) => Chat.noted_to(chat, sock, [at]));
   }
 
+  export function sub_aside(chat: Chat, run: Talk, text: string, kind: "note" | "mind" = "note"): void {
+    const at = Memory.agent_note(chat.mem, run.name, text, kind);
+    const items = Memory.agent_notes(chat.mem, run.name).get(at) ?? [{ kind, text }];
+    Chat.all(chat, { $: "know", agent: run.name, notes: { [at]: items } });
+  }
+
   export function minded(chat: Chat, run: Talk, text: string): void {
-    Chat.behind(chat, run, () => (run === chat.main ? Chat.aside(chat, text, "mind") : Chat.sub_put(chat, run, { kind: "mind", text, aside: true }, false)), { kind: "mind", text });
+    Chat.behind(chat, run, () => (run === chat.main ? Chat.aside(chat, text, "mind") : Chat.sub_aside(chat, run, text, "mind")), { kind: "mind", text });
   }
 
   export function mind_keep(chat: Chat, run: Talk): void {
@@ -1397,8 +1403,8 @@ namespace Chat {
   }
 
   export function sub_put(chat: Chat, run: Talk, msg: Log, sent: boolean): Msg {
-    const { kind, text, of, tool, result, mind, aside } = msg;
-    const root = Memory.agent_push(chat.mem, run.name, kind, text, { of, tool, result, mind, aside });
+    const { kind, text, of, tool, result, mind } = msg;
+    const root = Memory.agent_push(chat.mem, run.name, kind, text, { of, tool, result, mind });
     const sub = chat.subs.get(run.name);
     if (sub !== undefined) {
       sub.bytes += Chat.sub_bytes(root);
@@ -2120,7 +2126,10 @@ namespace Chat {
         const before = asked ?? log?.length ?? 0;
         const from = Math.max(0, before - SHOWN);
         const entries = (log ?? []).slice(from, before).map((root) => ({ id: root.i, kind: root.kind, ...Memory.shown_of(root), date: root.date, of: root.of, tool: root.tool, mind: root.mind, ...(Sub.old_role(root) === null ? {} : { role: true as const }) }));
-        Chat.send(sock, { $: "agent", name, found: log !== null, from, before: asked, entries, done: !chat.subs.has(name), how: Chat.sub_how(chat, name, log) });
+        const all_notes = log === null ? new Map<number, Aside[]>() : Memory.agent_notes(chat.mem, name);
+        const end = asked === undefined ? log?.length ?? 0 : before - 1;
+        const notes = Object.fromEntries([...all_notes].filter(([at]) => at >= from && at <= end));
+        Chat.send(sock, { $: "agent", name, found: log !== null, from, before: asked, entries, ...(Object.keys(notes).length > 0 ? { notes } : {}), done: !chat.subs.has(name), how: Chat.sub_how(chat, name, log) });
         if (asked === undefined) {
           Chat.send(sock, { $: "live", agent: name, live: chat.subs.get(name)?.run.live ?? [] });
         }

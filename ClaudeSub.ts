@@ -443,7 +443,13 @@ export namespace ClaudeSub {
           fail_why = off.say;
           return ClaudeSub.off(ask, off, acted.v, got.limit.usage ? "usage" : "rate");
         }
-        seen = [];
+        if (signal.aborted) {
+          return {};
+        }
+        if (seen.length > 0) {
+          Agent.fail(got.limit.text || "limit", seen, "limit").entries.forEach((e) => on({ $: "Entry", ...e }));
+          seen = [];
+        }
       }
       return {};
     } catch (err) {

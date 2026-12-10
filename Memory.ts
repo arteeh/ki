@@ -2001,12 +2001,35 @@ export namespace Memory {
     return name;
   }
 
-  export function agent_push(mem: Memory, name: string, kind: Kind, text: string, pair: Pair & { mind?: string; aside?: true } = {}): Root {
+  export function agent_push(mem: Memory, name: string, kind: Kind, text: string, pair: Pair & { mind?: string } = {}): Root {
     const n = AGENT_LOGS.get(mem.dir + name) ?? Memory.agent(mem, name)?.length ?? 0;
     const root = Memory.root(n, { kind, text, ...pair });
     Memory.append(mem.dir + AGENTS + name + ".jsonl", [JSON.stringify(root)]);
     AGENT_LOGS.set(mem.dir + name, n + 1);
     return root;
+  }
+
+  export function agent_note(mem: Memory, name: string, text: string, kind: "note" | "mind" = "note"): number {
+    const at = AGENT_LOGS.get(mem.dir + name) ?? Memory.agent(mem, name)?.length ?? 0;
+    if (/^[A-Za-z]+$/.test(name)) {
+      Memory.append(mem.dir + AGENTS + name + ".notes.jsonl", [JSON.stringify(kind === "mind" ? { at, kind, text } : { at, text })]);
+    }
+    return at;
+  }
+
+  export function agent_notes(mem: Memory, name: string): Map<number, Aside[]> {
+    const notes = new Map<number, Aside[]>();
+    const file = mem.dir + AGENTS + name + ".notes.jsonl";
+    if (!/^[A-Za-z]+$/.test(name) || !fs.existsSync(file)) {
+      return notes;
+    }
+    for (const note of Memory.lines(file)) {
+      const [at, text, kind] = [get(note, "at"), get(note, "text"), get(note, "kind")];
+      if (typeof at === "number" && typeof text === "string") {
+        notes.set(at, [...(notes.get(at) ?? []), { kind: kind === "mind" ? "mind" : "note", text }]);
+      }
+    }
+    return notes;
   }
 
   // the subagents whose log file was last written to before `before`
