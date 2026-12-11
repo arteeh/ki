@@ -67,32 +67,9 @@ Back up `~/.ki` first if you may want your chat back. Run `ki device stop` and `
 Q&A
 ---
 
-**Can Ki use my screen?**
+**How can I let Ki use my screen?**
 
-Not by itself: ask Ki to add a computer-use MCP server, such as [cua-driver](https://github.com/trycua/cua/tree/main/libs/cua-driver), to the device whose screen it should use.
-
-**I don't trust its unlimited tool calling. Can I sandbox Ki?**
-
-Yes, with [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/). Run `ki device` inside the sandbox and on no other computer, pointed at your server outside it (`http://host.docker.internal:8788` if it runs on the same PC), and let the sandbox reach it: `sbx policy allow network localhost:8788`. That device's MCP servers run in the sandbox too.
-
-**I don't trust its unlimited tool calling. Can I make it ask for permission on tool calls?**
-
-You enjoy pressing enter?
-
-**How can I reach Ki from outside my home network?**
-
-With Tailscale: ask your agent to set up Tailscale Serve on HTTPS port 443, pointing at `http://127.0.0.1:8788`. Only your own Tailscale devices can reach it, not the whole internet.
-
-**How can I give Ki administrator rights?**
-
-- Linux: set up passwordless sudo (run `sudo visudo` and then add the line `your_username ALL=(ALL) NOPASSWD: ALL`).
-- Windows: run `sudo ki device -d` and be sure to enable the sudo option in settings when it prompts you.
-
-Be aware of the risks. Your agent will have the power to break your computer, and potential vulnerabilities in Ki will leave your devices more exposed.
-
-**Can others use my server?**
-
-No: a server has one owner. Anthropic and OpenAI don't allow sharing a subscription.
+Not by itself: ask Ki to install a computer-use tool (and skill), such as [cua-driver](https://cua.ai/cua-driver), to the device whose screen it should use.
 
 **How can I let Ki browse the internet?**
 
@@ -105,6 +82,29 @@ playwright-cli install --skills agents --global
 ```
 
 Then add this line to the agent's system prompt (click the agent's name in the header): `Use playwright-cli (open --browser=chromium) to view and interact with websites.`
+
+**How can I reach Ki from outside my home network?**
+
+With Tailscale: ask your agent to set up Tailscale Serve on HTTPS port 443, pointing at `http://127.0.0.1:8788`. Only your own Tailscale devices can reach it, not the whole internet.
+
+**I don't trust its unlimited tool calling. Can I sandbox Ki?**
+
+Yes, with [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/). Run `ki device` inside the sandbox and on no other computer, pointed at your server outside it (`http://host.docker.internal:8788` if it runs on the same PC), and let the sandbox reach it: `sbx policy allow network localhost:8788`. That device's MCP servers run in the sandbox too.
+
+**I don't trust its unlimited tool calling. Can I make it ask for permission on tool calls?**
+
+You enjoy pressing enter?
+
+**How can I give Ki administrator rights?**
+
+- Linux: set up passwordless sudo (run `sudo visudo` and then add the line `your_username ALL=(ALL) NOPASSWD: ALL`).
+- Windows: run `sudo ki device -d` and be sure to enable the sudo option in settings when it prompts you.
+
+Be aware of the risks. Your agent will have the power to break your computer, and potential vulnerabilities in Ki will leave your devices more exposed.
+
+**Can others use my server?**
+
+No: a server has one owner. Anthropic and OpenAI don't allow sharing a subscription.
 
 **Coming from UniiChat?**
 
