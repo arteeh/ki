@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "build": "bun Build.ts",
-    "web": "bun build web/src/main.ts --outfile web/app.js --target browser",
+    "web": "bun build web/src/main.ts --outfile web/app.js --target browser && bun build web/src/model.ts --outfile web/model.js --target browser --minify",
     "check": "tsc && bun --bun eslint && knip"
   },
   "dependencies": {
@@ -11,9 +11,11 @@
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
+    "@types/three": "0.187.0",
     "@typescript/native": "npm:typescript@7.0.2",
     "eslint": "10.16.0",
     "knip": "6.55.0",
+    "three": "0.187.0",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.75.0"
   }

@@ -110,7 +110,7 @@ const WAIT = 60;
 export const TOOLS: Spec[] = [
   spec("shell", "Run command via $SHELL -c (fresh shell; merged stdout+stderr; >" + CAP + " chars truncated to head+tail with log path). Waits `timeout` s (set higher for long builds/tests), else moves to background job (returns partial output, pid, log path; reports back as \"[Job id]\"). Detach (& with own log) only daemons that never exit.", { command: STR, timeout: { type: "integer", minimum: TIMEOUT_MIN, description: "Seconds to wait (default " + WAIT + ") before backgrounding." } }, ["command"]),
   spec("view_media", "Inspect an image (png, jpeg, gif first frame, webp), or a video, audio, or PDF file supported by your model.", { path: STR, max_side: { ...INT, description: "Max side in px (images only; default " + FIT + ")." } }, ["path"]),
-  spec("upload", "Upload device files to the chat media store; include the returned markdown line(s) in your reply to display or link them.", { paths: { type: "array", items: STR, minItems: 1 } }, ["paths"]),
+  spec("upload", "Upload device files (images, video, audio, HTML, 3D models .glb/.stl, or other files) to the chat media store; include the returned markdown line(s) in your reply to display or link them.", { paths: { type: "array", items: STR, minItems: 1 } }, ["paths"]),
   spec("download", "Download a file from the chat media store (/media/... URL) to a device (defaults to the agent's scratch folder).", { url: STR, path: STR }, ["url"]),
 ];
 

@@ -587,6 +587,14 @@ function chip_html(url: string, name: string, store: View.StoreUrl): string {
   return `<a class="file" href="${esc(url)}" download="${esc(file)}" title="Download ${esc(file)}"><span class="ic">📎</span><span class="fname">${esc(shown)}</span><small data-of="${esc(url)}"></small></a>`;
 }
 
+function model_html(url: string, label: string, title: string): string {
+  const fallback = url.slice(url.lastIndexOf("/") + 1);
+  const name = View.media_name(label) || fallback;
+  const tip = title === "" ? "" : ` title="${esc(title)}"`;
+  const k = esc(url);
+  return `<span class="media model" data-src="${k}" data-name="${esc(name)}"${tip}><span class="model-stage" role="img" aria-label="${esc(name)}"></span><span class="model-bar"><button class="model-btn model-reset" type="button" title="Reset view" aria-label="Reset view" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button><a class="model-btn model-dl" href="${k}" download="${esc(name)}" title="Download ${esc(name)}" aria-label="Download ${esc(name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg></a></span><span class="model-note" hidden></span></span>`;
+}
+
 // linked: whether names may become links, not in a link already; glued:
 // whether a letter is shown right before and after the spans, so a name
 // in "x**Coder**" or "**Coder**s" is no whole word
@@ -665,6 +673,7 @@ function span_html(s: Md.Span, linked: boolean, glued: [boolean, boolean], cmds:
         : kind === "video" ? `<video class="media" src="${k}"${title} controls preload="metadata"></video>`
         : kind === "audio" ? `<audio class="media" src="${k}"${title} controls preload="metadata"></audio>`
         : kind === "html" ? `<iframe class="media page" src="${k}" title="${esc(s.t || s.x)}" sandbox="allow-same-origin allow-popups" loading="lazy"></iframe>`
+        : kind === "model" ? model_html(s.k, s.x, s.t)
         : store !== null ? chip_html(s.k, s.x, store)
         : `<a href="${k}"${title} target="_blank" rel="noopener">${esc(s.x || s.k)}</a>`;
     }

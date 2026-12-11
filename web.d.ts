@@ -7,6 +7,7 @@ declare module "*.png" { const path: string; export default path; }
 declare module "*.webmanifest" { const path: string; export default path; }
 declare module "*/sw.js" { const path: string; export default path; }
 declare module "*/app.js" { const path: string; export default path; }
+declare module "*/model.js" { const path: string; export default path; }
 declare module "*/index.html" { const path: string; export default path; }
 declare module "*.css" { const path: string; export default path; }
 declare module "*.svg" { const path: string; export default path; }

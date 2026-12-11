@@ -3,7 +3,7 @@ import tseslint from "typescript-eslint";
 
 export default defineConfig(
   // generated: the page's script (bun run web), Codex's protocol types (release/harnesses.js)
-  { ignores: ["web/app.js", "CodexTypes.ts"] },
+  { ignores: ["web/app.js", "web/model.js", "CodexTypes.ts"] },
   tseslint.configs.strictTypeChecked,
   { languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } } },
   {

@@ -30,6 +30,7 @@ export const MEDIA: ReadonlyMap<string, string> = new Map([
   ["mp4", "video/mp4"], ["webm", "video/webm"], ["mov", "video/quicktime"],
   ["mp3", "audio/mpeg"], ["m4a", "audio/mp4"], ["aac", "audio/aac"], ["ogg", "audio/ogg"], ["opus", "audio/ogg"], ["wav", "audio/wav"], ["weba", "audio/webm"],
   ["html", "text/html"],
+  ["glb", "model/gltf-binary"], ["stl", "model/stl"],
 ]);
 export const MEDIA_AS: ReadonlyMap<string, string> = new Map([["jpg", "jpeg"], ["m4v", "mp4"], ["oga", "ogg"], ["htm", "html"]]);
 const MEDIA_URL = /\/media\/(?:[a-z0-9]{1,16}\/)?[0-9a-f]{16}\.[a-z0-9]{1,10}(?:\?name=[A-Za-z0-9._~%-]+)?(?=\))/y;

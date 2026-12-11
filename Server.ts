@@ -36,6 +36,7 @@ import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
 import hello_md from "./prompts/hello.md" with { type: "text" };
 import app_js from "./web/app.js" with { type: "file" };
+import model_js from "./web/model.js" with { type: "file" };
 import index_html from "./web/index.html" with { type: "file" };
 import mark_svg from "./web/mark.svg" with { type: "file" };
 import style_css from "./web/style.css" with { type: "file" };
@@ -191,6 +192,7 @@ const WEB: Record<string, string> = {
   "/"               : PAGE,
   "/account"        : PAGE,
   "/app.js"         : app_js,
+  "/model.js"       : model_js,
   "/apple-touch-icon.png": icon_apple,
   "/badge.png"      : badge,
   "/favicon.svg"    : mark_svg,
@@ -212,7 +214,7 @@ Object.assign(WEB, HEADS);
 // an agent's pages: /a/<id>, /a/<id>/edit, /a/<id>/s/<Name> (a subagent's chat)
 const AGENT_PAGE = /^\/a\/[a-z0-9]{1,16}(\/edit|\/s\/[A-Za-z]{2,40})?$/;
 
-const HASHED_INTO_BUILD = [app_js, style_css, PAGE, sw_js, manifest];
+const HASHED_INTO_BUILD = [app_js, model_js, style_css, PAGE, sw_js, manifest];
 const BUILD      = Bun.hash(HASHED_INTO_BUILD.map((f) => fs.readFileSync(f, "utf8")).join("\0")).toString(36);
 const INDEX      = fs.readFileSync(PAGE, "utf8").replace("<html ", `<html data-build="${BUILD}" `);
 const WORKER     = fs.readFileSync(sw_js, "utf8").replace("{build}", BUILD);
@@ -3171,6 +3173,9 @@ namespace Main {
     }
     if (type === "image/svg+xml") {
       headers["content-security-policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+    }
+    if (type === "model/gltf-binary" || type === "model/stl") {
+      headers["content-security-policy"] = "default-src 'none'; sandbox";
     }
     if (type === "text/html") {
       headers["content-security-policy"] = PAGE_CSP;

@@ -855,6 +855,24 @@ function left(ev: FocusEvent): void {
 }
 
 
+type ModelMod = typeof import("./model.ts");
+let MODEL_MOD: Promise<ModelMod> | null = null;
+let MODEL_ON = false;
+
+function models(): void {
+  const has = document.querySelector("#log .media.model") !== null;
+  if (!has && !MODEL_ON) {
+    return;
+  }
+  MODEL_ON = true;
+  const url = "/model.js";
+  MODEL_MOD ??= (import(url) as Promise<ModelMod>).catch((err: unknown) => {
+    MODEL_MOD = null;
+    throw err;
+  });
+  void MODEL_MOD.then((mod) => mod.sync(LOG)).catch(() => {});
+}
+
 const FRAMED = new WeakSet<HTMLIFrameElement>();
 
 function frames(all = false): void {
@@ -1549,6 +1567,9 @@ function nodes_set(was: Element, now: Element): void {
         y.data.startsWith(x.data) ? x.appendData(y.data.slice(x.data.length)) : (x.data = y.data);
       }
     } else if (x instanceof Element && y instanceof Element && x.tagName === y.tagName) {
+      if (x.matches(".media.model") && x.getAttribute("data-src") === y.getAttribute("data-src") && x.getAttribute("data-name") === y.getAttribute("data-name")) {
+        return;
+      }
       attrs_set(x, y);
       nodes_set(x, y);
       MARKUP.delete(x);
@@ -1646,6 +1667,7 @@ function paint(): void {
   Box.box_sizes($("#log .tail"));
   $("#log").classList.toggle("still", v.on !== v.agent);
   frames();
+  models();
   pick_place();
   const back = RENEW.back === null ? null : document.querySelector<HTMLElement>(`#log [data-a="${RENEW.back.a}"]`);
   if (back !== null && RENEW.back !== null) {
