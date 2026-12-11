@@ -36,8 +36,6 @@ export type Plan = { sessions: Session[]; picked: Session[]; msgs: number; first
 
 type Node = { bytes: number; depth: number };
 
-
-
 const COMPACTION_MICRO_USD_FIT = { base: 187, per_source_doubling: 735, per_summary_under: 628 };
 
 const PIECE_KEPT_AS_BLOB = 2 ** 20;

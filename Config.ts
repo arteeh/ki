@@ -344,7 +344,10 @@ export function config_make(file: Record<string, unknown>): Made {
   offer.profiles = active;
   const comp = config_compactor(config_value(file, "compactor"), offer, full, names);
   const summary_bytes = config_int("summary_bytes", config_value(file, "summary_bytes"), 128, 4096);
-  const summary_max_bytes = config_int("summary_max_bytes", config_value(file, "summary_max_bytes"), summary_bytes, 8192);
+  const summary_max_bytes = config_int("summary_max_bytes", config_value(file, "summary_max_bytes"), 128, 8192);
+  if (summary_max_bytes < summary_bytes) {
+    throw new Error("config: summary_max_bytes must be at least summary_bytes (" + summary_bytes + "), not " + summary_max_bytes);
+  }
   return {
     offer,
     zdr,

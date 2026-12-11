@@ -1780,7 +1780,7 @@ namespace Chat {
         const from = m.from === undefined ? undefined : Main.chats.get(m.from);
         const root = from === undefined || m.copy === undefined ? null : Memory.message(from.mem, m.copy);
         const line = from === undefined || root === null ? null : Memory.node(from.mem, { l: 0, i: Memory.leaf_of(from.mem, root.i) }) ?? Memory.cut(Memory.show(root));
-        Memory.fill(chat.mem, at, line === null ? m.text : m.text + " " + Memory.flat(line));
+        Memory.fill(chat.mem, at, Memory.flat(line === null ? m.text : m.text + " " + line));
       }
     }
   }

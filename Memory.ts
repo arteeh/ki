@@ -1266,8 +1266,9 @@ export namespace Memory {
         Memory.store(mem, one);
         stored = true;
       } else {
-        if (stored) {
-          Memory.fit(mem, false, Math.min(Memory.ctx(one.l, one.i), Memory.first(mem, Memory.side(mem, one.l, one.i))));
+        const upto = Math.min(Memory.ctx(one.l, one.i), Memory.first(mem, Memory.side(mem, one.l, one.i)));
+        if (stored || Memory.end(mem.seen) < upto) {
+          Memory.fit(mem, false, upto);
         }
         Memory.job(mem, one.l, one.i, one.text);
         return;
@@ -1367,12 +1368,12 @@ export namespace Memory {
     });
   }
 
-  // a message's line, made in another memory (a tag on it may go over NODE)
+  // a message's line, made in another memory
   export function fill(mem: Memory, i: number, text: string): void {
     if (mem.done || Memory.built(mem, 0, i) || Memory.leaf_root(mem, i) === null) {
       return;
     }
-    Memory.store(mem, { l: 0, i, text });
+    Memory.store(mem, { l: 0, i, text: Memory.cut(text) });
     Memory.fit(mem);
     Memory.pump(mem);
   }
@@ -1503,7 +1504,7 @@ export namespace Memory {
     if (rest === "") {
       return head;
     }
-    if (/^\s/.test(rest)) {
+    if (/^\s/.test(rest) || /\s$/.test(head)) {
       return head.trimEnd();
     }
     const space = head.search(/\s+\S+$/);
@@ -1526,18 +1527,7 @@ export namespace Memory {
   export function fit(mem: Memory, next = false, upto?: number): void {
     const gone: Part[] = [];
     let changed = false;
-    mem.view.high = config.MEMORY_CONTEXT;
-    mem.seen.high = config.COMPACTOR_CONTEXT;
-    Memory.reach(mem, mem.view, mem.leaves.length);
-    const seen_to = upto ?? (() => {
-      const upcoming = Memory.next(mem);
-      return upcoming === null ? mem.leaves.length : Math.min(Memory.ctx(upcoming.l, upcoming.i), Memory.first(mem, Memory.side(mem, upcoming.l, upcoming.i)));
-    })();
-    Memory.reach(mem, mem.seen, Math.min(mem.leaves.length, seen_to));
-    for (const view of [mem.view, mem.seen]) {
-      if (view === mem.view && (mem.talk !== null || mem.talk_was !== null)) {
-        continue;
-      }
+    const shrink = (view: View): void => {
       const [parts, batch] = [view.parts.length, view.batch];
       if (view.size > view.high || (next && view.batch)) {
         const merged = Memory.merge(mem, view);
@@ -1548,7 +1538,19 @@ export namespace Memory {
         view.batch = view.size > view.high / 2;
       }
       changed ||= view.parts.length !== parts || view.batch !== batch;
+    };
+    mem.view.high = config.MEMORY_CONTEXT;
+    mem.seen.high = config.COMPACTOR_CONTEXT;
+    Memory.reach(mem, mem.view, mem.leaves.length);
+    if (mem.talk === null && mem.talk_was === null) {
+      shrink(mem.view);
     }
+    const seen_to = upto ?? (() => {
+      const upcoming = Memory.next(mem);
+      return upcoming === null ? mem.leaves.length : Math.min(Memory.ctx(upcoming.l, upcoming.i), Memory.first(mem, Memory.side(mem, upcoming.l, upcoming.i)));
+    })();
+    Memory.reach(mem, mem.seen, Math.min(mem.leaves.length, seen_to));
+    shrink(mem.seen);
     gone.filter((part) => !Memory.held(mem, part)).forEach((part) => mem.nodes.delete(Memory.slot(part.l, part.i)));
     if (changed) {
       Memory.save(mem);
