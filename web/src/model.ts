@@ -661,6 +661,7 @@ async function load_object(src: string, signal: AbortSignal): Promise<THREE.Obje
       geo.dispose();
       throw new Error("Invalid or empty STL mesh.");
     }
+    geo.rotateX(-Math.PI / 2);
     if (needs_normals(geo)) {
       geo.computeVertexNormals();
     }
