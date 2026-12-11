@@ -1167,7 +1167,7 @@ namespace Chat {
       spawn   : (tasks) => Chat.spawn(chat, tasks),
       tell    : (name, text) => Promise.resolve(Chat.tell(chat, name, text)),
       stop    : (name, why) => Chat.sub_stop(chat, name, Chat.name(chat) || "Ki", why),
-      working : () => [...chat.subs.values()].filter((s) => s.run.busy).map((s) => s.name + " (" + Chat.sub_doing(s) + ")"),
+      working : () => [...chat.subs.values()].filter(Chat.sub_alive).map((s) => s.name + " (" + Chat.sub_doing(s) + ")"),
       show    : (name) => (chat.subs.has(name) || Memory.agent(chat.mem, name) !== null ? Memory.agent_show(chat.mem, name) : null),
     };
   }
@@ -1248,11 +1248,11 @@ namespace Chat {
     // a name no other agent's subagent has, now or before: it keys the
     // seat at the tools, the jobs' reports and the scratch folder
     const it = name ?? Memory.agent_new(chat.mem, (n) => [...Main.chats.values()].some((c) => c.subs.has(n) || Memory.agent(c.mem, n) !== null));
-    const sub: Sub<Msg> = { name: it, role, pick: Memory.agent_pick(chat.mem, it), task, view, replies: [], why: null, run: Run.make<Told, Msg>(it, Chat.sub_kind(chat, () => sub)), doing: "starting", at: Date.now(), used: {}, bytes: 0, told: false };
+    const sub: Sub<Msg> = { name: it, role, pick: Memory.agent_pick(chat.mem, it), task, view, replies: [], why: null, run: Run.make<Told, Msg>(it, Chat.sub_kind(chat, () => sub)), doing: "starting", at: Date.now(), used: {}, bytes: 0, told: false, waiting: false, failed: false };
     sub.bytes = (Memory.agent(chat.mem, it) ?? []).reduce((n, root) => n + Chat.sub_bytes(root), 0);
     chat.subs.set(it, sub);
     // a job's report reaches it while it runs, else its spawner
-    const report = (text: string) => (sub.run.busy && sub.why === null ? void Run.take(sub.run, { text, imgs: [] }) : Chat.report(chat, text.replace("] ", "] " + it + "'s job, "), true));
+    const report = (text: string) => (Chat.sub_alive(sub) ? void Run.take(sub.run, { text, imgs: [] }) : Chat.report(chat, text.replace("] ", "] " + it + "'s job, "), true));
     const seat: Seat = { mem: chat.mem, note: (text) => Chat.noted(chat, sub.run, text), report, timed: () => {}, message: () => Promise.resolve({ text: "A subagent messages no one.", fail: true }), subs: null, mcp };
     chat.tools.seats.set(it, seat);
     if (name === null) {
@@ -1282,7 +1282,17 @@ namespace Chat {
   export function sub_kind(chat: Chat, sub: () => Sub<Msg>): Run<Told, Msg>["kind"] {
     return {
       pick   : () => Chat.sub_pick(chat, sub()),
-      begin  : () => Tools.hold(chat.tools, sub().name),
+      begin  : () => {
+        const s = sub();
+        if (s.waiting) {
+          s.waiting = false;
+          s.doing = "thinking";
+          s.at = Date.now();
+          Main.team_soon();
+        }
+        s.failed = false;
+        Tools.hold(chat.tools, s.name);
+      },
       log    : (run, say) => {
         if (say.starts !== undefined) {
           return { id: say.starts, end: say.starts, note: say.text };
@@ -1301,17 +1311,25 @@ namespace Chat {
         Chat.change(chat);
         Main.team_soon();
       },
-      again  : () => false,
+      again  : () => {
+        const s = sub();
+        return s.why === null && !s.failed && !s.run.halt.signal.aborted;
+      },
       ask    : (_, take) => Chat.sub_ask(chat, sub(), take()),
       ended  : (_, end) => {
-        Sub.ended(sub(), end);
+        const s = sub();
+        s.failed = !end.ok;
+        Sub.ended(s, end);
         return end.ok;
       },
       failed : (_, why) => {
-        sub().replies.push("failed: " + why);
+        const s = sub();
+        s.waiting = false;
+        s.failed = true;
+        s.replies.push("failed: " + why);
       },
       ending : () => Tools.free(chat.tools, sub().name),
-      finish : (run) => Chat.sub_done(chat, sub(), !run.halt.signal.aborted),
+      finish : (run) => Chat.sub_finish(chat, sub(), run),
       parked : () => false,
       on     : (_, ev) => Chat.sub_on(chat, sub(), ev),
       change : () => Chat.change(chat),
@@ -1440,15 +1458,43 @@ namespace Chat {
     }
   }
 
-  // it reported: done, never woken again
-  export function sub_done(chat: Chat, sub: Sub<Msg>, take: boolean): void {
+  export function sub_alive(sub: Sub<Msg>): boolean {
+    return sub.why === null && (sub.run.busy || sub.waiting);
+  }
+
+  export function sub_finish(chat: Chat, sub: Sub<Msg>, run: Run<Told, Msg>): void {
     if (chat.subs.get(sub.name) !== sub) {
       return;
     }
+    if (sub.why === null && !run.halt.signal.aborted && !sub.failed) {
+      if (run.wait.length > 0 || run.queue.length > 0) {
+        return;
+      }
+      const jobs = Tools.bg(chat.tools, (a) => a === sub.name);
+      if (jobs.length > 0) {
+        sub.waiting = true;
+        sub.doing = "waiting on " + jobs.map((j) => j.id).join(", ");
+        sub.at = Date.now();
+        Main.team_soon();
+        Chat.change(chat);
+        return;
+      }
+    }
+    Chat.sub_done(chat, sub, !run.halt.signal.aborted);
+  }
+
+  // it reported: done, never woken again
+  export function sub_done(chat: Chat, sub: Sub<Msg>, take: boolean, sweep = true): void {
+    if (chat.subs.get(sub.name) !== sub) {
+      return;
+    }
+    sub.waiting = false;
     chat.subs.delete(sub.name);
     Tools.unseat(chat.tools, sub.name);
     chat.gone.set(sub.name, sub.why === null ? "finished" : "stopped");
-    void Chat.sub_sweep(chat, sub.name);
+    if (sweep) {
+      void Chat.sub_sweep(chat, sub.name);
+    }
     Chat.all(chat, { $: "agent", name: sub.name, found: true, from: 0, entries: [], done: true, end: true, how: Sub.how(sub.role, sub.pick) });
     Chat.report(chat, Sub.report(sub), take);
     Chat.change(chat);
@@ -1456,7 +1502,7 @@ namespace Chat {
 
   export function tell(chat: Chat, name: string, text: string): Done {
     const sub = chat.subs.get(name);
-    if (sub === undefined || !sub.run.busy || sub.why !== null) {
+    if (sub === undefined || !Chat.sub_alive(sub)) {
       return { text: Chat.sub_gone(chat, name, "; spawn a new one."), fail: true };
     }
     void Run.take(sub.run, { text, imgs: [] });
@@ -1480,8 +1526,11 @@ namespace Chat {
     const doing = last === undefined ? "" : " It was last at " + last.replace(/\s+/g, " ").slice(0, 300);
     sub.why = "Stopped by " + by + (why.trim() === "" ? "." : ": " + why.trim().replace(/\.?$/, ".")) + doing;
     if (!run.busy) {
-      Chat.sub_done(chat, sub, false);
-      return { text: "Stopped " + name + ".", fail: false };
+      sub.replies.push(sub.why);
+      Chat.sub_done(chat, sub, false, false);
+      const left = await Chat.sub_sweep(chat, name);
+      const runs = left.length === 0 ? "" : " Still running: " + left.join("; ") + ".";
+      return { text: "Stopped " + name + "." + runs, fail: left.length > 0 };
     }
     Run.stop(run, null);
     const ended = await Promise.race([run.going.then(() => true, () => true), Bun.sleep(HALT).then(() => false)]);
@@ -1542,7 +1591,7 @@ namespace Chat {
     }
     // a subagent's job reports to it while it runs, else to its spawner
     const sub = chat.subs.get(agent);
-    if (sub !== undefined && sub.run.busy && sub.why === null) {
+    if (sub !== undefined && Chat.sub_alive(sub)) {
       Chat.mark(chat, id, {});
       void Run.take(sub.run, { text, imgs: [] });
       return {};
@@ -1941,7 +1990,7 @@ namespace Chat {
   }
 
   export function running(chat: Chat): string[] {
-    return [...(chat.main.busy || chat.resume !== null ? [TURN] : []), ...[...chat.subs.values()].filter((s) => s.run.busy).map((s) => s.name)];
+    return [...(chat.main.busy || chat.resume !== null ? [TURN] : []), ...[...chat.subs.values()].filter(Chat.sub_alive).map((s) => s.name)];
   }
 
   export function interrupt(chat: Chat, why: string | null): void {
@@ -1957,7 +2006,15 @@ namespace Chat {
   }
 
   export function stop(chat: Chat, why: string | null): void {
-    chat.subs.forEach((sub) => Run.stop(sub.run, null));
+    [...chat.subs.values()].forEach((sub) => {
+      if (sub.run.busy) {
+        Run.stop(sub.run, null);
+      } else if (sub.waiting) {
+        sub.why = why ?? "Stopped.";
+        sub.replies.push(sub.why);
+        Chat.sub_done(chat, sub, false);
+      }
+    });
     const turn = chat.main.busy && !chat.main.halt.signal.aborted;
     Run.stop(chat.main, turn ? why : null);
     if (!turn) {
@@ -3266,7 +3323,8 @@ namespace Main {
         } catch (err) {
           console.error("ki: " + err_stack(err));
         }
-        Chat.stop(chat, null);
+        chat.subs.forEach((sub) => Run.stop(sub.run, null));
+        Run.stop(chat.main, null);
         Memory.stop(chat.mem);
       });
     });

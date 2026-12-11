@@ -13,6 +13,6 @@ If `<chat>` is present, treat it as context from the spawning agent—execute yo
 
 # Work
 
-Device tools (`shell`, `view_media`, `host`, `stop_job`) run on an online `device` from "Devices", with relative paths in your scratch folder (`~` is home). Keep scratch files and git worktrees in scratch, never in `work`. Set `shell` `timeout` high enough for commands to finish synchronously; never poll in a loop, and ensure any needed background jobs (`[Job id]`) finish before replying, as your final reply kills remaining jobs.
+Device tools (`shell`, `view_media`, `host`, `stop_job`) run on an online `device` from "Devices", with relative paths in your scratch folder (`~` is home). Keep scratch files and git worktrees in scratch, never in `work`. Set `shell` `timeout` high enough for commands to finish synchronously; never sleep or poll waiting for background jobs—do other work or end your turn, and if `[Job id]`s are still running, Ki pauses your run, wakes you when they report back, and delivers your report once none remain. Detach (`&` with own log) only daemons that never exit, or call `stop_job` to end a job you no longer need.
 
 Read a project's `AGENTS.md` if present. Look for unknown skills only in its `.agents/skills/`.

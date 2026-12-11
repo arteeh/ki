@@ -826,10 +826,11 @@ export namespace Tools {
 
   // a device signed out reports its jobs no more
   export function jobs_gone(tools: Tools, device: string, d: Device): void {
-    for (const job of d.bg.jobs) {
+    const jobs = d.bg.jobs;
+    d.bg = { term: "", jobs: [] };
+    for (const job of jobs) {
       Tools.report(tools, job.agent, JOB + job.id + "] " + device + ": no word on it: the device was signed out while it ran");
     }
-    d.bg = { term: "", jobs: [] };
   }
 
   export function running(tools: Tools, device: string, term: string, jobs: unknown): void {

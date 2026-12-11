@@ -368,9 +368,9 @@ export namespace Machine {
   // record till the server has it (reported)
   export async function job_end(t: Tracked, out: { text: () => string }): Promise<void> {
     const id = t.job.id;
-    JOBS.running.delete(id);
-    JOBS.changed();
     if (KILLED.delete(id)) {
+      JOBS.running.delete(id);
+      JOBS.changed();
       Machine.untrack(id);
       return;
     }
@@ -393,6 +393,8 @@ export namespace Machine {
       Machine.untrack(id, left === "none");
     }
     JOBS.ended(t.job, text, report.id, t.g.mark);
+    JOBS.running.delete(id);
+    JOBS.changed();
   }
 
   // the server has a job's report: its record goes, its log stays; while

@@ -42,6 +42,8 @@ export type Sub<M> = {
   used    : Record<string, Used>;
   bytes   : number;
   told    : boolean;
+  waiting : boolean;
+  failed  : boolean;
 };
 
 // how it runs or ran: its last pick, else what its spawn recorded
