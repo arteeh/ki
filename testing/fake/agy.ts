@@ -272,13 +272,16 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           continue;
         }
         if (name === "web_search") {
+          const fake_status = str(args._fake_status);
           const query = str(args.query) ?? "";
           const call = { toolCallId: callId, name: "search_web", args: { query }, kind: "search", title: JSON.stringify(query) + " on Web", rawInput: { query } };
           update(sessionId, { sessionUpdate: "tool_call", status: "in_progress", ...call });
-          await Bun.sleep(1000);
-          update(sessionId, { sessionUpdate: "tool_call_update", status: "completed", ...call });
-          history.push("search_web " + JSON.stringify({ query }), "searched " + query);
-          results.push("searched " + query);
+          await Bun.sleep(fake_status === undefined ? 1000 : 50);
+          if (fake_status !== "orphan") {
+            update(sessionId, { sessionUpdate: "tool_call_update", status: fake_status ?? "completed", ...call });
+          }
+          history.push("search_web " + JSON.stringify({ query }), fake_status ?? "searched " + query);
+          results.push(fake_status ?? "searched " + query);
           continue;
         }
         const fake_status = str(args._fake_status);
@@ -292,6 +295,14 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           }
           history.push(name + " " + JSON.stringify(clean_args), fake_status);
           results.push(fake_status);
+          await Bun.sleep(order.pace ?? 0);
+          continue;
+        }
+        if (!s.tools.includes(name)) {
+          const text = "Tool not found: " + call.name;
+          update(sessionId, { sessionUpdate: "tool_call_update", status: "failed", ...call, content: [{ type: "content", content: { type: "text", text } }] });
+          history.push(name + " " + JSON.stringify(clean_args), text);
+          results.push(text);
           await Bun.sleep(order.pace ?? 0);
           continue;
         }
@@ -356,6 +367,7 @@ async function call(m: Rpc): Promise<void> {
       const mcp_url = str(get(http, "url")) ?? "";
       const eager = list(get(get(get(p, "_meta"), "antigravity"), "eagerMcpServers")).map((v) => str(v) ?? "").filter((v) => v !== "");
       let preloaded: string[] = [];
+      // test toggle: touch ~/.gemini/skip-preload to simulate session/new skipping MCP preload
       if (mcp_url !== "" && !fs.existsSync(path.join(HOME, ".gemini", "skip-preload"))) {
         try {
           const timeout = AbortSignal.timeout(PRELOAD_MS);

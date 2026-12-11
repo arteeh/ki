@@ -1084,7 +1084,6 @@ export namespace Agy {
     for (const id of [...t.tools.keys()]) {
       t.tools.delete(id);
       t.on({ $: "Entry", kind: "echo", text: "error: " + why, of: id });
-      t.fresh();
     }
   }
 
@@ -1235,10 +1234,9 @@ export namespace Agy {
         const said = list(content).map((c) => text_of(get(get(c, "content"), "text"))).join("\n").trim() || text_of(get(u, "rawOutput")).trim();
         const handed = Agy.unhanded(t, said);
         const ok = status === "completed";
-        const fallback = search ? "Done. Google gives no details of what it found." : ok || status === "failed" ? "(no output shown)" : "tool call " + status;
+        const fallback = search && ok ? "Done. Google gives no details of what it found." : ok || status === "failed" ? "(no output shown)" : "tool call " + status;
         const text = handed.text !== "" ? handed.text : fallback;
         t.on({ $: "Entry", kind: "echo", text: (ok ? "" : "error: ") + text, of: id, ...(ok && handed.imgs.length > 0 ? { imgs: handed.imgs } : {}), ...(ok && handed.media.length > 0 ? { media: handed.media } : {}) });
-        t.fresh();
         if (t.tools.size === 0) {
           Agy.reset_step(t, true);
         }

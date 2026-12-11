@@ -347,7 +347,7 @@ export namespace Tools {
         const all = bare ? [] : await Mcp.list(tools.mcp, Tools.held(tools, who), wait_ms, signal);
         const theirs = all.filter((t) => t.name.length <= NAME_MOST - prefix.length);
         const list = [...Tools.list(tools.seats.get(who)?.subs === null), ...theirs].map((t) => ({ name: t.name, description: t.info, inputSchema: t.schema }));
-        if (!bare) {
+        if (!bare && !warm) {
           Tools.shortened(tools, who, all.filter((t) => !theirs.includes(t)).map((t) => t.name), prefix);
         }
         if (!warm && hand_key !== "" && !signal.aborted) {
