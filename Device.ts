@@ -308,7 +308,6 @@ async function upload_one(file: string, shown: string, url: string, token: strin
   }
 }
 
-
 async function download(job: Job, url: string, token: string, signal: AbortSignal): Promise<{ text: string; fail: boolean }> {
   if (signal.aborted) {
     return { text: "Stopped.", fail: true };
@@ -342,40 +341,53 @@ async function download(job: Job, url: string, token: string, signal: AbortSigna
   const dir = path.dirname(dest);
   let tmp = "";
   let fh: fs.promises.FileHandle | null = null;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let drained = false;
   let bytes = 0;
   try {
     fs.mkdirSync(dir, { recursive: true });
-    tmp = path.join(dir, ".ki-dl-" + crypto.randomUUID() + ".tmp");
-    fh = await fs.promises.open(tmp, "wx");
-    const reader = res.body.getReader();
-    try {
-      for (;;) {
-        if (signal.aborted) {
-          await reader.cancel().catch(() => {});
-          throw new Error("Stopped.");
-        }
-        const { done, value } = await reader.read();
-        if (done) {
-          break;
-        }
-        for (let off = 0; off < value.byteLength; ) {
-          const { bytesWritten } = await fh.write(value, off, value.byteLength - off);
-          off += bytesWritten;
-        }
-        bytes += value.byteLength;
+    const tmp_path = path.join(dir, ".ki-dl-" + crypto.randomUUID() + ".tmp");
+    fh = await fs.promises.open(tmp_path, "wx", 0o600);
+    tmp = tmp_path;
+    reader = res.body.getReader();
+    for (;;) {
+      if (signal.aborted) {
+        throw new Error("Stopped.");
       }
-    } finally {
-      reader.releaseLock();
+      const { done, value } = await reader.read();
+      if (done) {
+        drained = true;
+        break;
+      }
+      for (let off = 0; off < value.byteLength; ) {
+        const { bytesWritten } = await fh.write(value, off, value.byteLength - off);
+        off += bytesWritten;
+      }
+      bytes += value.byteLength;
     }
+    reader.releaseLock();
+    reader = null;
     await fh.close();
     fh = null;
     if (signal.aborted) {
       throw new Error("Stopped.");
     }
+    if (!WIN) {
+      const existing = fs.lstatSync(dest, { throwIfNoEntry: false });
+      if (existing !== undefined && existing.isFile()) {
+        fs.chmodSync(tmp, existing.mode & 0o777);
+      }
+    }
     move_over(tmp, dest);
     tmp = "";
     return { text: "Saved " + dest + " (" + bytes_label(bytes) + ")", fail: false };
   } catch (err) {
+    if (reader !== null) {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    } else if (!drained) {
+      await res.body.cancel().catch(() => {});
+    }
     if (fh !== null) {
       await fh.close().catch(() => {});
     }

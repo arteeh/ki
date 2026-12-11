@@ -28,7 +28,7 @@ import { Run, type Heard } from "./Run.ts";
 import * as Service from "./Service.ts";
 import * as Timer from "./Timer.ts";
 import { Tools, type Seat, type Subs } from "./Tools.ts";
-import { JOB, Machine, SCRATCH } from "./Machine.ts";
+import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
 import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, media_url, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
@@ -3233,7 +3233,7 @@ namespace Main {
       if (p === "/ws") {
         const q    = new URL(req.url).searchParams;
         const who  = Owner.hash(Owner.token(req));
-        const data = { who, tab: q.get("tab") ?? "", wire: q.get("wire"), host: q.get("device"), scratch: q.get("scratch") ?? SCRATCH, shell: q.get("shell") === "PowerShell" ? "PowerShell" : null, device: null, seen: new Set<string>(), notes: new Map<number, Aside[]>(), parts: new Map<string, OutParts>(), active: 0, agent: Main.chat_of(q.get("agent")).id };
+        const data = { who, tab: q.get("tab") ?? "", wire: q.get("wire"), host: q.get("device"), scratch: q.get("scratch") ?? "~/.ki/scratch", shell: q.get("shell") === "PowerShell" ? "PowerShell" : null, device: null, seen: new Set<string>(), notes: new Map<number, Aside[]>(), parts: new Map<string, OutParts>(), active: 0, agent: Main.chat_of(q.get("agent")).id };
         return server.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
       }
       return await Main.page(p, req);

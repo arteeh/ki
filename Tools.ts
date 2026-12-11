@@ -5,7 +5,7 @@ import type { Out } from "./Agent.ts";
 import { Agy, type Hand } from "./Agy.ts";
 import { ClaudeSub } from "./ClaudeSub.ts";
 import * as config from "./Config.ts";
-import { INT, JOB, SCRATCH, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
+import { INT, JOB, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
 import { CAP, clip_page } from "./Clip.ts";
 import { Mcp, NAME_MOST, type Held, type Servers } from "./Mcp.ts";
 import { Memory, type Room, type SearchKind } from "./Memory.ts";
@@ -167,7 +167,7 @@ export namespace Tools {
   }
 
   export function devices(tools: Tools): Block {
-    const temp  = (d: Device) => [...d.terms.values()][0]?.scratch ?? SCRATCH;
+    const temp  = (d: Device) => [...d.terms.values()][0]?.scratch ?? "~/.ki/scratch";
     const shell = (d: Device) => [...d.terms.values()][0]?.shell;
     const line  = ([name, d]: [string, Device]) => Prompts.prompt("device", { name, scratch: temp(d) }) + (shell(d) ? Prompts.prompt("device-shell", { shell: shell(d) ?? "" }) : "");
     const lines = Tools.opened(tools).map(line);

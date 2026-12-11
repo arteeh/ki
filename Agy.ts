@@ -308,7 +308,7 @@ export namespace Agy {
           if (mode === "strict") {
             return fail("An image is " + bytes_label(raw) + ", over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit.");
           }
-          notes.push("[An image (" + bytes_label(raw) + ") was not attached because it exceeds google-sub's " + bytes_label(AGY_ITEM_MAX) + " inline limit; use download to fetch it to a device.]");
+          notes.push("[An image (" + bytes_label(raw) + ") was not attached because it exceeds google-sub's " + bytes_label(AGY_ITEM_MAX) + " inline limit.]");
           continue;
         }
         imgs.push(img);
