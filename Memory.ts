@@ -1966,19 +1966,22 @@ export namespace Memory {
     if (signal?.aborted) {
       return { text: "search_memory aborted.", fail: true };
     }
-    const pending = Memory.pending(mem);
-    const total = mem.leaves.length + pending.length;
+    const laid = mem.leaves.length;
+    const grouped = mem.grouped;
+    const count = mem.count;
+    const leaves = [...mem.leaves, ...Memory.pending(mem)];
+    const total = leaves.length;
     const lo = Math.max(0, from ?? 0);
     const hi = Math.min(total, to ?? total);
     if (lo >= hi) {
       return { text: "No matches.", fail: false };
     }
-    const leaf_of_j = (j: number): Leaf => (j < mem.leaves.length ? mem.leaves[j] : pending[j - mem.leaves.length]);
+    const leaf_of_j = (j: number): Leaf => leaves[j];
     const end_of_j = (j: number): Leaf => {
-      if (j + 1 === mem.leaves.length) {
-        return { a: mem.grouped, x: 0, work: true };
+      if (j + 1 === laid) {
+        return { a: grouped, x: 0, work: true };
       }
-      return j + 1 < total ? leaf_of_j(j + 1) : { a: mem.count, x: 0, work: false };
+      return j + 1 < total ? leaves[j + 1] : { a: count, x: 0, work: false };
     };
     const want = (k: Kind): boolean => kind === "all"
       || (kind === "user" && k === "user")
@@ -2014,7 +2017,7 @@ export namespace Memory {
       let pb = q + 1;
       let prev = m;
       const parts = need ? [m.text] : null;
-      while (pb < mem.count && prev.more) {
+      while (pb < count && prev.more) {
         prev = Memory.at(mem, pb);
         if (parts !== null) {
           parts.push(prev.text);
