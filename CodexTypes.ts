@@ -1,4 +1,4 @@
-// Codex 0.177.0's app server protocol, the types Codex.ts uses: made by release/harnesses.js from `codex app-server generate-ts --experimental`
+// Codex 0.177.1's app server protocol, the types Codex.ts uses: made by release/harnesses.js from `codex app-server generate-ts --experimental`
 export type ClientInfo = { name: string, title: string | null, version: string, };
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 export type InitializeCapabilities = {
