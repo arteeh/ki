@@ -327,7 +327,9 @@ export namespace AskAI {
   }
 
   export function falls(pick: Pick): Pick[] {
-    return Pick.falls(pick, pick.profile === undefined ? [] : config.OFFER.profiles?.[pick.profile] ?? [], config.OFFER.catalog, config.OFFER.efforts);
+    const profiles = config.OFFER.profiles;
+    const list = pick.profile !== undefined && profiles !== undefined && Object.hasOwn(profiles, pick.profile) ? profiles[pick.profile] : [];
+    return Pick.falls(pick, list, config.OFFER.catalog, config.OFFER.efforts);
   }
 
   export function same(a: Pick[], b: Pick[]): boolean {

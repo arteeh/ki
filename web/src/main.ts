@@ -2716,29 +2716,86 @@ function settings_draw(page: Page): void {
   let chain = Promise.resolve();
   const dirty = new Set<string>();
   const revisions = new Map<string, number>();
+  const bump = (key: string): number => {
+    const rev = (revisions.get(key) ?? 0) + 1;
+    revisions.set(key, rev);
+    return rev;
+  };
   const field = (key: string) => form.querySelector<HTMLInputElement>(`input[name="${CSS.escape(key)}"]`);
+  const section_of = (key: string) => form.querySelector<HTMLElement>(`.set[data-key~="${CSS.escape(key)}"]`);
   const error = (key: string, why: string, area?: HTMLElement) => {
-    const where = area ?? form.querySelector<HTMLElement>(`.set[data-key~="${CSS.escape(key)}"]`);
+    const where = area ?? section_of(key);
     const el = where?.querySelector(":scope > .err");
     if (el) el.textContent = why;
+  };
+  const sync = (previous: Page, skip_key = "") => {
+    for (const k of ["thinking", "voice_zdr"] as const) {
+      if (!dirty.has(k)) {
+        const box = form.querySelector<HTMLInputElement>(`input[name="${k}"]`);
+        if (box !== null) box.checked = row(k)?.value === "on";
+      }
+    }
+    if (!dirty.has("zdr")) {
+      const box = form.querySelector<HTMLInputElement>(`input[name="zdr"]`);
+      if (box !== null) box.checked = row("zdr")?.value !== "off";
+    }
+    if (!dirty.has("vendors")) {
+      const on = Html.list(row("vendors")?.value ?? "");
+      for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="vendors"]`)) b.checked = on.includes(b.value);
+    }
+    for (const k of ["compactor", "voice"] as const) {
+      const input = field(k);
+      const r = row(k);
+      if (input !== null && r !== undefined && !dirty.has(k)) {
+        input.value = r.value;
+        const from = form.querySelector(`.set.one[data-key="${k}"] > .one-head > .from`);
+        if (from !== null) from.outerHTML = Html.from_html(r);
+      }
+    }
+    for (const k of page.keys) {
+      if (!dirty.has("key." + k.name)) {
+        const from = section_of("key." + k.name)?.querySelector(".from");
+        if (from) from.outerHTML = Html.key_from(k);
+      }
+    }
+    const now = blocks_of();
+    const models_changed = [...now].some(([c, models]) => models.join() !== (blocks.get(c) ?? []).join());
+    const zdr_changed = previous.settings.find((r) => r.key === "zdr")?.value !== row("zdr")?.value;
+    if (!dirty.has("models") && (models_changed || zdr_changed)) {
+      for (const [c, models] of now) blocks.set(c, models);
+      blocks_draw();
+    }
+    if (skip_key !== "profiles" && !dirty.has("profiles")) {
+      const profs_changed = JSON.stringify(previous.profiles) !== JSON.stringify(page.profiles);
+      if (profs_changed) {
+        profs.splice(0, profs.length, ...Object.entries(page.profiles).map(([name, list]) => ({ id: next_prof++, name, list: [...list] })));
+        acked.clear();
+        for (const p of profs) acked.set(p.id, p.name);
+      }
+      const vendors_changed = previous.settings.find((r) => r.key === "vendors")?.value !== row("vendors")?.value;
+      if (profs_changed || models_changed || zdr_changed || vendors_changed) {
+        profs_draw();
+      }
+    }
+    warning();
   };
   const revert = (key: string) => {
     if (key === "vendors") {
       const on = Html.list(row("vendors")?.value ?? "");
       for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="vendors"]`)) b.checked = on.includes(b.value);
-      profs_draw();
+      if (!dirty.has("profiles")) profs_draw();
     } else if (key === "zdr") {
       const box = form.querySelector<HTMLInputElement>(`input[name="zdr"]`);
       if (box !== null) box.checked = row("zdr")?.value !== "off";
       blocks_draw();
-      profs_draw();
+      if (!dirty.has("profiles")) profs_draw();
     } else if (key === "thinking" || key === "voice_zdr") {
       const box = form.querySelector<HTMLInputElement>(`input[name="${CSS.escape(key)}"]`);
       if (box !== null) box.checked = row(key)?.value === "on";
     } else if (key === "models") {
       for (const [c, models] of blocks_of()) blocks.set(c, models);
       blocks_draw();
-      profs_draw();
+      if (!dirty.has("profiles")) profs_draw();
     } else if (key === "profiles") {
       profs.splice(0, profs.length, ...Object.entries(page.profiles).map(([name, list]) => ({ id: next_prof++, name, list: [...list] })));
       acked.clear();
@@ -2753,8 +2810,7 @@ function settings_draw(page: Page): void {
   const save = (key: string, value: string | null | Prof[], area?: HTMLElement) => {
     dirty.add(key);
     RENEW.dirty.add(form);
-    const rev = (revisions.get(key) ?? 0) + 1;
-    revisions.set(key, rev);
+    const rev = bump(key);
     for (const el of form.querySelectorAll(".err")) el.textContent = "";
     chain = chain.then(async () => {
       if (revisions.get(key) !== rev) return;
@@ -2773,15 +2829,22 @@ function settings_draw(page: Page): void {
       RENEW.saving++;
       const out = await View.post("/api/settings", { version: page.version, ...body }).finally(() => RENEW.saving--);
       if (!out.ok) {
+        const fresh = out.status === 409 ? await fetch("/api/settings").then((r) => (r.ok ? r.json() as Promise<Page> : null)).catch(() => null) : null;
         if (revisions.get(key) === rev) {
           dirty.delete(key);
           if (!dirty.size) RENEW.dirty.delete(form);
         }
         if (!form.isConnected) return;
+        if (fresh !== null) {
+          const previous = page;
+          page = fresh;
+          sync(previous);
+        }
         if (revisions.get(key) === rev) {
           revert(key);
           const target = typeof out.key === "string" && out.key !== "" ? out.key : key;
-          error(target, text_of(out.error, "Could not save."), target === key ? area : undefined);
+          const where = target === key ? area ?? section_of(key) : section_of(target) ?? area ?? section_of(key);
+          error(target, text_of(out.error, "Could not save."), where ?? undefined);
         }
         return;
       }
@@ -2799,7 +2862,7 @@ function settings_draw(page: Page): void {
       if (!dirty.size) RENEW.dirty.delete(form);
       if (!form.isConnected) return;
       if (revisions.get(key) === rev) {
-        const section = area ?? form.querySelector<HTMLElement>(`.set[data-key~="${CSS.escape(key)}"]`);
+        const section = area ?? section_of(key);
         const from = section?.querySelector(".from");
         const k = page.keys.find((k) => "key." + k.name === key);
         const r = row(key);
@@ -2814,29 +2877,7 @@ function settings_draw(page: Page): void {
       // what this save changed besides itself, a default that follows the
       // sign-ins and keys or a compactor repaired (Config.ts config_repair), as
       // the server has it now
-      const comp_input = field("compactor");
-      const comp_row = row("compactor");
-      if (comp_input !== null && comp_row !== undefined && !dirty.has("compactor")) {
-        comp_input.value = comp_row.value;
-        const from = form.querySelector(`.set.one[data-key="compactor"] > .one-head > .from`);
-        if (from !== null) from.outerHTML = Html.from_html(comp_row);
-      }
-      if (!dirty.has("vendors")) {
-        const on = Html.list(row("vendors")?.value ?? "");
-        for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="vendors"]`)) b.checked = on.includes(b.value);
-      }
-      const now = blocks_of();
-      if (!dirty.has("models") && [...now].some(([c, models]) => models.join() !== (blocks.get(c) ?? []).join())) {
-        for (const [c, models] of now) blocks.set(c, models);
-        blocks_draw();
-      }
-      if (key !== "profiles" && !dirty.has("profiles") && JSON.stringify(previous.profiles) !== JSON.stringify(page.profiles)) {
-        profs.splice(0, profs.length, ...Object.entries(page.profiles).map(([name, list]) => ({ id: next_prof++, name, list: [...list] })));
-        acked.clear();
-        for (const p of profs) acked.set(p.id, p.name);
-        profs_draw();
-      }
-      warning();
+      sync(previous, key);
     }).catch((e: unknown) => {
       if (revisions.get(key) === rev) {
         dirty.delete(key);
@@ -2854,6 +2895,8 @@ function settings_draw(page: Page): void {
     const twice = new Set(all).size !== all.length;
     if (twice || all.length !== profs.length || profs.some((p) => !p.list.length)) {
       dirty.add("profiles");
+      RENEW.dirty.add(form);
+      bump("profiles");
       error("profiles", twice ? "Two profiles have the same name." : "");
       return;
     }
@@ -3037,7 +3080,15 @@ function settings_draw(page: Page): void {
     if (name !== null) {
       const i = Number(name.dataset.i);
       dirty.add("profiles");
+      RENEW.dirty.add(form);
+      bump("profiles");
       profs[i].name = name.value;
+      return;
+    }
+    if (ev.target instanceof HTMLInputElement && ev.target.type !== "checkbox" && ev.target.type !== "radio" && ev.target.name !== "") {
+      dirty.add(ev.target.name);
+      RENEW.dirty.add(form);
+      bump(ev.target.name);
     }
   });
   form.addEventListener("pointerdown", (ev) => {

@@ -276,12 +276,14 @@ namespace Chat {
     const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), subs: Chat.subs_of(chat) };
     tools.seats.set(id, seat);
     Main.chats.set(id, chat);
-    Main.keep_picks();
     const saved = mem.pick === null ? null : Chat.pick_name(mem.pick as Pick);
-    if (saved !== null && pick.model !== "" && saved !== Chat.pick_name(pick)) {
+    const moved = saved !== null && saved !== Chat.pick_name(pick);
+    if (pick.model !== "" && (saved === null || moved)) {
       mem.pick = pick;
       Memory.save(mem);
-      Main.keep_picks();
+    }
+    Main.keep_picks();
+    if (pick.model !== "" && moved) {
       Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Chat.pick_name(pick) + ".");
     }
     if (mem.count === 0 && hello) {
@@ -2018,12 +2020,15 @@ namespace Chat {
   export function offer(chat: Chat): void {
     const pick = Pick.load(chat.mem.pick, config.OFFER, Pick.default_pick(config.OFFER));
     const saved = chat.mem.pick === null ? null : Chat.pick_name(chat.mem.pick as Pick);
+    const moved = saved !== null && saved !== Chat.pick_name(pick);
     chat.pick = pick;
-    if (saved !== null && pick.model !== "" && saved !== Chat.pick_name(pick)) {
+    if (pick.model !== "" && (saved === null || moved)) {
       chat.mem.pick = pick;
       Memory.save(chat.mem);
       Main.keep_picks();
-      Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Chat.pick_name(pick) + ".");
+      if (moved) {
+        Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Chat.pick_name(pick) + ".");
+      }
     }
     Chat.change(chat);
     Chat.talked(chat, TALK_SMALL);

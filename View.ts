@@ -1118,7 +1118,7 @@ function view_knobs(v: View, pick: Pick, menus: boolean): Knob[] {
   if (model === "" && profile === undefined) {
     return [];
   }
-  const ranks = (v.profiles?.[profile ?? ""] ?? []).map((f) => f.model.label).join(", ");
+  const ranks = (profile !== undefined && v.profiles !== undefined && Object.hasOwn(v.profiles, profile) ? v.profiles[profile] : []).map((f) => f.model.label).join(", ");
   const choices = (move: Move) => (menus ? view_choices(pick, move, v) : []);
   return [
     { text: profile ?? model, move: "model", hint: profile === undefined ? model : profile + ": " + ranks, choices: choices("model") },

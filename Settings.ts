@@ -176,9 +176,9 @@ export namespace Settings {
       }
       kept[name] = key;
     }
-    // a model removed, or a profile deleted, leaves no pick or profile naming it
+    // a model removed, or a profile deleted, leaves no compactor or profile naming it
     const repaired = Object.hasOwn(set, "models") || profiles !== undefined ? config.config_repair(next) : next;
-    const why = Settings.check(repaired, new Set([...Object.keys(set), ...(profiles === undefined ? [] : ["profiles"])]));
+    const why = Settings.check(repaired, new Set([...Object.keys(set), ...(profiles === undefined ? [] : ["profiles"])]), file);
     if (why !== null) {
       return refuse(400, why.error, why.key);
     }
@@ -220,10 +220,7 @@ export namespace Settings {
     return rec(x) ? x : {};
   }
 
-  export function check(file: Record<string, unknown>, changed: Set<string>): { error: string; key?: string } | null {
-    if (changed.has("vendors") && config.config_value(file, "vendors").trim() === "") {
-      return { error: "Offer at least one vendor.", key: "vendors" };
-    }
+  export function check(file: Record<string, unknown>, changed: Set<string>, prev: Record<string, unknown> = {}): { error: string; key?: string } | null {
     // a model no list names can't be added; one the user has stays (#229)
     const models = config.config_value(file, "models").split(",").map((m) => m.trim()).filter((m) => m !== "");
     const lists = config.LISTS;
@@ -233,12 +230,22 @@ export namespace Settings {
     }
     try {
       const { offer } = config.config_make(file);
-      // a compactor set here is one offered as it is, not one mended (unless renaming an unavailable profile)
-      if (changed.has("compactor") && !changed.has("profiles")) {
+      // a compactor set here is one offered as it is, not one mended (unless renaming its existing profile)
+      if (changed.has("compactor")) {
         const text = config.config_value(file, "compactor");
-        const [vendor, model, effort, speed] = text.split(":");
-        if (text !== "" && Pick.first(text, offer) === undefined && Pick.read({ vendor, model, effort, speed }, offer) === null) {
-          throw new Error("config: compactor is not offered as it is");
+        const prev_comp = config.config_value(prev, "compactor");
+        const prev_profiles = Settings.shown(config.config_profiles_set(prev));
+        const next_profiles = Settings.shown(config.config_profiles_set(file));
+        const renamed = changed.has("profiles")
+          && prev_comp !== "" && !prev_comp.includes(":") && Object.hasOwn(prev_profiles, prev_comp)
+          && text !== "" && !text.includes(":") && text !== prev_comp
+          && !Object.hasOwn(next_profiles, prev_comp) && Object.hasOwn(next_profiles, text)
+          && JSON.stringify(prev_profiles[prev_comp]) === JSON.stringify(next_profiles[text]);
+        if (!renamed) {
+          const [vendor, model, effort, speed] = text.split(":");
+          if (text !== "" && Pick.first(text, offer) === undefined && Pick.read({ vendor, model, effort, speed }, offer) === null) {
+            throw new Error("config: compactor is not offered as it is");
+          }
         }
       }
     } catch (err) {

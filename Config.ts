@@ -515,7 +515,7 @@ function config_fall(name: string, f: string, offer: Offer, full: Offer["catalog
 }
 
 function config_vendors(text: string): Vendor[] {
-  const list = text.split(",").map((v) => v.trim()) as Vendor[];
+  const list = text.split(",").map((v) => v.trim()).filter((v) => v !== "") as Vendor[];
   const bad = list.find((v) => !VENDORS.includes(v));
   if (bad !== undefined) {
     throw new Error("config: vendors can't offer " + bad);
@@ -662,9 +662,9 @@ export function config_lists(now: Lists, gone: string[]): void {
 }
 
 // what names a model the user no longer has, or a profile no longer there,
-// goes: from each profile, and the pick and compactor, which then are the
-// defaults (#229). While KI_PROFILES sets the profiles, config.json's,
-// hidden by it, stay as they are, and a pick or compactor may name its
+// goes: from each profile and the compactor, which then falls back to its
+// default (#229). While KI_PROFILES sets the profiles, config.json's,
+// hidden by it, stay as they are, and compactor may name one of theirs
 export function config_repair(file: Record<string, unknown>): Record<string, unknown> {
   const next = { ...file };
   const models = config_models(config_value(next, "models"));
