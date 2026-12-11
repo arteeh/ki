@@ -1932,9 +1932,6 @@ export namespace Memory {
   // a leaf whole, as it was summarized (a message a line stands for
   // whole): an incoming page, or its work, laid or for now
   export function zoom(mem: Memory, id: number, n: number, at: number, depth = 1): string {
-    if (!Number.isInteger(depth) || depth < 1) {
-      throw new Error("depth must be a positive integer.");
-    }
     const now = n === 1 && Number.isInteger(id) && Memory.leaf(mem, id) !== undefined;
     const part = Memory.part(mem, id, n) ?? (now ? { l: 0, i: id } : null);
     const leaf = part === null || n !== 1 ? null : Memory.leaf(mem, id) ?? null;
@@ -1963,30 +1960,17 @@ export namespace Memory {
     return clip_page(lines.join("\n"), at);
   }
 
-  export function search(mem: Memory, re: RegExp, kind: SearchKind = "all", from?: number, to?: number): string {
+  export async function search(mem: Memory, pattern: string, kind: SearchKind = "all", from?: number, to?: number, signal?: AbortSignal): Promise<{ text: string; fail: boolean }> {
+    if (signal?.aborted) {
+      return { text: "search_memory aborted.", fail: true };
+    }
     const pending = Memory.pending(mem);
     const total = mem.leaves.length + pending.length;
     const lo = Math.max(0, from ?? 0);
     const hi = Math.min(total, to ?? total);
     if (lo >= hi) {
-      return "No matches.";
+      return { text: "No matches.", fail: false };
     }
-    const msgs = new Map<number, Root>();
-    const read = (i: number): Root => {
-      let m = msgs.get(i);
-      if (m === undefined) {
-        m = Memory.at(mem, i);
-        msgs.set(i, m);
-      }
-      return m;
-    };
-    const pages_end = (i: number): number => {
-      let b = i + 1;
-      while (b < mem.count && read(b - 1).more) {
-        b++;
-      }
-      return b;
-    };
     const leaf_of_j = (j: number): Leaf => (j < mem.leaves.length ? mem.leaves[j] : pending[j - mem.leaves.length]);
     const end_of_j = (j: number): Leaf => {
       if (j + 1 === mem.leaves.length) {
@@ -2004,7 +1988,8 @@ export namespace Memory {
         return true;
       }
       if (m.kind === "tool") {
-        const name = call_parse(m.text).name;
+        const call = m.result === undefined ? m.text : m.text.slice(0, m.result);
+        const name = m.tool !== undefined && m.tool !== "" ? tool_name(m.tool) : call_parse(call).name;
         return name === "zoom" || name === "search_memory";
       }
       if (m.kind === "echo") {
@@ -2015,69 +2000,189 @@ export namespace Memory {
     };
     const label_of = (m: Root): string => (m.imported && (m.kind === "reply" || m.kind === "tool") ? "ai" : m.kind);
     const footer = (oldest: number) => "\n[output capped at " + CAP + " chars; older matches exist — pass to=" + oldest + " to continue, or narrow pattern/range]";
+
+    type WorkMsg = { pb: number; m: Root; body: string | null };
+    const held: { at: { q: number; msg: WorkMsg } | null } = { at: null };
+    const load_work = (q: number, keep: boolean): WorkMsg => {
+      if (held.at !== null && held.at.q === q) {
+        return held.at.msg;
+      }
+      const m = Memory.at(mem, q);
+      const need = !skip(m) && want(m.kind);
+      let pb = q + 1;
+      let prev = m;
+      const parts = need ? [m.text] : null;
+      while (pb < mem.count && prev.more) {
+        prev = Memory.at(mem, pb);
+        if (parts !== null) {
+          parts.push(prev.text);
+        }
+        pb++;
+      }
+      const msg: WorkMsg = { pb, m, body: parts === null ? null : parts.join("") };
+      if (keep) {
+        held.at = { q, msg };
+      }
+      return msg;
+    };
+
+    const deadline = Date.now() + SEARCH_TIMEOUT;
+    const run: { worker: Worker | null; url: string | null; seq: number } = { worker: null, url: null, seq: 0 };
+    const match_batch = (texts: string[]): Promise<Array<[number, number, number]>> => {
+      if (signal?.aborted) {
+        return Promise.reject(new SearchStop("abort"));
+      }
+      const left = deadline - Date.now();
+      if (left <= 0) {
+        return Promise.reject(new SearchStop("timeout"));
+      }
+      if (run.worker === null) {
+        run.url = URL.createObjectURL(new Blob([SEARCH_WORKER], { type: "application/javascript" }));
+        run.worker = new Worker(run.url);
+        run.worker.postMessage({ pattern });
+      }
+      const w = run.worker;
+      const id = ++run.seq;
+      return new Promise((resolve, reject) => {
+        const done = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", on_abort);
+          w.onmessage = null;
+          w.onerror = null;
+        };
+        const kill = (err: Error) => {
+          done();
+          w.terminate();
+          run.worker = null;
+          reject(err);
+        };
+        const on_abort = () => kill(new SearchStop("abort"));
+        const timer = setTimeout(() => kill(new SearchStop("timeout")), left);
+        signal?.addEventListener("abort", on_abort, { once: true });
+        w.onmessage = (ev: MessageEvent<{ id: number; hits: Array<[number, number, number]> }>) => {
+          if (ev.data.id !== id) {
+            return;
+          }
+          done();
+          resolve(ev.data.hits);
+        };
+        w.onerror = (ev: ErrorEvent) => kill(new Error(ev.message || "search worker failed"));
+        w.postMessage({ id, texts });
+      });
+    };
+
+    type Candidate = { id: number; date: string; label: string; text: string };
     const hits: Array<{ id: number; line: string }> = [];
+    let batch: Candidate[] = [];
+    let batch_chars = 0;
+    let last_hit_id = -1;
     let chars = 0;
     let capped = false;
-    for (let j = hi - 1; j >= lo; j--) {
-      const leaf = leaf_of_j(j);
-      let found: string | null = null;
-      if (!leaf.work) {
-        const m = read(leaf.a);
-        if (!skip(m) && want(m.kind)) {
-          const text = Memory.without_lead(m).text;
-          re.lastIndex = 0;
-          const hit = re.exec(text);
-          if (hit !== null) {
-            found = j + " · " + Memory.when(m.date) + " · " + label_of(m) + " | " + search_snippet(text, hit.index, hit[0].length);
-          }
+    const flush = async (): Promise<boolean> => {
+      if (batch.length === 0) {
+        return false;
+      }
+      const items = batch;
+      batch = [];
+      batch_chars = 0;
+      const found_hits = await match_batch(items.map((c) => c.text));
+      for (const [idx, index, len] of found_hits) {
+        const c = items[idx];
+        if (c.id === last_hit_id) {
+          continue;
         }
-      } else {
-        const end = end_of_j(j);
-        for (let q = leaf.a; q < end.a || (q === end.a && end.x > 0); ) {
-          const pb = pages_end(q);
-          const m = read(q);
+        last_hit_id = c.id;
+        const found = c.id + " · " + Memory.when(c.date) + " · " + c.label + " | " + search_snippet(c.text, index, len);
+        const sep = hits.length === 0 ? 0 : 1;
+        if (hits.length === 0 || chars + sep + found.length <= CAP) {
+          hits.push({ id: c.id, line: found });
+          chars += sep + found.length;
+        } else {
+          capped = true;
+          while (hits.length > 1 && chars + footer(hits[hits.length - 1].id).length > CAP) {
+            const dropped = hits.pop();
+            if (dropped !== undefined) {
+              chars -= 1 + dropped.line.length;
+            }
+          }
+          return true;
+        }
+      }
+      return false;
+    };
+
+    try {
+      for (let j = hi - 1; j >= lo; j--) {
+        if (signal?.aborted) {
+          return { text: "search_memory aborted.", fail: true };
+        }
+        if (Date.now() >= deadline) {
+          return { text: "search_memory timed out (pattern may be too complex or backtracking).", fail: true };
+        }
+        const leaf = leaf_of_j(j);
+        if (!leaf.work) {
+          const m = Memory.at(mem, leaf.a);
           if (!skip(m) && want(m.kind)) {
-            const head_len = m.kind.length + 2;
-            let body = Memory.without_lead(m).text;
-            for (let p = q + 1; p < pb; p++) {
-              body += read(p).text;
-            }
-            const start = q === leaf.a ? Math.max(0, leaf.x - head_len) : 0;
-            const stop = q === end.a ? Math.max(0, end.x - head_len) : body.length;
-            const text = body.slice(start, stop);
-            re.lastIndex = 0;
-            const hit = re.exec(text);
-            if (hit !== null) {
-              found = j + " · " + Memory.when(m.date) + " · " + label_of(m) + " | " + search_snippet(text, hit.index, hit[0].length);
-              break;
-            }
+            const text = Memory.without_lead(m).text;
+            batch.push({ id: j, date: m.date, label: label_of(m), text });
+            batch_chars += text.length;
           }
-          q = pb;
+        } else {
+          const end = end_of_j(j);
+          for (let q = leaf.a; q < end.a || (q === end.a && end.x > 0); ) {
+            const msg = load_work(q, q === leaf.a && leaf.x > 0);
+            if (msg.body !== null) {
+              const { m, body } = msg;
+              const cut = (q === leaf.a && leaf.x > 0) || (q === end.a && end.x > 0);
+              const head = m.kind + ": ";
+              let text: string;
+              if (m.line !== undefined && (m.kind === "tool" || cut)) {
+                const label = m.line.startsWith(head) ? head.length : 0;
+                const start = q === leaf.a ? Math.max(label, leaf.x) : label;
+                const stop = q === end.a ? Math.max(label, end.x) : m.line.length;
+                text = start < stop ? m.line.slice(start, stop) : "";
+              } else {
+                const lead = m.lead !== undefined && m.lead > 0 ? m.lead : 0;
+                const start = Math.max(lead, q === leaf.a ? leaf.x - head.length : 0);
+                const stop = Math.min(body.length, q === end.a ? Math.max(0, end.x - head.length) : body.length);
+                text = start < stop ? body.slice(start, stop) : "";
+              }
+              if (text !== "" || (body.length === 0 && !cut)) {
+                batch.push({ id: j, date: m.date, label: label_of(m), text });
+                batch_chars += text.length;
+              }
+            }
+            q = msg.pb;
+          }
+        }
+        if (held.at !== null && held.at.q > leaf.a) {
+          held.at = null;
+        }
+        if (batch.length >= SEARCH_BATCH_ITEMS || batch_chars >= SEARCH_BATCH_CHARS || (batch.length > 0 && chars >= CAP - 300)) {
+          if (await flush()) {
+            break;
+          }
         }
       }
-      if (found === null) {
-        continue;
+      if (!capped) {
+        await flush();
       }
-      const sep = hits.length === 0 ? 0 : 1;
-      if (hits.length === 0 || chars + sep + found.length <= CAP) {
-        hits.push({ id: j, line: found });
-        chars += sep + found.length;
-      } else {
-        capped = true;
-        while (hits.length > 1 && chars + footer(hits[hits.length - 1].id).length > CAP) {
-          const dropped = hits.pop();
-          if (dropped !== undefined) {
-            chars -= 1 + dropped.line.length;
-          }
-        }
-        break;
+    } catch (err) {
+      if (err instanceof SearchStop) {
+        return { text: err.why === "abort" ? "search_memory aborted." : "search_memory timed out (pattern may be too complex or backtracking).", fail: true };
+      }
+      return { text: "search_memory failed: " + err_why(err), fail: true };
+    } finally {
+      run.worker?.terminate();
+      if (run.url !== null) {
+        URL.revokeObjectURL(run.url);
       }
     }
     if (hits.length === 0) {
-      return "No matches.";
+      return { text: "No matches.", fail: false };
     }
     const body = hits.map((h) => h.line).join("\n");
-    return capped ? body + footer(hits[hits.length - 1].id) : body;
+    return { text: capped ? body + footer(hits[hits.length - 1].id) : body, fail: false };
   }
 
   export function span_when(mem: Memory, part: Part): string {
@@ -2330,6 +2435,34 @@ function head_tag(): string {
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+const SEARCH_TIMEOUT = 5000;
+const SEARCH_BATCH_ITEMS = 64;
+const SEARCH_BATCH_CHARS = 256 * 1024;
+const SEARCH_WORKER = `
+let re = null;
+self.onmessage = (ev) => {
+  const d = ev.data;
+  if (d.pattern !== undefined) {
+    re = new RegExp(d.pattern, "i");
+    return;
+  }
+  const hits = [];
+  const texts = d.texts;
+  for (let i = 0; i < texts.length; i++) {
+    re.lastIndex = 0;
+    const m = re.exec(texts[i]);
+    if (m !== null) hits.push([i, m.index, m[0].length]);
+  }
+  self.postMessage({ id: d.id, hits });
+};
+`;
+
+class SearchStop extends Error {
+  constructor(readonly why: "abort" | "timeout") {
+    super(why);
+  }
+}
+
 function search_snippet(text: string, at: number, len: number): string {
   const SNIP = 160;
   const PAD = 320;
@@ -2339,8 +2472,14 @@ function search_snippet(text: string, at: number, len: number): string {
   const hi = post < text.length && (text.charCodeAt(post) >> 10) === 0x37 ? post + 1 : post;
   const flat = (s: string) => s.replace(/\s+/g, " ");
   const before = flat(text.slice(lo, at));
-  const matched = flat(text.slice(at, at + len));
-  const after = flat(text.slice(at + len, hi));
+  let matched = flat(text.slice(at, at + len));
+  if (before.endsWith(" ") && matched.startsWith(" ")) {
+    matched = matched.slice(1);
+  }
+  let after = flat(text.slice(at + len, hi));
+  if ((matched !== "" ? matched : before).endsWith(" ") && after.startsWith(" ")) {
+    after = after.slice(1);
+  }
   const full = (before + matched + after).trim();
   if (lo === 0 && hi === text.length && full.length <= SNIP) {
     return full;

@@ -6,7 +6,7 @@ import { Agy, type Hand } from "./Agy.ts";
 import { ClaudeSub } from "./ClaudeSub.ts";
 import * as config from "./Config.ts";
 import { INT, JOB, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
-import { clip_page } from "./Clip.ts";
+import { CAP, clip_page } from "./Clip.ts";
 import { Mcp, NAME_MOST, type Held, type Servers } from "./Mcp.ts";
 import { Memory, type Room, type SearchKind } from "./Memory.ts";
 import { Pick as Picks } from "./Pick.ts";
@@ -103,7 +103,7 @@ const DEVICE = { device: STR };
 const OWN: Spec[] = [
   spec("stop_job", "Stop a background job by device and id (e.g. \"j12\"), killing its process tree.", { ...DEVICE, job: STR }, ["device", "job"]),
   spec("zoom", "Expand memory node id+n by `depth` levels (default 1, returning 2^depth child summary lines with timestamps, stopping at summary leaves +1) or leaf n=1 into verbatim text and model-supported media (omits prior zoom/search_memory outputs; page long text from char offset `at`). Set `agent` for another team agent's memory, or a subagent with id=0 for its full log.", { id: INT, n: INT, depth: INT, at: INT, agent: STR }, ["id"]),
-  spec("search_memory", "Regex search over raw memory leaves (newest-first, case-insensitive) returning matching leaf IDs, timestamps, and snippets ready for `zoom`. Output caps at 30000 chars; pass `to=<oldest_shown_id>` to continue.", {
+  spec("search_memory", "Regex search over raw memory leaves (newest-first, case-insensitive) returning matching leaf IDs, timestamps, and snippets ready for `zoom`. Output caps at " + CAP + " chars; pass `to=<oldest_shown_id>` to continue.", {
     pattern : STR,
     kind    : { type: "string", enum: ["all", "chat", "user", "reply", "work"] },
     from    : INT,
@@ -584,7 +584,7 @@ export namespace Tools {
     switch (name) {
       case "zoom": {
         const raw_depth = args.depth;
-        const depth = raw_depth === undefined || raw_depth === null ? 1 : typeof raw_depth === "number" ? raw_depth : NaN;
+        const depth = raw_depth === undefined ? 1 : typeof raw_depth === "number" ? raw_depth : NaN;
         if (!Number.isInteger(depth) || depth < 1) {
           return { text: "depth must be a positive integer.", fail: true };
         }
@@ -627,20 +627,22 @@ export namespace Tools {
         if (pattern === "") {
           return { text: "pattern must be a non-empty string.", fail: true };
         }
-        let re: RegExp;
         try {
-          re = new RegExp(pattern, "i");
+          new RegExp(pattern, "i");
         } catch (err) {
           return { text: "Invalid regex: " + err_why(err), fail: true };
         }
-        const kinds: SearchKind[] = ["all", "chat", "user", "reply", "work"];
+        const kinds: readonly SearchKind[] = ["all", "chat", "user", "reply", "work"];
         const raw_kind = args.kind;
-        const kind: SearchKind = raw_kind === undefined || raw_kind === null ? "all" : typeof raw_kind === "string" && (kinds as string[]).includes(raw_kind) ? raw_kind as SearchKind : "" as SearchKind;
-        if (!kinds.includes(kind)) {
-          return { text: "kind must be one of: all, chat, user, reply, work.", fail: true };
+        let kind: SearchKind = "all";
+        if (raw_kind !== undefined) {
+          if (typeof raw_kind !== "string" || !(kinds as readonly string[]).includes(raw_kind)) {
+            return { text: "kind must be one of: all, chat, user, reply, work.", fail: true };
+          }
+          kind = raw_kind as SearchKind;
         }
         const bound = (v: unknown, label: string): number | undefined | string => {
-          if (v === undefined || v === null) {
+          if (v === undefined) {
             return undefined;
           }
           if (typeof v !== "number" || !Number.isInteger(v) || v < 0) {
@@ -665,7 +667,7 @@ export namespace Tools {
         if (there === undefined) {
           return { text: "No agent " + name + " in the team.", fail: true };
         }
-        return { text: Memory.search(there.mem, re, kind, from, to), fail: false };
+        return await Memory.search(there.mem, pattern, kind, from, to, signal);
       }
       case "stop_job": {
         const subs = seat.subs?.working().map((s) => s.split(" ")[0]) ?? [];
