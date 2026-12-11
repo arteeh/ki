@@ -1,1 +1,1 @@
-(None is open now.)
+(None online.)

@@ -1,4 +1,4 @@
 # Team
 
-Teammates (each has its own chat and memory):
+Team agents (each has its own chat and memory):
 - {name}: {about}

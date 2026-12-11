@@ -1,1 +1,1 @@
-- {name}: work {work}, scratch {scratch}
+- {name}: scratch {scratch}

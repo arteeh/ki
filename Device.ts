@@ -13,7 +13,6 @@ import { bytes_label, FRAME, image_kind, MEDIA_HEAD, media_detect, media_kind, m
 
 const LOCAL = process.platform === "darwin" ? child.spawnSync("scutil", ["--get", "LocalHostName"]).stdout?.toString().trim() : "";
 const HOST  = LOCAL || os.hostname();
-const WORK  = "~/.ki/work";
 const FILE  = Machine.home(process.env.KI_DIR ?? "~/.ki") + "/config.json";
 
 const LOOK = 2000;
@@ -25,21 +24,20 @@ const BYE = 2000;
 const SENDABLE = FRAME - 1024;
 const CHUNK    = FRAME / 2;
 
-export async function signin(given: string | undefined): Promise<{ url: string; token: string; name: string; work: string }> {
+export async function signin(given: string | undefined): Promise<{ url: string; token: string; name: string }> {
   const conf = Client.read("device");
   const url = Client.server(given, conf);
   const name = text_of(conf.name, HOST);
-  const work = text_of(conf.work, WORK);
   const saved = conf.url === url && typeof conf.token === "string" ? conf.token : undefined;
   const token = saved !== undefined && await Client.signed(url, saved) ? saved : await Client.login(url, "the device " + name);
-  Client.write("device", { ...conf, url, token, name, work });
-  return { url, token, name, work };
+  Client.write("device", { ...conf, url, token, name });
+  return { url, token, name };
 }
 
 export async function run(given: string | undefined): Promise<void> {
-  const { url, token, name, work } = await signin(given);
-  console.log("ki device " + name + " on " + url + ", work dir " + work);
-  const query = "?tab=" + crypto.randomUUID() + "&wire=" + WIRE + "&device=" + encodeURIComponent(name) + "&work=" + encodeURIComponent(work) + "&scratch=" + encodeURIComponent(SCRATCH) + (WIN ? "&shell=PowerShell" : "");
+  const { url, token, name } = await signin(given);
+  console.log("ki device " + name + " on " + url);
+  const query = "?tab=" + crypto.randomUUID() + "&wire=" + WIRE + "&device=" + encodeURIComponent(name) + "&scratch=" + encodeURIComponent(SCRATCH) + (WIN ? "&shell=PowerShell" : "");
   const jobs = new Map<string, AbortController>();
   const outs = new Map<string, { $: "out"; id: string; job: string; out: object } | { $: "done"; id: string; agent: string; text: string }>();
   // each report's job record (Machine.ts), by the report's id

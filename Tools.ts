@@ -5,7 +5,7 @@ import type { Out } from "./Agent.ts";
 import { Agy, type Hand } from "./Agy.ts";
 import { ClaudeSub } from "./ClaudeSub.ts";
 import * as config from "./Config.ts";
-import { INT, JOB, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
+import { INT, JOB, SCRATCH, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
 import { CAP, clip_page } from "./Clip.ts";
 import { Mcp, NAME_MOST, type Held, type Servers } from "./Mcp.ts";
 import { Memory, type Room, type SearchKind } from "./Memory.ts";
@@ -33,7 +33,7 @@ type Device = {
 
 type Running = { term: string; job: Job; out: Promise<Out>; end: (out: Out) => void };
 
-type Link = { send: (msg: object) => void; live: () => boolean; work: string; scratch: string | null; shell: string | null };
+type Link = { send: (msg: object) => void; live: () => boolean; scratch: string; shell: string | null };
 
 // an agent's place at the tools: its memory, and its chat's hooks; a
 // subagent's has no subs: it spawns none, messages no one (#116)
@@ -168,10 +168,9 @@ export namespace Tools {
 
   // id, dir: the agent whose store the chat's media are in (#169)
   export function devices(tools: Tools, id: string, dir: string): Block {
-    const work  = (d: Device) => [...d.terms.values()][0]?.work;
-    const temp  = (d: Device) => [...d.terms.values()][0]?.scratch ?? work(d);
+    const temp  = (d: Device) => [...d.terms.values()][0]?.scratch ?? SCRATCH;
     const shell = (d: Device) => [...d.terms.values()][0]?.shell;
-    const line  = ([name, d]: [string, Device]) => Prompts.prompt("device", { name, work: work(d) ?? "", scratch: temp(d) ?? "" }) + (shell(d) ? Prompts.prompt("device-shell", { shell: shell(d) ?? "" }) : "");
+    const line  = ([name, d]: [string, Device]) => Prompts.prompt("device", { name, scratch: temp(d) }) + (shell(d) ? Prompts.prompt("device-shell", { shell: shell(d) ?? "" }) : "");
     const lines = Tools.opened(tools).map(line);
     return { text: Prompts.prompt("devices", { devices: lines.length === 0 ? Prompts.prompt("devices-none") : lines.join("\n"), id, media: dir + "/docs/media/" }) + "\n\n", mark: false };
   }

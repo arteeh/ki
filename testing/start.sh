@@ -53,8 +53,8 @@ fi
 setsid ki serve 8788 > $R/logs/serve.log 2>&1 &
 up serve.log "^ki: serving"
 
-mkdir -p $R/box/.config/ki $R/box/work
-[ -f $R/box/.config/ki/device.json ] || echo '{ "name": "box", "work": "/rig/box/work" }' > $R/box/.config/ki/device.json
+mkdir -p $R/box/.config/ki
+[ -f $R/box/.config/ki/device.json ] || echo '{ "name": "box" }' > $R/box/.config/ki/device.json
 HOME=$R/box KI_DIR=$R/box/.ki setsid ki device $B > $R/logs/device.log 2>&1 &
 up device.log "type this code\|^ki device"
 if grep -q "type this code" $R/logs/device.log; then
