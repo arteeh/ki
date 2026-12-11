@@ -5,7 +5,48 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { STLLoader } from "three/addons/loaders/STLLoader.js";
 
 const MAX_ACTIVE = 6;
+const MAX_INFLIGHT = 3;
+const MAX_PREVIEW_BYTES = 50 * 1024 * 1024;
+const MAX_STL_FACES = 2_000_000;
+const MAX_GLB_ACCESSOR_ELEMENTS = 20_000_000;
+const MAX_GLB_ACCESSOR_BYTES = 100 * 1024 * 1024;
+
+const GLB_MAGIC = 0x46546c67;
+const GLB_CHUNK_JSON = 0x4e4f534a;
+const GLB_CHUNK_BIN = 0x004e4942;
+
+const GLTF_TYPE_SIZES: Record<string, number> = {
+  SCALAR: 1,
+  VEC2: 2,
+  VEC3: 3,
+  VEC4: 4,
+  MAT2: 4,
+  MAT3: 9,
+  MAT4: 16,
+};
+
+const GLTF_COMP_BYTES: Record<number, number> = {
+  5120: 1,
+  5121: 1,
+  5122: 2,
+  5123: 2,
+  5125: 4,
+  5126: 4,
+};
+
+const GLTF_SPARSE_INDEX_BYTES: Record<number, number> = {
+  5121: 1,
+  5123: 2,
+  5125: 4,
+};
+
 const CAM_DIR = new THREE.Vector3(0.65, 0.45, 0.95).normalize();
+
+class PreviewLimitError extends Error {
+  constructor() {
+    super("exceeds the 50 MB preview limit");
+  }
+}
 
 type State = "idle" | "loading" | "live" | "frozen" | "error";
 
@@ -19,7 +60,7 @@ type Gpu = {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
-  env: THREE.Texture;
+  env: THREE.WebGLRenderTarget;
   raf: number;
   settling: number;
   dragging: boolean;
@@ -50,6 +91,41 @@ const ACTIVE: Viewer[] = [];
 
 let OBS: IntersectionObserver | null = null;
 let OBS_ROOT: Element | null = null;
+let INFLIGHT = 0;
+const WAITERS: Array<() => void> = [];
+
+function acquire(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(new Error("Aborted"));
+  }
+  if (INFLIGHT < MAX_INFLIGHT) {
+    INFLIGHT++;
+    return Promise.resolve();
+  }
+  return new Promise<void>((ok, no) => {
+    const wake = () => {
+      signal.removeEventListener("abort", on_abort);
+      INFLIGHT++;
+      ok();
+    };
+    const on_abort = () => {
+      const idx = WAITERS.indexOf(wake);
+      if (idx >= 0) {
+        WAITERS.splice(idx, 1);
+      }
+      no(new Error("Aborted"));
+    };
+    WAITERS.push(wake);
+    signal.addEventListener("abort", on_abort, { once: true });
+  });
+}
+
+function release(): void {
+  INFLIGHT--;
+  while (INFLIGHT < MAX_INFLIGHT && WAITERS.length > 0) {
+    WAITERS.shift()?.();
+  }
+}
 
 function observer(root: Element): IntersectionObserver {
   if (OBS !== null && OBS_ROOT === root) {
@@ -109,6 +185,9 @@ function mount(el: HTMLElement, obs: IntersectionObserver): void {
   if (stage === null || reset_btn === null || note === null || src === "") {
     return;
   }
+  el.classList.remove("err");
+  note.hidden = true;
+  note.textContent = "";
   const viewer: Viewer = {
     el,
     stage,
@@ -242,15 +321,6 @@ function dispose_gpu(viewer: Viewer): void {
   gpu.renderer.forceContextLoss();
 }
 
-function dispose_material(mat: { dispose: () => void }): void {
-  for (const val of Object.values(mat)) {
-    if (val instanceof THREE.Texture) {
-      val.dispose();
-    }
-  }
-  mat.dispose();
-}
-
 function fail_viewer(viewer: Viewer, message: string): void {
   dispose_gpu(viewer);
   viewer.state = "error";
@@ -278,31 +348,320 @@ function resize(viewer: Viewer): void {
   gpu.schedule(1);
 }
 
-async function load_object(src: string, signal: AbortSignal): Promise<THREE.Object3D> {
+function is_rec(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function is_uint(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0;
+}
+
+function is_data_uri(v: unknown): v is string {
+  return typeof v === "string" && /^data:[^,\s]*,/i.test(v);
+}
+
+async function fetch_bounded(src: string, signal: AbortSignal): Promise<ArrayBuffer> {
   const res = await fetch(src, { signal });
   if (!res.ok) {
+    void res.body?.cancel().catch(() => {});
     throw new Error("Could not load 3D model (HTTP " + res.status + ").");
   }
-  const buf = await res.arrayBuffer();
+  const len_hdr = res.headers.get("content-length");
+  if (len_hdr !== null) {
+    const declared = Number(len_hdr);
+    if (Number.isFinite(declared) && declared > MAX_PREVIEW_BYTES) {
+      void res.body?.cancel().catch(() => {});
+      throw new PreviewLimitError();
+    }
+  }
+  if (res.body === null) {
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > MAX_PREVIEW_BYTES) {
+      throw new PreviewLimitError();
+    }
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      total += value.byteLength;
+      if (total > MAX_PREVIEW_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new PreviewLimitError();
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, off);
+    off += chunk.byteLength;
+  }
+  return out.buffer;
+}
+
+function validate_stl(buf: ArrayBuffer): void {
+  if (buf.byteLength < 84) {
+    throw new Error("Invalid STL file.");
+  }
+  const view = new DataView(buf);
+  const faces = view.getUint32(80, true);
+  const matches_size = 84 + faces * 50 === buf.byteLength;
+  let ascii = false;
+  if (!matches_size) {
+    const solid = [115, 111, 108, 105, 100];
+    for (let off = 0; off < 5; off++) {
+      if (solid.every((b, i) => view.getUint8(off + i) === b)) {
+        ascii = true;
+        break;
+      }
+    }
+  }
+  if (!ascii) {
+    if (faces === 0 || !matches_size) {
+      throw new Error("Invalid binary STL file.");
+    }
+    if (faces > MAX_STL_FACES) {
+      throw new Error("3D model has too many faces to preview.");
+    }
+  }
+}
+
+function validate_glb(buf: ArrayBuffer): void {
+  if (buf.byteLength < 20) {
+    throw new Error("Invalid GLB header.");
+  }
+  const view = new DataView(buf);
+  const magic = view.getUint32(0, true);
+  const version = view.getUint32(4, true);
+  const length = view.getUint32(8, true);
+  if (magic !== GLB_MAGIC || version !== 2 || length < 20 || length > buf.byteLength) {
+    throw new Error("Invalid GLB header.");
+  }
+  const json_len = view.getUint32(12, true);
+  const json_type = view.getUint32(16, true);
+  if (json_type !== GLB_CHUNK_JSON || 20 + json_len > length) {
+    throw new Error("Invalid GLB JSON chunk.");
+  }
+  let bin_len: number | null = null;
+  let off = 20 + json_len;
+  while (off < length) {
+    if (off + 8 > length) {
+      throw new Error("Truncated GLB chunk.");
+    }
+    const chunk_len = view.getUint32(off, true);
+    const chunk_type = view.getUint32(off + 4, true);
+    off += 8;
+    if (off + chunk_len > length) {
+      throw new Error("GLB chunk exceeds file length.");
+    }
+    if (chunk_type === GLB_CHUNK_BIN) {
+      bin_len = chunk_len;
+    }
+    off += chunk_len;
+  }
+  let gltf: unknown;
+  try {
+    gltf = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, json_len)));
+  } catch {
+    throw new Error("Invalid GLB JSON.");
+  }
+  if (!is_rec(gltf)) {
+    throw new Error("Invalid GLB JSON.");
+  }
+
+  const buffer_lens: number[] = [];
+  if (gltf.buffers !== undefined) {
+    if (!Array.isArray(gltf.buffers)) {
+      throw new Error("Invalid GLB buffers.");
+    }
+    for (let i = 0; i < gltf.buffers.length; i++) {
+      const b: unknown = gltf.buffers[i];
+      if (!is_rec(b) || !is_uint(b.byteLength)) {
+        throw new Error("Invalid GLB buffer.");
+      }
+      if (b.uri !== undefined) {
+        if (!is_data_uri(b.uri)) {
+          throw new Error("External buffer URIs are not allowed in GLB previews.");
+        }
+        if (b.byteLength > MAX_PREVIEW_BYTES) {
+          throw new Error("GLB buffer is too large to preview.");
+        }
+      } else {
+        if (i !== 0 || bin_len === null || b.byteLength > bin_len) {
+          throw new Error("GLB buffer exceeds binary chunk size.");
+        }
+      }
+      buffer_lens.push(b.byteLength);
+    }
+  }
+
+  const bv_lens: number[] = [];
+  const bv_strides: Array<number | undefined> = [];
+  if (gltf.bufferViews !== undefined) {
+    if (!Array.isArray(gltf.bufferViews)) {
+      throw new Error("Invalid GLB bufferViews.");
+    }
+    for (const bv of gltf.bufferViews) {
+      if (!is_rec(bv) || !is_uint(bv.buffer) || bv.buffer >= buffer_lens.length || !is_uint(bv.byteLength)) {
+        throw new Error("Invalid GLB bufferView.");
+      }
+      const byte_offset = bv.byteOffset === undefined ? 0 : bv.byteOffset;
+      if (!is_uint(byte_offset) || byte_offset + bv.byteLength > buffer_lens[bv.buffer]) {
+        throw new Error("GLB bufferView exceeds buffer bounds.");
+      }
+      let stride: number | undefined;
+      if (bv.byteStride !== undefined) {
+        if (!is_uint(bv.byteStride) || bv.byteStride < 4 || bv.byteStride > 252) {
+          throw new Error("Invalid GLB bufferView stride.");
+        }
+        stride = bv.byteStride;
+      }
+      bv_lens.push(bv.byteLength);
+      bv_strides.push(stride);
+    }
+  }
+
+  if (gltf.images !== undefined) {
+    if (!Array.isArray(gltf.images)) {
+      throw new Error("Invalid GLB images.");
+    }
+    for (const img of gltf.images) {
+      if (!is_rec(img)) {
+        throw new Error("Invalid GLB image.");
+      }
+      if (img.uri !== undefined && !is_data_uri(img.uri)) {
+        throw new Error("External image URIs are not allowed in GLB previews.");
+      }
+      if (img.bufferView !== undefined && (!is_uint(img.bufferView) || img.bufferView >= bv_lens.length)) {
+        throw new Error("Invalid GLB image bufferView.");
+      }
+    }
+  }
+
+  if (gltf.accessors !== undefined) {
+    if (!Array.isArray(gltf.accessors)) {
+      throw new Error("Invalid GLB accessors.");
+    }
+    let total_elements = 0;
+    let total_bytes = 0;
+    for (const acc of gltf.accessors) {
+      if (!is_rec(acc) || typeof acc.type !== "string" || typeof acc.componentType !== "number" || !is_uint(acc.count)) {
+        throw new Error("Invalid GLB accessor.");
+      }
+      const item_size = GLTF_TYPE_SIZES[acc.type];
+      const elem_bytes = GLTF_COMP_BYTES[acc.componentType];
+      if (item_size === undefined || elem_bytes === undefined) {
+        throw new Error("Invalid GLB accessor type.");
+      }
+      const elems = acc.count * item_size;
+      const bytes = elems * elem_bytes;
+      total_elements += elems;
+      total_bytes += bytes;
+      if (!Number.isSafeInteger(total_elements) || total_elements > MAX_GLB_ACCESSOR_ELEMENTS || !Number.isSafeInteger(total_bytes) || total_bytes > MAX_GLB_ACCESSOR_BYTES) {
+        throw new Error("3D model geometry is too large to preview.");
+      }
+      if (acc.bufferView !== undefined) {
+        if (!is_uint(acc.bufferView) || acc.bufferView >= bv_lens.length) {
+          throw new Error("Invalid GLB accessor bufferView.");
+        }
+        const byte_offset = acc.byteOffset === undefined ? 0 : acc.byteOffset;
+        if (!is_uint(byte_offset)) {
+          throw new Error("Invalid GLB accessor offset.");
+        }
+        const bv_len = bv_lens[acc.bufferView];
+        const stride = bv_strides[acc.bufferView];
+        const item_bytes = item_size * elem_bytes;
+        if (stride !== undefined && stride !== item_bytes) {
+          if (acc.count > 0 && byte_offset + (acc.count - 1) * stride + item_bytes > bv_len) {
+            throw new Error("GLB accessor exceeds bufferView bounds.");
+          }
+        } else if (byte_offset + bytes > bv_len) {
+          throw new Error("GLB accessor exceeds bufferView bounds.");
+        }
+      }
+      if (acc.sparse !== undefined) {
+        if (!is_rec(acc.sparse) || !is_uint(acc.sparse.count) || acc.sparse.count > acc.count || !is_rec(acc.sparse.indices) || !is_rec(acc.sparse.values)) {
+          throw new Error("Invalid GLB sparse accessor.");
+        }
+        const idx = acc.sparse.indices;
+        const val = acc.sparse.values;
+        if (!is_uint(idx.bufferView) || idx.bufferView >= bv_lens.length || typeof idx.componentType !== "number") {
+          throw new Error("Invalid GLB sparse indices.");
+        }
+        const idx_bytes = GLTF_SPARSE_INDEX_BYTES[idx.componentType];
+        const idx_off = idx.byteOffset === undefined ? 0 : idx.byteOffset;
+        if (idx_bytes === undefined || !is_uint(idx_off) || idx_off + acc.sparse.count * idx_bytes > bv_lens[idx.bufferView]) {
+          throw new Error("GLB sparse indices exceed bufferView bounds.");
+        }
+        const val_off = val.byteOffset === undefined ? 0 : val.byteOffset;
+        if (!is_uint(val.bufferView) || val.bufferView >= bv_lens.length || !is_uint(val_off) || val_off + acc.sparse.count * item_size * elem_bytes > bv_lens[val.bufferView]) {
+          throw new Error("GLB sparse values exceed bufferView bounds.");
+        }
+      }
+    }
+  }
+}
+
+function needs_normals(geo: THREE.BufferGeometry): boolean {
+  const norm = geo.getAttribute("normal");
+  if (norm === undefined || norm.count === 0) {
+    return true;
+  }
+  for (let i = 0; i < norm.count; i++) {
+    const x = norm.getX(i);
+    const y = norm.getY(i);
+    const z = norm.getZ(i);
+    const len2 = x * x + y * y + z * z;
+    if (!Number.isFinite(len2) || len2 < 1e-12) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function load_object(src: string, signal: AbortSignal): Promise<THREE.Object3D> {
+  const buf = await fetch_bounded(src, signal);
   if (buf.byteLength === 0) {
     throw new Error("3D model file is empty.");
   }
   const ext = src.split("?")[0].split(".").pop()?.toLowerCase() ?? "";
   if (ext === "glb") {
-    const loader = new GLTFLoader();
+    validate_glb(buf);
+    const manager = new THREE.LoadingManager();
+    manager.setURLModifier((url) => {
+      if (!/^(?:blob:|data:[^,\s]*,)/i.test(url)) {
+        throw new Error("External resource URLs are not allowed in GLB previews.");
+      }
+      return url;
+    });
+    const loader = new GLTFLoader(manager);
     const gltf = await new Promise<{ scene: THREE.Group }>((ok, no) => {
       loader.parse(buf, "", ok, (err: unknown) => no(err instanceof Error ? err : new Error(typeof err === "string" ? err : "Invalid GLB file.")));
     });
     return gltf.scene;
   }
   if (ext === "stl") {
+    validate_stl(buf);
     const geo = new STLLoader().parse(buf);
     const pos = geo.getAttribute("position");
     if (pos === undefined || pos.count === 0) {
       geo.dispose();
       throw new Error("Invalid or empty STL mesh.");
     }
-    if (!geo.hasAttribute("normal")) {
+    if (needs_normals(geo)) {
       geo.computeVertexNormals();
     }
     const has_colors = geo.hasAttribute("color");
@@ -359,6 +718,7 @@ async function activate(viewer: Viewer): Promise<void> {
   const had_snap = viewer.state === "frozen";
   const token = ++viewer.seq;
   viewer.state = "loading";
+  viewer.el.classList.remove("err");
   viewer.abort?.abort();
   const abort = new AbortController();
   viewer.abort = abort;
@@ -368,14 +728,25 @@ async function activate(viewer: Viewer): Promise<void> {
   }
 
   let object: THREE.Object3D;
+  let acquired = false;
   try {
+    await acquire(abort.signal);
+    acquired = true;
     object = await load_object(viewer.src, abort.signal);
   } catch (err) {
     if (abort.signal.aborted || viewer.seq !== token || !viewer.el.isConnected) {
       return;
     }
-    fail_viewer(viewer, "Could not display " + (viewer.name || "3D model") + ": " + (err instanceof Error ? err.message : String(err)));
+    const label = viewer.name || "this 3D model";
+    const msg = err instanceof PreviewLimitError
+      ? "Preview skipped: " + label + " " + err.message + ". Use the download button to save it."
+      : "Could not display " + (viewer.name || "3D model") + ": " + (err instanceof Error ? err.message : String(err));
+    fail_viewer(viewer, msg);
     return;
+  } finally {
+    if (acquired) {
+      release();
+    }
   }
   if (abort.signal.aborted || viewer.seq !== token || !viewer.el.isConnected) {
     dispose_object(object);
@@ -408,10 +779,10 @@ async function activate(viewer: Viewer): Promise<void> {
   const scene = new THREE.Scene();
   const pmrem = new THREE.PMREMGenerator(renderer);
   const env_scene = new RoomEnvironment();
-  const env = pmrem.fromScene(env_scene, 0.04).texture;
+  const env = pmrem.fromScene(env_scene, 0.04);
   env_scene.dispose();
   pmrem.dispose();
-  scene.environment = env;
+  scene.environment = env.texture;
 
   const hemi = new THREE.HemisphereLight(0xffffff, 0x555566, 0.35);
   const key = new THREE.DirectionalLight(0xffffff, 0.75);
@@ -458,6 +829,7 @@ async function activate(viewer: Viewer): Promise<void> {
   };
   renderer.domElement.addEventListener("webglcontextlost", on_lost);
 
+  let updating = false;
   const gpu: Gpu = {
     renderer,
     scene,
@@ -483,14 +855,23 @@ async function activate(viewer: Viewer): Promise<void> {
     }
     prev_pos.copy(camera.position);
     prev_target.copy(controls.target);
-    controls.update();
+    updating = true;
+    try {
+      controls.update();
+    } finally {
+      updating = false;
+    }
     renderer.render(scene, camera);
     const moved = prev_pos.distanceToSquared(camera.position) > 1e-10 || prev_target.distanceToSquared(controls.target) > 1e-10;
-    if (gpu.dragging || (moved && gpu.settling > 0)) {
-      if (!gpu.dragging) {
-        gpu.settling--;
+    if (gpu.dragging) {
+      gpu.schedule(0);
+    } else if (moved && gpu.settling > 0) {
+      gpu.settling--;
+      if (gpu.settling > 0) {
+        gpu.schedule(0);
       }
-      gpu.raf = requestAnimationFrame(tick);
+    } else {
+      gpu.settling = 0;
     }
   };
 
@@ -499,7 +880,11 @@ async function activate(viewer: Viewer): Promise<void> {
     gpu.dragging = true;
     gpu.schedule(2);
   });
-  controls.addEventListener("change", () => gpu.schedule(2));
+  controls.addEventListener("change", () => {
+    if (!updating) {
+      gpu.schedule(2);
+    }
+  });
   controls.addEventListener("end", () => {
     gpu.dragging = false;
     gpu.schedule(45);
@@ -519,6 +904,9 @@ async function activate(viewer: Viewer): Promise<void> {
 }
 
 function dispose_object(object: THREE.Object3D): void {
+  const materials = new Set<{ dispose: () => void }>();
+  const textures = new Set<{ image?: unknown; dispose: () => void }>();
+  const bitmaps = new Set<ImageBitmap>();
   object.traverse((obj) => {
     if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points) {
       const geo: unknown = obj.geometry;
@@ -529,9 +917,27 @@ function dispose_object(object: THREE.Object3D): void {
       const mats: unknown[] = Array.isArray(raw) ? raw : [raw];
       for (const mat of mats) {
         if (mat instanceof THREE.Material) {
-          dispose_material(mat);
+          materials.add(mat);
         }
       }
     }
   });
+  for (const mat of materials) {
+    for (const val of Object.values(mat)) {
+      if (val instanceof THREE.Texture) {
+        textures.add(val);
+      }
+    }
+    mat.dispose();
+  }
+  for (const tex of textures) {
+    const img: unknown = tex.image;
+    if (typeof ImageBitmap !== "undefined" && img instanceof ImageBitmap) {
+      bitmaps.add(img);
+    }
+    tex.dispose();
+  }
+  for (const bmp of bitmaps) {
+    bmp.close();
+  }
 }

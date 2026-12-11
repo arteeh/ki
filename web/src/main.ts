@@ -870,7 +870,20 @@ function models(): void {
     MODEL_MOD = null;
     throw err;
   });
-  void MODEL_MOD.then((mod) => mod.sync(LOG)).catch(() => {});
+  void MODEL_MOD.then((mod) => mod.sync(LOG)).catch(() => {
+    for (const el of document.querySelectorAll<HTMLElement>("#log .media.model")) {
+      el.classList.add("err");
+      const reset = el.querySelector<HTMLButtonElement>(".model-reset");
+      if (reset !== null) {
+        reset.hidden = true;
+      }
+      const note = el.querySelector<HTMLElement>(".model-note");
+      if (note !== null) {
+        note.textContent = "Could not load 3D viewer.";
+        note.hidden = false;
+      }
+    }
+  });
 }
 
 const FRAMED = new WeakSet<HTMLIFrameElement>();
@@ -1567,7 +1580,11 @@ function nodes_set(was: Element, now: Element): void {
         y.data.startsWith(x.data) ? x.appendData(y.data.slice(x.data.length)) : (x.data = y.data);
       }
     } else if (x instanceof Element && y instanceof Element && x.tagName === y.tagName) {
-      if (x.matches(".media.model") && x.getAttribute("data-src") === y.getAttribute("data-src") && x.getAttribute("data-name") === y.getAttribute("data-name")) {
+      if (x.matches(".media.model") || y.matches(".media.model")) {
+        if (x.matches(".media.model") && y.matches(".media.model") && x.getAttribute("data-src") === y.getAttribute("data-src") && x.getAttribute("data-name") === y.getAttribute("data-name")) {
+          return;
+        }
+        x.replaceWith(y);
         return;
       }
       attrs_set(x, y);

@@ -15,7 +15,7 @@ Features
 - **Memory tree viewer** to browse what your agent knows.
 - **Web search** by the subscription vendors' own hosted tools (`claude-sub`, `openai-sub`, `google-sub`; on `openai-sub`, page reading too).
 - **Media viewing and native attachments:** `view_media` lets the agent inspect images (and video, audio, and PDF on supported models), and models with the required modalities natively receive audio, video, and PDF attachments.
-- **Images, video, audio and HTML pages inline** for the agent to show you things, or for you to show the agent.
+- **Images, video, audio, HTML pages and 3D models inline** for the agent to show you things, or for you to show the agent.
 - **Conversation mode** for when you want a short continuous back-and-forth without the agent forgetting anything you said (shout out to /grill-me!).
 - **MCP servers** per device. Ask your agent to set them up on your preferred device.
 - **Skills** read from the ~/.agents/skills folder of each device; type `/` to start one.
