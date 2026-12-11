@@ -3319,6 +3319,7 @@ namespace Main {
     });
     setInterval(() => {
       const kept = Owner.kept();
+      Tools.prune(Main.tools, kept);
       Main.socks.forEach((sock) => {
         if (kept.has(sock.data.who)) {
           sock.send(TICK);
@@ -3327,7 +3328,6 @@ namespace Main {
         Main.leave(sock, true);
         sock.close(QUIT, "signed out");
       });
-      Tools.prune(Main.tools, kept);
       Main.follow();
     }, PING / 2);
     for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) {
