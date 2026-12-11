@@ -30,7 +30,7 @@ import * as Timer from "./Timer.ts";
 import { Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB, Machine, SCRATCH } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, media_url, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -675,7 +675,7 @@ namespace Chat {
     chat.eye = Chat.eye(mem, from);
     chat.socks.forEach((sock) => Chat.show(chat, sock));
     const media = says.flatMap((say) => say.media ?? []);
-    const blocks = [...view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(chat.leader), { text: turn + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs), ...(media.length > 0 ? { media } : {}) }];
+    const blocks = [...view, Tools.devices(chat.tools), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(chat.leader), { text: turn + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs), ...(media.length > 0 ? { media } : {}) }];
     const model = chat.pick.model;
     const talking = snap.talk !== null;
     const session = snap.id;
@@ -1025,7 +1025,7 @@ namespace Chat {
 
   export function guess(chat: Chat): number {
     const mem = chat.mem;
-    const blocks = [...Memory.view(mem, mem.count, mem.view.parts, mem.talk, mem.talk_cuts, mem.talk_head), Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(Chat.leader(chat))];
+    const blocks = [...Memory.view(mem, mem.count, mem.view.parts, mem.talk, mem.talk_cuts, mem.talk_head), Tools.devices(chat.tools), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(Chat.leader(chat))];
     const texts = [...Object.values(Chat.system(chat)), JSON.stringify(Tools.list(false)), ...blocks.map((b) => b.text)];
     return Math.ceil(texts.reduce((n, text) => n + Memory.bytes(text), 0) / TOKEN);
   }
@@ -1409,7 +1409,7 @@ namespace Chat {
     const turn = turn_date === null ? [] : [{ text: Prompts.prompt("turn") + " " + Memory.clock(turn_date) + "\n\n", mark: false }];
     const starter = start?.note === undefined ? [] : [{ text: AskAI.labeled({ text: start.note, imgs: [], from: Prompts.sender("ki") }), mark: false }];
     // (what is at work changes by the minute: it goes after the cached chat)
-    const blocks = [...sub.view, Tools.devices(chat.tools, chat.id, chat.mem.dir), Tools.skills(chat.tools), history, Tools.at_work(chat.tools, sub.name), ...turn, ...starter, ...(parts.after === "" ? [] : [{ text: parts.after, mark: false, ...(media.length > 0 ? { media } : {}) }])];
+    const blocks = [...sub.view, Tools.devices(chat.tools), Tools.skills(chat.tools), history, Tools.at_work(chat.tools, sub.name), ...turn, ...starter, ...(parts.after === "" ? [] : [{ text: parts.after, mark: false, ...(media.length > 0 ? { media } : {}) }])];
     const used = (tokens: number, by: Pick, at?: number) => {
       if (Number.isFinite(tokens) && tokens > 0) {
         sub.used[Chat.used_key(by)] = { tokens: Math.round(tokens), at: Math.min(Math.max(0, at ?? sub.bytes), sub.bytes) };
@@ -3053,8 +3053,26 @@ namespace Main {
         return await Main.settings(req);
       }
       case "/api/media": {
+        if (req.method === "GET") {
+          const raw = new URL(req.url).searchParams.get("url") ?? "";
+          const parsed = media_url(raw);
+          if (parsed === null) {
+            return Response.json({ error: "Invalid media URL: " + raw }, { status: 400 });
+          }
+          const file = Main.stored(parsed.path);
+          if (file === null) {
+            return Response.json({ error: "Media file not found." }, { status: 404 });
+          }
+          return new Response(Bun.file(file), {
+            headers: {
+              "content-type": "application/octet-stream",
+              "x-content-type-options": "nosniff",
+              "cache-control": "private, max-age=31536000, immutable",
+            },
+          });
+        }
         if (req.method !== "POST" || req.body === null) {
-          return new Response("a file is posted", { status: 405 });
+          return new Response("a file is posted or fetched", { status: 405 });
         }
         // a device's upload names the agent or subagent it is for (#169)
         const q = new URL(req.url).searchParams;

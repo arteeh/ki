@@ -166,13 +166,12 @@ export namespace Tools {
     return tools.url + who;
   }
 
-  // id, dir: the agent whose store the chat's media are in (#169)
-  export function devices(tools: Tools, id: string, dir: string): Block {
+  export function devices(tools: Tools): Block {
     const temp  = (d: Device) => [...d.terms.values()][0]?.scratch ?? SCRATCH;
     const shell = (d: Device) => [...d.terms.values()][0]?.shell;
     const line  = ([name, d]: [string, Device]) => Prompts.prompt("device", { name, scratch: temp(d) }) + (shell(d) ? Prompts.prompt("device-shell", { shell: shell(d) ?? "" }) : "");
     const lines = Tools.opened(tools).map(line);
-    return { text: Prompts.prompt("devices", { devices: lines.length === 0 ? Prompts.prompt("devices-none") : lines.join("\n"), id, media: dir + "/docs/media/" }) + "\n\n", mark: false };
+    return { text: Prompts.prompt("devices", { devices: lines.length === 0 ? Prompts.prompt("devices-none") : lines.join("\n") }) + "\n\n", mark: false };
   }
 
   // each skill name once over the devices open now: the newest SKILL.md's,

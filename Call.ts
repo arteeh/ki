@@ -18,6 +18,8 @@ const THEIRS = /^(?:([A-Za-z0-9-]+)_)?([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*)__(.+)$/
 const READS = new Map<string, (x: Input) => Shown>([
   ["shell",      (x) => ({ head: text_of(x.command), blocks: [] })],
   ["view_media", (x) => ({ head: text_of(x.path), blocks: [] })],
+  ["upload",     (x) => ({ head: list(x.paths).map((p) => text_of(p)).join(" "), blocks: [] })],
+  ["download",   (x) => ({ head: text_of(x.url) + (typeof x.path === "string" && x.path !== "" ? " -> " + x.path : ""), blocks: [] })],
   ["zoom",       (x) => ({ head: (typeof x.agent === "string" && x.agent.trim() !== "" ? x.agent.trim() + " " : "") + msg_show(x.id, x.n) + (x.depth === undefined ? "" : " depth " + text_of(x.depth, "null")) + (x.at === undefined ? "" : " from char " + text_of(x.at, "null")), blocks: [] })],
   ["search_memory", (x) => {
     const parts: string[] = [];
@@ -40,6 +42,7 @@ const READS = new Map<string, (x: Input) => Shown>([
   ["web_search", (x) => (typeof x.type === "string" ? search_shown(x) : input_shown(x))],
   ["schedule",   schedule_shown],
   // history-only renderers for removed tools
+  ["host",       (x) => ({ head: list(x.paths).map((p) => text_of(p)).join(" "), blocks: [] })],
   ["view_image", (x) => ({ head: text_of(x.path), blocks: [] })],
   ["read",       (x) => ({ head: text_of(x.path) + lines_show(x.offset, x.limit), blocks: [] })],
   ["write",      (x) => ({ head: text_of(x.path), blocks: text_block(x.content) })],

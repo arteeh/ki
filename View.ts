@@ -424,6 +424,30 @@ export function media_query_name(name: string): string {
   return encodeURIComponent(name).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 }
 
+export function media_url(raw: string): { path: string; name: string } | null {
+  const hash = raw.indexOf("#");
+  const clean = hash >= 0 ? raw.slice(0, hash) : raw;
+  const q = clean.indexOf("?");
+  const pathname = q >= 0 ? clean.slice(0, q) : clean;
+  const query = q >= 0 ? clean.slice(q + 1) : "";
+  const m = /^\/(?:media|image)\/(?:[a-z0-9]{1,16}\/)?([^/?#\\]+)$/.exec(pathname);
+  if (m === null || !STORED.test(m[1])) {
+    return null;
+  }
+  const base = m[1];
+  let qname = "";
+  if (query !== "") {
+    const raw_name = new URLSearchParams(query).get("name");
+    if (raw_name !== null) {
+      if (raw_name.includes("/") || raw_name.includes("\\") || raw_name === "." || raw_name === ".." || /[\x00-\x1f\x7f]/.test(raw_name)) {
+        return null;
+      }
+      qname = media_name(raw_name);
+    }
+  }
+  return { path: pathname, name: qname || base };
+}
+
 export function store_file(url: string): StoreUrl | null {
   const m = STORE_URL.exec(url);
   if (m === null || media_kind(m[1]) !== null) {

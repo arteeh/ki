@@ -308,7 +308,7 @@ export namespace Agy {
           if (mode === "strict") {
             return fail("An image is " + bytes_label(raw) + ", over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit.");
           }
-          notes.push("[An image (" + bytes_label(raw) + ") was not attached because it exceeds google-sub's " + bytes_label(AGY_ITEM_MAX) + " inline limit; the file is on disk.]");
+          notes.push("[An image (" + bytes_label(raw) + ") was not attached because it exceeds google-sub's " + bytes_label(AGY_ITEM_MAX) + " inline limit; use download to fetch it to a device.]");
           continue;
         }
         imgs.push(img);
@@ -327,7 +327,7 @@ export namespace Agy {
           if (got.oversized) {
             seen.add(m.path);
             const size = got.size === undefined ? "" : " (" + bytes_label(got.size) + ")";
-            notes.push("[" + m.name + size + " was not attached because it exceeds google-sub's " + bytes_label(AGY_ITEM_MAX) + " inline limit; the file is on disk.]");
+            notes.push("[" + m.name + size + " was not attached because it exceeds google-sub's " + bytes_label(AGY_ITEM_MAX) + " inline limit; use download to fetch it to a device.]");
           }
           continue;
         }

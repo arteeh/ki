@@ -9,7 +9,8 @@ import { Mcp } from "./Mcp.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, text_of } from "./Json.ts";
 import * as Service from "./Service.ts";
-import { bytes_label, FRAME, image_kind, MEDIA_HEAD, media_detect, media_kind, media_unsupported, PING, QUIT, RETRY, SLOW, TICK, WIRE, type Server } from "./View.ts";
+import { bytes_label, FRAME, image_kind, MEDIA_HEAD, media_detect, media_kind, media_unsupported, media_url, PING, QUIT, RETRY, SLOW, TICK, WIRE, type Server } from "./View.ts";
+import { move_over } from "./Write.ts";
 
 const LOCAL = process.platform === "darwin" ? child.spawnSync("scutil", ["--get", "LocalHostName"]).stdout?.toString().trim() : "";
 const HOST  = LOCAL || os.hostname();
@@ -179,8 +180,11 @@ export async function run(given: string | undefined): Promise<void> {
 }
 
 function run_job(job: Job, url: string, token: string, signal: AbortSignal): Promise<Out> {
-  if (job.name === "host") {
-    return host(job, url, token, signal);
+  if (job.name === "upload") {
+    return upload(job, url, token, signal);
+  }
+  if (job.name === "download") {
+    return download(job, url, token, signal);
   }
   if (job.name === "view_media") {
     return view_media(job, url, token, signal);
@@ -271,12 +275,12 @@ async function view_media(job: Job, url: string, token: string, signal: AbortSig
   }
 }
 
-async function host(job: Job, url: string, token: string, signal: AbortSignal): Promise<{ text: string; fail: boolean }> {
+async function upload(job: Job, url: string, token: string, signal: AbortSignal): Promise<{ text: string; fail: boolean }> {
   const cwd = Machine.agent_dir(job.cwd);
   const lines: string[] = [];
   let fail = false;
   for (const p of [job.input.paths ?? []].flat().map(String)) {
-    const out = await host_one(Machine.at(cwd, p), p, url + "/api/media?who=" + encodeURIComponent(job.cwd) + "&name=", token, signal);
+    const out = await upload_one(Machine.at(cwd, p), p, url + "/api/media?who=" + encodeURIComponent(job.cwd) + "&name=", token, signal);
     fail ||= "error" in out;
     const stored = "error" in out ? "" : out.url;
     lines.push("error" in out ? out.error : (media_kind(stored) === null ? "" : "!") + "[" + path.basename(p).replace(/[[\]\\\n]/g, "") + "](" + stored + ")");
@@ -284,7 +288,7 @@ async function host(job: Job, url: string, token: string, signal: AbortSignal): 
   return { text: lines.join("\n"), fail };
 }
 
-async function host_one(file: string, shown: string, url: string, token: string, signal: AbortSignal): Promise<{ url: string } | { error: string }> {
+async function upload_one(file: string, shown: string, url: string, token: string, signal: AbortSignal): Promise<{ url: string } | { error: string }> {
   if (signal.aborted) {
     return { error: "Stopped." };
   }
@@ -301,6 +305,84 @@ async function host_one(file: string, shown: string, url: string, token: string,
     return { error: typeof out === "object" && out !== null && "error" in out && typeof out.error === "string" ? out.error : "HTTP " + res.status };
   } catch (err) {
     return { error: signal.aborted ? "Stopped." : "Can't reach the server: " + (err instanceof Error ? err.message : String(err)) };
+  }
+}
+
+
+async function download(job: Job, url: string, token: string, signal: AbortSignal): Promise<{ text: string; fail: boolean }> {
+  if (signal.aborted) {
+    return { text: "Stopped.", fail: true };
+  }
+  const raw = text_of(job.input.url).trim();
+  const parsed = media_url(raw);
+  if (parsed === null) {
+    return { text: "Invalid media URL: " + raw + " (expected a /media/... or /image/... path from the chat media store).", fail: true };
+  }
+  const cwd = Machine.agent_dir(job.cwd);
+  const given = typeof job.input.path === "string" ? job.input.path.trim() : "";
+  let dest = given === "" ? path.join(cwd, parsed.name) : Machine.at(cwd, given);
+  const stat = fs.statSync(dest, { throwIfNoEntry: false });
+  if (given !== "" && (stat?.isDirectory() || /[/\\]$/.test(given))) {
+    dest = path.join(dest, parsed.name);
+  }
+  let res: Response;
+  try {
+    res = await fetch(url + "/api/media?url=" + encodeURIComponent(parsed.path), { headers: Client.auth(token), signal });
+  } catch (err) {
+    return { text: signal.aborted ? "Stopped." : "Can't reach the server: " + err_why(err), fail: true };
+  }
+  if (!res.ok) {
+    const out: unknown = await res.json().catch(() => null);
+    const err = typeof out === "object" && out !== null && "error" in out && typeof out.error === "string" ? out.error : "HTTP " + res.status;
+    return { text: err, fail: true };
+  }
+  if (res.body === null) {
+    return { text: "Empty response from server.", fail: true };
+  }
+  const dir = path.dirname(dest);
+  let tmp = "";
+  let fh: fs.promises.FileHandle | null = null;
+  let bytes = 0;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    tmp = path.join(dir, ".ki-dl-" + crypto.randomUUID() + ".tmp");
+    fh = await fs.promises.open(tmp, "wx");
+    const reader = res.body.getReader();
+    try {
+      for (;;) {
+        if (signal.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new Error("Stopped.");
+        }
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        for (let off = 0; off < value.byteLength; ) {
+          const { bytesWritten } = await fh.write(value, off, value.byteLength - off);
+          off += bytesWritten;
+        }
+        bytes += value.byteLength;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    await fh.close();
+    fh = null;
+    if (signal.aborted) {
+      throw new Error("Stopped.");
+    }
+    move_over(tmp, dest);
+    tmp = "";
+    return { text: "Saved " + dest + " (" + bytes_label(bytes) + ")", fail: false };
+  } catch (err) {
+    if (fh !== null) {
+      await fh.close().catch(() => {});
+    }
+    if (tmp !== "") {
+      fs.rmSync(tmp, { force: true });
+    }
+    return { text: signal.aborted ? "Stopped." : err_why(err), fail: true };
   }
 }
 
