@@ -661,8 +661,9 @@ async function load_object(src: string, signal: AbortSignal): Promise<THREE.Obje
       geo.dispose();
       throw new Error("Invalid or empty STL mesh.");
     }
+    const recompute_normals = needs_normals(geo);
     geo.rotateX(-Math.PI / 2);
-    if (needs_normals(geo)) {
+    if (recompute_normals) {
       geo.computeVertexNormals();
     }
     const has_colors = geo.hasAttribute("color");
@@ -774,7 +775,7 @@ async function activate(viewer: Viewer): Promise<void> {
   const rect = viewer.stage.getBoundingClientRect();
   const w = Math.max(1, Math.floor(rect.width));
   const h = Math.max(1, Math.floor(rect.height));
-  const aspect = rect.width > 1 && rect.height > 1 ? rect.width / rect.height : 4 / 3;
+  const aspect = rect.width > 1 && rect.height > 1 ? rect.width / rect.height : 1;
   renderer.setSize(w, h, false);
 
   const scene = new THREE.Scene();

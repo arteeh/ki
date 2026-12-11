@@ -474,7 +474,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .msg iframe.page { width: 100%; height: 0; max-height: 70vh; border: 1px solid var(--hair); border-radius: 8px; background: var(--paper); color-scheme: light dark; }
 .msg .media.model { position: relative; width: 100%; aspect-ratio: 1; max-height: min(500px, 70vh); border: 0; background: transparent; }
 .msg .media.model.err { aspect-ratio: auto; max-height: none; min-height: 40px; }
-.msg .media.model .model-stage { display: block; width: 100%; height: 100%; position: relative; touch-action: none; cursor: grab; background: transparent; }
+.msg .media.model .model-stage { display: block; position: absolute; inset: 0; touch-action: none; cursor: grab; background: transparent; }
 .msg .media.model .model-stage:active { cursor: grabbing; }
 .msg .media.model.err .model-stage { display: none; }
 .msg .media.model .model-stage > :is(canvas, img) { display: block; width: 100%; height: 100%; background: transparent; object-fit: contain; }
