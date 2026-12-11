@@ -7,6 +7,7 @@ import * as config from "./Config.ts";
 import { Disk } from "./Disk.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, rec } from "./Json.ts";
+import { JOB } from "./Machine.ts";
 import * as Md from "./Md.ts";
 import * as Names from "./Names.ts";
 import { Pick } from "./Pick.ts";
@@ -307,9 +308,22 @@ export namespace Memory {
   export function laid(mem: Memory, ids: number[]): void {
     const fresh: Leaf[] = [];
     let grouped = mem.grouped;
-    for (const i of ids.filter((i) => i >= mem.grouped && Memory.incoming(Memory.at(mem, i)))) {
-      fresh.push(...Memory.chunks(mem, grouped, i), { a: i, x: 0, work: false });
-      grouped = i + 1;
+    for (const i of ids) {
+      if (i < grouped) {
+        continue;
+      }
+      const root = Memory.at(mem, i);
+      if (!Memory.incoming(root)) {
+        continue;
+      }
+      if (is_job(root)) {
+        const [, b] = Memory.pages_of(mem, i);
+        fresh.push(...Memory.chunks(mem, grouped, i), ...Memory.chunks(mem, i, b));
+        grouped = b;
+      } else {
+        fresh.push(...Memory.chunks(mem, grouped, i), { a: i, x: 0, work: false });
+        grouped = i + 1;
+      }
     }
     if (fresh.length > 0) {
       Memory.lay(mem, fresh, grouped);
@@ -576,7 +590,7 @@ export namespace Memory {
     }
     const body = pages.map((p) => p.text).join("");
     const pics = pages.flatMap((p) => p.images ?? []).map((name) => "\n[image docs/images/" + name + "]").join("");
-    const own = m.kind === "echo" ? 0 : m.result === undefined ? body.length : m.result + 1;
+    const own = m.kind === "echo" ? 0 : m.result !== undefined ? m.result + 1 : is_job(m) ? job_own(body) : body.length;
     return { text: head + body + pics, runs: [[head.length, 0], [head.length + own, 1], [head.length + body.length, RESULT], [head.length + body.length + pics.length, 0]] };
   }
 
@@ -1000,7 +1014,8 @@ export namespace Memory {
   // a message's pages, all of its date
   export function pages(msg: Msg): Msg[] {
     const date = msg.date ?? new Date().toISOString();
-    const texts = text_pages(msg.text, msg.kind, msg.result, msg.lead);
+    const nl = msg.result === undefined && is_job(msg) ? msg.text.indexOf("\n") : -1;
+    const texts = text_pages(msg.text, msg.kind, msg.result ?? (nl >= 0 ? nl : undefined), msg.lead);
     const pics = msg.images ?? [];
     return texts.map((text, k) => {
       const images = k === texts.length - 1 ? pics : [];
@@ -2235,7 +2250,7 @@ export namespace Memory {
   // whole in the view, else its first, else the first in no leaf
   export function turn(mem: Memory): number {
     const whole = mem.view.parts.slice(mem.view.parts.findLastIndex((part) => part.l > 0) + 1);
-    const user = whole.findLast((part) => !mem.leaves[part.i].work && ["user", "work"].includes(Memory.message(mem, mem.leaves[part.i].a)?.kind ?? ""));
+    const user = whole.findLast((part) => mem.leaves[part.i].x === 0 && ["user", "work"].includes(Memory.message(mem, mem.leaves[part.i].a)?.kind ?? ""));
     const part = user ?? whole[0];
     return part === undefined ? mem.grouped : Memory.leaf_page(mem, part.i);
   }
@@ -2534,4 +2549,13 @@ function stamp(iso: string): { day: string; weekday: string; time: string; secon
   const off = -d.getTimezoneOffset();
   const zone = (off < 0 ? "-" : "+") + two(Math.floor(Math.abs(off) / 60)) + ":" + two(Math.abs(off) % 60);
   return { day: d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()), weekday: WEEKDAYS[d.getDay()], time: two(d.getHours()) + ":" + two(d.getMinutes()), seconds: two(d.getSeconds()), zone };
+}
+
+function is_job(msg: Msg): boolean {
+  return msg.kind === "work" && msg.imported !== true && msg.from === undefined && msg.text.startsWith(JOB);
+}
+
+function job_own(text: string): number {
+  const nl = text.indexOf("\n");
+  return nl >= 0 ? nl + 1 : text.length;
 }
