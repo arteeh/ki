@@ -1,7 +1,7 @@
 import * as crypto from "node:crypto";
 import KEY from "./release/ki.pub" with { type: "text" };
 
-export const VERSION = "54.beta3";
+export const VERSION = "54";
 
 const PRE = /\.beta[1-9][0-9]*$/;
 export const PRERELEASE = PRE.test(VERSION);
