@@ -106,8 +106,9 @@ type Turn = {
   gist  : number;
   stopped: boolean;
   noted : boolean;
-  subs  : Map<string, Sub<Msg>>;
-  gone  : Map<string, string>;
+  subs       : Map<string, Sub<Msg>>;
+  restarting : Map<string, Promise<void>>;
+  gone       : Map<string, string>;
   leader: string | null;
   talk_id      : number;
   talk_was_id  : number;
@@ -272,7 +273,7 @@ namespace Chat {
     const pick = Pick.load(mem.pick, config.OFFER, Pick.default_pick(config.OFFER));
     const chat: Chat = {
       id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", asked: false,
-      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), gone: new Map(), leader: null,
+      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), restarting: new Map(), gone: new Map(), leader: null,
       talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, cut: defer ? cut : null, resumed_turn: false,
     };
     const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), subs: Chat.subs_of(chat) };
@@ -1167,7 +1168,7 @@ namespace Chat {
   export function subs_of(chat: Chat): Subs {
     return {
       spawn   : (tasks) => Chat.spawn(chat, tasks),
-      tell    : (name, text) => Promise.resolve(Chat.tell(chat, name, text)),
+      tell    : (name, text) => Chat.tell(chat, name, text),
       stop    : (name, why) => Chat.sub_stop(chat, name, Chat.name(chat) || "Ki", why),
       working : () => [...chat.subs.values()].filter(Chat.sub_alive).map((s) => s.name + " (" + Chat.sub_doing(s) + ")"),
       show    : (name) => (chat.subs.has(name) || Memory.agent(chat.mem, name) !== null ? Memory.agent_show(chat.mem, name) : null),
@@ -1273,7 +1274,7 @@ namespace Chat {
     const how = Chat.sub_role(chat, name, log);
     const task = log.find((r) => r.kind === "user")?.text ?? "";
     const view = how === null ? "" : how.memory ? await Chat.sub_view(chat) : [];
-    if (how === null || typeof view === "string" || chat.subs.has(name)) {
+    if (how === null || typeof view === "string" || chat.subs.has(name) || Main.chats.get(chat.id) !== chat) {
       return;
     }
     const sub = Chat.sub_start(chat, how.role, how.memory, how.mcp, task, view, name);
@@ -1502,7 +1503,14 @@ namespace Chat {
     Chat.change(chat);
   }
 
-  export function tell(chat: Chat, name: string, text: string): Done {
+  export async function tell(chat: Chat, name: string, text: string): Promise<Done> {
+    const starting = chat.restarting.get(name);
+    if (starting !== undefined) {
+      await starting;
+      if (Main.chats.get(chat.id) !== chat) {
+        return { text: Chat.sub_gone(chat, name, "; spawn a new one."), fail: true };
+      }
+    }
     const sub = chat.subs.get(name);
     if (sub === undefined || !Chat.sub_alive(sub)) {
       return { text: Chat.sub_gone(chat, name, "; spawn a new one."), fail: true };
@@ -1518,6 +1526,13 @@ namespace Chat {
 
   // a stop ends it at once, its device processes too; it is done then
   export async function sub_stop(chat: Chat, name: string, by: string, why: string): Promise<Done> {
+    const starting = chat.restarting.get(name);
+    if (starting !== undefined) {
+      await starting;
+      if (Main.chats.get(chat.id) !== chat) {
+        return { text: Chat.sub_gone(chat, name, "."), fail: false };
+      }
+    }
     const sub = chat.subs.get(name);
     if (sub === undefined) {
       return { text: Chat.sub_gone(chat, name, "."), fail: !chat.gone.has(name) && Memory.agent(chat.mem, name) === null };
@@ -1584,6 +1599,13 @@ namespace Chat {
   export async function job_done(chat: Chat, id: string, agent: string, text: string): Promise<Answer> {
     if (Main.resuming !== null) {
       await Main.resuming;
+      if (Main.chats.get(chat.id) !== chat) {
+        return {};
+      }
+    }
+    const starting = chat.restarting.get(agent);
+    if (starting !== undefined) {
+      await starting;
       if (Main.chats.get(chat.id) !== chat) {
         return {};
       }
@@ -1922,7 +1944,14 @@ namespace Chat {
     chat.mem.interrupted = p.turn;
     // its subagents go on even in an archive: their reports wait there
     for (const name of p.subs) {
-      void Chat.sub_restart(chat, name);
+      const starting = Chat.sub_restart(chat, name).catch((err: unknown) => {
+        console.error("ki: subagent restart failed: " + err_stack(err));
+      }).finally(() => {
+        if (chat.restarting.get(name) === starting) {
+          chat.restarting.delete(name);
+        }
+      });
+      chat.restarting.set(name, starting);
     }
     if (Chat.archived(chat)) {
       chat.mem.held = [...p.queued, ...chat.mem.held];
@@ -2008,15 +2037,7 @@ namespace Chat {
   }
 
   export function stop(chat: Chat, why: string | null): void {
-    [...chat.subs.values()].forEach((sub) => {
-      if (sub.run.busy) {
-        Run.stop(sub.run, null);
-      } else if (sub.waiting) {
-        sub.why = why ?? "Stopped.";
-        sub.replies.push(sub.why);
-        Chat.sub_done(chat, sub, false);
-      }
-    });
+    chat.subs.forEach((sub) => Run.stop(sub.run, null));
     const turn = chat.main.busy && !chat.main.halt.signal.aborted;
     Run.stop(chat.main, turn ? why : null);
     if (!turn) {
@@ -3358,8 +3379,8 @@ namespace Main {
       Main.resume_chats();
     } else {
       resuming = Main.devices_begin(expected).then(() => {
-        resuming = null;
         Main.resume_chats();
+        resuming = null;
       });
     }
     for (const note of [config.MCP_ENV_NOTE, config.MCP_FILE_STARTUP_NOTE]) {

@@ -100,8 +100,8 @@ export namespace Run {
     run.halt = new AbortController();
     let again = false;
     try {
-      await Run.logs(run);
       kind.begin(run);
+      await Run.logs(run);
       for (let go = true; go && run.wait.length > 0; ) {
         const asked = kind.ask(run, () => run.wait.splice(0));
         const ask = asked instanceof Promise ? await asked : asked;

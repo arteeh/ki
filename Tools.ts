@@ -272,7 +272,7 @@ export namespace Tools {
   export function at_work(tools: Tools, who: string): Block {
     const subs = tools.seats.get(who)?.subs?.working() ?? [];
     const mine = (agent: string) => agent === who || subs.some((s) => s.startsWith(agent + " "));
-    const jobs = [...tools.devices].flatMap(([device, d]) => d.bg.jobs.filter((j) => mine(j.agent)).map((j) => j.id + " (" + [device, ...(j.agent === who ? [] : [j.agent]), j.command.replace(/\s+/g, " ").trim().slice(0, 60), Math.round((Date.now() - j.since) / 60e3) + " min"].join(", ") + ")"));
+    const jobs = [...tools.devices].flatMap(([device, d]) => d.bg.jobs.filter((j) => mine(j.agent)).map((j) => j.id + " (" + [device, ...(d.bg.term === "" ? ["offline"] : []), ...(j.agent === who ? [] : [j.agent]), j.command.replace(/\s+/g, " ").trim().slice(0, 60), Math.round((Date.now() - j.since) / 60e3) + " min"].join(", ") + ")"));
     const text = (subs.length === 0 ? "" : Prompts.prompt("subs", { subs: subs.join(", ") }) + "\n") + (jobs.length === 0 ? "" : Prompts.prompt("jobs", { jobs: jobs.join(", ") }) + "\n");
     return { text: text === "" ? "" : text + "\n", mark: false };
   }
@@ -817,7 +817,7 @@ export namespace Tools {
     }
     // its jobs go on, and it reports them once back (#228)
     if (d.bg.term === term) {
-      d.bg = { term: "", jobs: [] };
+      d.bg.term = "";
     }
     Tools.plug(tools);
   }
@@ -833,7 +833,7 @@ export namespace Tools {
 
   export function running(tools: Tools, device: string, term: string, jobs: unknown): void {
     const d = tools.devices.get(device);
-    if (d !== undefined) {
+    if (d !== undefined && d.terms.has(term)) {
       d.bg = { term, jobs: items(jobs).map((j) => ({ id: text_of(get(j, "id")), agent: text_of(get(j, "agent")), command: text_of(get(j, "command")), since: Number(get(j, "since")) })) };
       tools.hub.change();
     }
