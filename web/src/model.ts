@@ -307,9 +307,9 @@ async function load_object(src: string, signal: AbortSignal): Promise<THREE.Obje
     }
     const has_colors = geo.hasAttribute("color");
     const mat = new THREE.MeshStandardMaterial({
-      color: has_colors ? 0xffffff : 0xb8bec8,
-      roughness: 0.58,
-      metalness: 0.08,
+      color: has_colors ? 0xffffff : 0xa4acb8,
+      roughness: 0.62,
+      metalness: 0.1,
       vertexColors: has_colors,
     });
     return new THREE.Mesh(geo, mat);
@@ -397,7 +397,7 @@ async function activate(viewer: Viewer): Promise<void> {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 0.92;
 
   const rect = viewer.stage.getBoundingClientRect();
   const w = Math.max(1, Math.floor(rect.width));
@@ -413,10 +413,10 @@ async function activate(viewer: Viewer): Promise<void> {
   pmrem.dispose();
   scene.environment = env;
 
-  const hemi = new THREE.HemisphereLight(0xffffff, 0x777788, 0.7);
-  const key = new THREE.DirectionalLight(0xffffff, 1.1);
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x555566, 0.35);
+  const key = new THREE.DirectionalLight(0xffffff, 0.75);
   key.position.set(1.5, 2.5, 2);
-  const fill = new THREE.DirectionalLight(0xdce8ff, 0.45);
+  const fill = new THREE.DirectionalLight(0xc8d8f0, 0.25);
   fill.position.set(-2, -1, -1.5);
   scene.add(hemi, key, fill);
 
