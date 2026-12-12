@@ -1424,7 +1424,7 @@ function hear_now(msg: View.Server): void {
     faces_sync(v.team);
     copy_keys().filter((k) => !v.team.some((m) => k.slice(COPY.length).split("/")[0] === m.id)).forEach((k) => localStorage.removeItem(k));
     start(v.team);
-    if (location.pathname === "/" && v.agent !== home()) {
+    if (location.pathname === "/" && WIDE.matches && v.agent !== home()) {
       route();
     }
     if (location.pathname === "/settings") {

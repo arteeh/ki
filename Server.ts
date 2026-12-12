@@ -802,6 +802,9 @@ namespace Chat {
     void Machine.nap(ms, wake.signal).then(() => Chat.go_on(chat, wake));
     Chat.change(chat);
     if (first) {
+      if (chat.mem.origin === null) {
+        Chat.active(chat);
+      }
       Chat.ring(chat, limit_note(chat.main.limit, known ? "resumes" : "tries again"), true);
     }
   }
@@ -919,10 +922,23 @@ namespace Chat {
     }
   }
 
+  export function active(chat: Chat, at = Date.now()): void {
+    if (!Number.isFinite(at) || at <= chat.mem.active_at) {
+      return;
+    }
+    chat.mem.active_at = at;
+    Memory.save(chat.mem);
+    Main.team_soon();
+  }
+
   export function put(chat: Chat, msg: Log, sent = false): Msg {
     const queued = sent ? { sent } : {};
     const first = chat.mem.open === 0;
     const roots = Memory.push(chat.mem, [msg]);
+    if (msg.imported !== true && (msg.kind === "user" || (msg.kind === "reply" && chat.mem.origin === null))) {
+      const parsed = Date.parse(roots[0].date);
+      Chat.active(chat, Number.isNaN(parsed) ? Date.now() : parsed);
+    }
     if (msg.kind === "reply" && chat.mem.origin === null && msg.imported !== true && !Chat.seen(chat)) {
       Team.unread(chat.id, null);
       chat.told = true;
@@ -1746,6 +1762,9 @@ namespace Chat {
     const last = Memory.message(chat.mem, k);
     const note = chat.noted ? chat.mem.notes.get(chat.mem.count)?.findLast((a) => a.kind === "note")?.text : undefined;
     if (done && note !== undefined) {
+      if (chat.mem.origin === null) {
+        Chat.active(chat);
+      }
       return Chat.ring(chat, note, true);
     }
     if (done || last?.kind !== "reply") {
@@ -2778,7 +2797,15 @@ namespace Main {
   let teamed: ReturnType<typeof setTimeout> | undefined;
 
   export function mates(): Mate[] {
-    return Team.all().map((a) => {
+    const rank = (a: Agent) => {
+      const mem = Main.chats.get(a.id)?.mem;
+      const at = mem !== undefined && mem.active_at > 0 ? mem.active_at : a.made;
+      return { leader: mem?.leader === true ? 1 : 0, at, made: a.made, id: a.id };
+    };
+    return Team.all().sort((x, y) => {
+      const [a, b] = [rank(x), rank(y)];
+      return b.leader - a.leader || b.at - a.at || b.made - a.made || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    }).map((a) => {
       const chat = Main.chats.get(a.id);
       return { id: a.id, name: a.name, about: a.about, picture: a.picture, unread: a.unread, last: chat === undefined ? "" : Chat.last(chat), busy: chat?.main.busy === true || (chat !== undefined && Chat.has_deferred_turn(chat)), archived: a.archived, subs: chat === undefined ? [] : [...chat.subs.values()].map((sub) => Chat.sub_row(chat, sub)) };
     });
@@ -2928,9 +2955,13 @@ namespace Main {
   }
 
   export function lead_set(chat: Chat, knobs: { leader: boolean; lines: number }): void {
-    if (chat.mem.leader !== knobs.leader || chat.mem.lines !== knobs.lines) {
+    const moved = chat.mem.leader !== knobs.leader;
+    if (moved || chat.mem.lines !== knobs.lines) {
       [chat.mem.leader, chat.mem.lines] = [knobs.leader, knobs.lines];
       Memory.save(chat.mem);
+      if (moved) {
+        Main.team_soon();
+      }
     }
   }
 

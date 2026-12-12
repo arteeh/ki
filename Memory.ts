@@ -65,7 +65,7 @@ export type Used = { tokens: number; at: number };
 type TalkWas = { talk: number; cuts: number[]; head: string | null; used: Record<string, Used> };
 type Talked = { bytes: number; day: string; weekday: string; zone: string };
 
-type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_head_tag?: string; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; head_tag?: unknown; used?: unknown } | null; turn_at?: number; leader?: boolean; lines?: number; used?: unknown; hop?: number; origin?: string | null };
+type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_head_tag?: string; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; head_tag?: unknown; used?: unknown } | null; turn_at?: number; active_at?: number; leader?: boolean; lines?: number; used?: unknown; hop?: number; origin?: string | null };
 
 // main: the run's inbox, as it was last; held: what came for an archived
 // agent, delivered on its restore
@@ -94,6 +94,7 @@ type Chosen = {
   talk_head: string | null;
   talk_was : TalkWas | null;
   turn_at  : number;
+  active_at: number;
   leader   : boolean;
   lines    : number;
   talked   : Map<number, Talked>;
@@ -184,7 +185,7 @@ export namespace Memory {
   export function load(dir: string, share: Memory["share"], acted: Memory["acted"] = () => {}): Memory {
     fs.mkdirSync(dir, { recursive: true });
     const mem: Memory = {
-      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
+      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, active_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: config.MEMORY_CONTEXT }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
       leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null,
     };
@@ -217,6 +218,7 @@ export namespace Memory {
       ? { talk: saved.talk_was.talk, cuts: Array.isArray(saved.talk_was.cuts) ? saved.talk_was.cuts.filter((n) => typeof n === "number") : [], head: typeof saved.talk_was.head === "string" && saved.talk_was.head_tag === tag ? saved.talk_was.head : null, used: Memory.read_used(saved.talk_was.used, saved.talk_was.talk, mem.count) }
       : null;
     mem.turn_at = typeof saved?.turn_at === "number" ? Math.min(Math.max(0, saved.turn_at), mem.count) : Memory.last_turn(mem);
+    mem.active_at = typeof saved?.active_at === "number" && Number.isFinite(saved.active_at) && saved.active_at >= 0 ? saved.active_at : Memory.last_active(mem);
     if (fs.existsSync(dir + NOTES)) {
       for (const note of Memory.lines(dir + NOTES)) {
         const [at, text, kind] = [get(note, "at"), get(note, "text"), get(note, "kind")];
@@ -778,7 +780,7 @@ export namespace Memory {
     const [chat, seen] = [mem.view, mem.seen].map((view): Kept => ({ parts: view.parts.map((part) => [part.l, part.i]), batch: view.batch }));
     const tag = head_tag();
     const talk_was = mem.talk_was === null ? null : { ...mem.talk_was, ...(mem.talk_was.head === null ? {} : { head_tag: tag }) };
-    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, ...(mem.talk_head === null ? {} : { talk_head_tag: tag }), talk_was, turn_at: mem.turn_at, leader: mem.leader, lines: mem.lines, used: mem.used, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...mem.ends }));
+    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, ...(mem.talk_head === null ? {} : { talk_head_tag: tag }), talk_was, turn_at: mem.turn_at, active_at: mem.active_at, leader: mem.leader, lines: mem.lines, used: mem.used, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...mem.ends }));
     move_over(file + ".new", file);
     void Disk.wrote(file);
   }
@@ -1967,6 +1969,19 @@ export namespace Memory {
       }
     }
     return mem.count;
+  }
+
+  export function last_active(mem: Memory): number {
+    for (let i = mem.count - 1; i >= 0; i--) {
+      const root = Memory.at(mem, i);
+      if ((root.kind === "user" || root.kind === "reply") && !root.imported) {
+        const at = Date.parse(root.date);
+        if (!Number.isNaN(at) && at > 0) {
+          return at;
+        }
+      }
+    }
+    return 0;
   }
 
   export function part(mem: Memory, id: number, n: number): Part | null {
