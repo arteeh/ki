@@ -13,7 +13,7 @@ import { Pick as Picks } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import { Team } from "./Team.ts";
 import * as Timer from "./Timer.ts";
-import { bytes_label, media_name, openrouter_media, PING, type BgJob, type Slash } from "./View.ts";
+import { bytes_label, codex_media, media_name, openrouter_media, PING, type BgJob, type Slash } from "./View.ts";
 import { Sub, type Spawn } from "./Sub.ts";
 import { err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
@@ -390,7 +390,7 @@ export namespace Tools {
         }
         const text = [out.text, hand_skip ?? "", hand_note ?? ""].filter((s) => s !== "").join("\n");
         const parts = hand_note === null && !(vendor === "google-sub" && hand_skip !== null) ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
-        const meta = vendor === "openrouter-api" && media.length > 0 ? { _meta: { media } } : {};
+        const meta = (vendor === "openrouter-api" || vendor === "openai-sub") && media.length > 0 ? { _meta: { media } } : {};
         return { content: [{ type: "text", text }, ...parts], isError: out.fail, ...meta };
       }
       case "ping": {
@@ -449,6 +449,10 @@ export namespace Tools {
     if (vendor === "openrouter-api") {
       const mods = Picks.modalities({ vendor: "openrouter-api", model, effort: "", speed: "" }, config.OFFER.catalog);
       return openrouter_media(mods).map((m) => m.type);
+    }
+    if (vendor === "openai-sub") {
+      const mods = Picks.modalities({ vendor: "openai-sub", model, effort: "", speed: "" }, config.OFFER.catalog);
+      return codex_media(mods).map((m) => m.type);
     }
     if (vendor === "google-sub") {
       return Agy.media_accept(model);

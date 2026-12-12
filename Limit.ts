@@ -24,6 +24,7 @@ const STAGGER_LOOK = 1e3;
 
 const MB = 1024 * 1024;
 export const AGY_ITEM_MAX = 20 * MB;
+export const CODEX_AUDIO_MAX = 50 * MB;
 
 // Verified first-party Messages API limits for claude-sub:
 // https://platform.claude.com/docs/en/build-with-claude/vision
@@ -113,7 +114,7 @@ export namespace Limit {
   }
 
   export function media_max_bytes(vendor: string): number | null {
-    return vendor === "google-sub" ? AGY_ITEM_MAX : null;
+    return vendor === "google-sub" ? AGY_ITEM_MAX : vendor === "openai-sub" ? CODEX_AUDIO_MAX : null;
   }
 
   export function claude_max_images(input_tokens: number): number {

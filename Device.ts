@@ -244,7 +244,7 @@ async function view_media(job: Job, url: string, token: string, signal: AbortSig
   }
   const info = media_detect(head, file);
   if (info === null) {
-    return { text: "Not a supported image or media file (images: png, jpeg, gif, webp; video: mp4, webm, mpeg, mov; audio: wav, mp3, ogg, m4a; file: pdf).", fail: true };
+    return { text: "Not a supported image or media file (images: png, jpeg, gif, webp; video: mp4, webm, mpeg, mov; audio: wav, mp3, ogg, m4a, webm; file: pdf).", fail: true };
   }
   const accept = Array.isArray(job.input.accept) ? job.input.accept.map(String) : [];
   if (!accept.includes(info.type)) {

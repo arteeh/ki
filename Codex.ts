@@ -1,15 +1,16 @@
 import * as fs from "node:fs";
+import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import type { AccountLoginCompletedNotification, AccountRateLimitsUpdatedNotification, AgentMessageDeltaNotification, DynamicToolCallParams, DynamicToolCallResponse, ErrorNotification, GetAccountRateLimitsResponse, GetAccountResponse, InitializeParams, ItemCompletedNotification, ItemStartedNotification, LoginAccountResponse, ModelListResponse, RateLimitReachedType, RateLimitSnapshot, ReasoningSummaryPartAddedNotification, ReasoningSummaryTextDeltaNotification, ThreadItem, ThreadStartParams, ThreadStartResponse, ThreadTokenUsageUpdatedNotification, Turn, TurnCompletedNotification, TurnStartParams, TurnStartResponse, UserInput } from "./CodexTypes.ts";
-import { AskAI, type Ask, type Block, type End, type Event, type Img, type Try } from "./AskAI.ts";
+import type { AccountLoginCompletedNotification, AccountRateLimitsUpdatedNotification, AgentMessageDeltaNotification, DynamicToolCallOutputContentItem, DynamicToolCallParams, DynamicToolCallResponse, ErrorNotification, GetAccountRateLimitsResponse, GetAccountResponse, InitializeParams, ItemCompletedNotification, ItemStartedNotification, LoginAccountResponse, ModelListResponse, RateLimitReachedType, RateLimitSnapshot, ReasoningSummaryPartAddedNotification, ReasoningSummaryTextDeltaNotification, ThreadItem, ThreadStartParams, ThreadStartResponse, ThreadTokenUsageUpdatedNotification, Turn, TurnCompletedNotification, TurnStartParams, TurnStartResponse, UserInput } from "./CodexTypes.ts";
+import { AskAI, type Ask, type Block, type End, type Event, type Img, type Media, type Try } from "./AskAI.ts";
 import { Agent, BUSY, type Emit, type Tool } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import * as config from "./Config.ts";
-import { Limit, type Off } from "./Limit.ts";
+import { CODEX_AUDIO_MAX, Limit, type Off } from "./Limit.ts";
 import { OpenAI } from "./OpenAI.ts";
-import type { Listed } from "./Pick.ts";
+import { Pick, type Listed, type Modality } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
-import { live_push, type Live } from "./View.ts";
+import { bytes_label, live_push, media_by_type, type Live } from "./View.ts";
 import { err_why } from "./Err.ts";
 import { Gone, json_rpc, type Msg } from "./JsonRpc.ts";
 import { get, list, str } from "./Json.ts";
@@ -82,8 +83,10 @@ const DECLINE: Record<string, unknown> = {
   execCommandApproval                     : { decision: { denied: { rejection: "Ki runs no commands here" } } },
 };
 
-// it delegates to Codex's own agents (#197 Decision 6)
-const ULTRA = "ultra";
+// ultra delegates to Codex's own agents (#197); persistent enables Codex's 24h mode targeting disabled built-in tools (#301)
+const SKIP_EFFORTS = new Set(["ultra", "persistent"]);
+const MODALITIES: readonly Modality[] = ["audio", "video"];
+const MEDIA_CHUNK = 256 * 1024;
 
 const SIGN_IN = "openai-sub is not signed in, or its sign-in expired: run `ki serve chatgpt login` on the server";
 
@@ -282,10 +285,12 @@ export namespace Codex {
   // a thread that isn't back at its start cleanly (a turn that hung, ended
   // with its app server, or whose revert failed) is deleted, never used again
   export async function on_thread(app: App, ask: Ask, tools: Tool[], emit: Emit, log: (ev: Event) => void, signal: AbortSignal, limit: Limit, acted: { v: boolean }, fresh: (why?: string) => void): Promise<Partial<End>> {
+    const modalities = Pick.modalities(ask, config.OFFER.catalog);
     const say = await AskAI.steered(ask);
-    const whole = [...ask.blocks, ...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs }])].filter((b) => b.text !== "");
+    const keep = (b: Block) => b.text !== "" || (b.imgs?.length ?? 0) > 0 || (b.media?.length ?? 0) > 0;
+    const whole = [...ask.blocks, ...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs, ...(say.media === undefined ? {} : { media: say.media }) }])].filter(keep);
     const thread = await Codex.thread(app, ask, tools);
-    let input = Codex.input(whole);
+    let input = await Codex.input(whole, modalities);
     let first: string | null = null;
     let clean = true;
     try {
@@ -320,7 +325,7 @@ export namespace Codex {
         }
         fresh(got.out.limit.why || "limit");
         if (acted.v) {
-          input = Codex.input([{ text: AskAI.labeled({ text: Prompts.prompt("go-on"), imgs: [], from: Prompts.sender("ki") }), mark: false }]);
+          input = await Codex.input([{ text: AskAI.labeled({ text: Prompts.prompt("go-on"), imgs: [], from: Prompts.sender("ki") }), mark: false }], modalities);
         } else {
           const back = await Codex.revert(app, thread, first);
           first = null;
@@ -403,8 +408,88 @@ export namespace Codex {
     }
   }
 
-  export function input(blocks: Block[]): UserInput[] {
-    return blocks.flatMap((b): UserInput[] => [{ type: "text", text: b.text, text_elements: [] }, ...(b.imgs ?? []).map(Codex.image)]);
+  export async function read_media(m: Media): Promise<{ ok: true; data: string } | { ok: false; error: string; oversized?: boolean; size?: number }> {
+    let fh: fsp.FileHandle | null = null;
+    try {
+      const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+      fh = await fsp.open(m.path, flags);
+      const st = await fh.stat();
+      if (!st.isFile() || st.size <= 0) {
+        return { ok: false, error: m.name + ": empty or unreadable media file." };
+      }
+      if (st.size > CODEX_AUDIO_MAX) {
+        return { ok: false, oversized: true, size: st.size, error: m.name + " is " + bytes_label(st.size) + ", over openai-sub's " + bytes_label(CODEX_AUDIO_MAX) + " per-item limit." };
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const buf = Buffer.allocUnsafe(MEDIA_CHUNK);
+      for (;;) {
+        const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+        if (bytesRead === 0) {
+          break;
+        }
+        total += bytesRead;
+        if (total > CODEX_AUDIO_MAX) {
+          return { ok: false, oversized: true, error: m.name + " is over openai-sub's " + bytes_label(CODEX_AUDIO_MAX) + " per-item limit." };
+        }
+        chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+      }
+      if (total === 0) {
+        return { ok: false, error: m.name + ": empty media file." };
+      }
+      const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+      return { ok: true, data: raw.toString("base64") };
+    } catch (err) {
+      return { ok: false, error: m.name + ": " + err_why(err) };
+    } finally {
+      await fh?.close().catch(() => {});
+    }
+  }
+
+  function media_note(m: Media, fail: { error: string; oversized?: boolean; size?: number }): string {
+    if (fail.oversized) {
+      const size = fail.size === undefined ? "" : " (" + bytes_label(fail.size) + ")";
+      return "[" + m.name + size + " was not attached because it exceeds openai-sub's " + bytes_label(CODEX_AUDIO_MAX) + " inline limit; use download to fetch it to a device.]";
+    }
+    return "[Could not attach " + fail.error + "]";
+  }
+
+  export async function input(blocks: Block[], modalities: readonly Modality[]): Promise<UserInput[]> {
+    const out: UserInput[] = [];
+    const seen = new Set<string>();
+    for (const b of blocks) {
+      const text_item: { type: "text"; text: string; text_elements: [] } | null = b.text !== "" ? { type: "text", text: b.text, text_elements: [] } : null;
+      if (text_item !== null) {
+        out.push(text_item);
+      }
+      for (const img of b.imgs ?? []) {
+        out.push(Codex.image(img));
+      }
+      const notes: string[] = [];
+      for (const m of b.media ?? []) {
+        const spec = media_by_type(m.type);
+        if (spec?.codex !== true || !modalities.includes(spec.kind) || seen.has(m.path)) {
+          continue;
+        }
+        seen.add(m.path);
+        const got = await Codex.read_media(m);
+        if (!got.ok) {
+          notes.push(media_note(m, got));
+          continue;
+        }
+        if (spec.kind === "audio") {
+          out.push({ type: "audio", url: "data:" + spec.type + ";base64," + got.data });
+        }
+      }
+      if (notes.length > 0) {
+        if (text_item !== null) {
+          text_item.text += "\n" + notes.join("\n");
+        } else {
+          out.push({ type: "text", text: notes.join("\n"), text_elements: [] });
+        }
+      }
+    }
+    return out;
   }
 
   export function image(img: Img): UserInput {
@@ -458,22 +543,72 @@ export namespace Codex {
         log({ $: "Start", of: p.callId });
         fresh();
         const stop = AbortSignal.any([signal, calls.signal]);
-        const run = Agent.call(ask.server + "?vendor=openai-sub&model=" + encodeURIComponent(ask.model), stop, p.tool, args).catch((err: unknown) => ({ text: stop.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [] }));
+        const run = Agent.call(ask.server + "?vendor=openai-sub&model=" + encodeURIComponent(ask.model), stop, p.tool, args).catch((err: unknown) => ({ text: stop.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [], media: [] }));
         running.add(run);
         quiet();
         const out = await run.finally(() => {
           running.delete(run);
           quiet();
         });
-        const text = out.text || "(no output)";
-        log({ $: "Entry", kind: "echo", text: (out.fail ? "error: " : "") + text, of: p.callId, imgs: out.imgs });
+        const modalities = Pick.modalities(ask, config.OFFER.catalog);
+        const raw_media = out.fail ? [] : out.media ?? [];
+        const attached: Media[] = [];
+        const audio_items: DynamicToolCallOutputContentItem[] = [];
+        const notes: string[] = [];
+        const seen = new Set<string>();
+        const strict = p.tool === "view_media";
+        let media_error: string | null = null;
+        for (const m of raw_media) {
+          const spec = media_by_type(m.type);
+          if (spec?.codex !== true || !modalities.includes(spec.kind)) {
+            if (strict) {
+              media_error = "This openai-sub model does not accept " + m.type + " natively.";
+              break;
+            }
+            continue;
+          }
+          if (seen.has(m.path)) {
+            continue;
+          }
+          seen.add(m.path);
+          const got = await Codex.read_media(m);
+          if (!got.ok) {
+            if (strict) {
+              media_error = got.error;
+              break;
+            }
+            notes.push(media_note(m, got));
+            continue;
+          }
+          if (spec.kind === "audio") {
+            attached.push(m);
+            audio_items.push({ type: "inputAudio", audioUrl: "data:" + spec.type + ";base64," + got.data });
+          }
+        }
+        const fail = out.fail || media_error !== null;
+        const base = media_error ?? (out.text || "(no output)");
+        const text = !fail && notes.length > 0 ? base + "\n" + notes.join("\n") : base;
+        log({ $: "Entry", kind: "echo", text: (fail ? "error: " : "") + text, of: p.callId, imgs: fail ? undefined : out.imgs, ...(!fail && attached.length > 0 ? { media: attached } : {}) });
         if (ask.steer?.pending() === true) {
           const say = await AskAI.steered(ask);
           if (say !== null) {
-            await app.call("turn/steer", { threadId: thread.id, expectedTurnId: id, input: Codex.input([{ text: say.text, mark: false, imgs: say.imgs }]) }).catch(() => {});
+            const steer = await Codex.input([{ text: say.text, mark: false, imgs: say.imgs, ...(say.media === undefined ? {} : { media: say.media }) }], modalities);
+            if (steer.length > 0) {
+              await app.call("turn/steer", { threadId: thread.id, expectedTurnId: id, input: steer }).catch(() => {});
+            }
           }
         }
-        return { contentItems: [{ type: "inputText", text }, ...(out.imgs ?? []).map((img) => ({ type: "inputImage" as const, imageUrl: "data:" + img.type + ";base64," + img.data }))], success: !out.fail };
+        if (media_error !== null) {
+          return { contentItems: [{ type: "inputText", text: media_error }], success: false };
+        }
+        return {
+          contentItems: [
+            { type: "inputText", text },
+            ...(out.imgs ?? []).map((img): DynamicToolCallOutputContentItem => ({ type: "inputImage", imageUrl: "data:" + img.type + ";base64," + img.data })),
+            ...audio_items,
+          ],
+          success: !out.fail,
+        };
       },
     };
     let reached: RateLimitReachedType | null = null;
@@ -636,7 +771,7 @@ export namespace Codex {
   }
 
   // Codex's list of models, as the ChatGPT plan signed in has them, without
-  // ultra; each one's room (context_window) as its model cache has it
+  // ultra or persistent; each one's room (context_window) as its model cache has it
   export async function models(): Promise<Listed[]> {
     const app = await Codex.app();
     const all: ModelListResponse["data"] = [];
@@ -651,8 +786,10 @@ export namespace Codex {
     } catch {}
     const room = (slug: string) => Number(get(list(get(cache, "models")).find((m) => get(m, "slug") === slug), "context_window")) || 0;
     return all.filter((m) => !m.hidden).map((m) => {
-      const efforts = m.supportedReasoningEfforts.map((e) => e.reasoningEffort).filter((e) => e !== ULTRA);
-      return { label: m.id, id: m.model, efforts, effort: efforts.includes(m.defaultReasoningEffort) ? m.defaultReasoningEffort : efforts[0] ?? "", input: room(m.model) };
+      const efforts = m.supportedReasoningEfforts.map((e) => e.reasoningEffort).filter((e) => !SKIP_EFFORTS.has(e));
+      const raw: readonly string[] = m.inputModalities ?? [];
+      const modalities = MODALITIES.filter((k) => raw.includes(k));
+      return { label: m.id, id: m.model, efforts, effort: efforts.includes(m.defaultReasoningEffort) ? m.defaultReasoningEffort : efforts[0] ?? "", input: room(m.model), ...(modalities.length > 0 ? { modalities } : {}) };
     });
   }
 

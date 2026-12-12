@@ -366,6 +366,7 @@ const ROUTED: Array<[string, number, string[], boolean, string[]]> = [
   ["anthropic/claude-sonnet-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
   ["anthropic/claude-haiku-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
   ["anthropic/claude-opus-4.1", 2e5, ["low", "medium", "high"], true, ["text", "image"]],
+  ["openai/gpt-6.3-astra", 1.05e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "audio", "file"]],
   ["openai/gpt-6.2-astra", 1.05e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
   ["openai/gpt-6.2-sol", 1.05e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
   ["openai/gpt-6.1-terra", 1.05e6, ["none", "low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],

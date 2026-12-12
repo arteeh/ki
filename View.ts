@@ -277,7 +277,7 @@ const MARKS: Array<[string, number, string]> = [
   ["image/webp", 8, "WEBP"],
 ];
 export const HEAD       = 12;
-export const MEDIA_HEAD = 64;
+export const MEDIA_HEAD = 16384;
 export const IMAGES     = "Images are png, jpeg, gif or webp.";
 
 export type MediaInfo = { kind: Modality; type: string; ext: string };
@@ -286,6 +286,7 @@ export type MediaSpec = MediaInfo & {
   exts        : readonly string[];
   openrouter? : { format?: string; mime?: string };
   agy?        : boolean;
+  codex?      : boolean;
 };
 
 const MEDIA_SPECS: readonly MediaSpec[] = [
@@ -293,10 +294,11 @@ const MEDIA_SPECS: readonly MediaSpec[] = [
   { kind: "video", type: "video/webm",      ext: "webm", exts: ["webm"],         openrouter: { mime: "video/webm" }, agy: true },
   { kind: "video", type: "video/mpeg",      ext: "mpeg", exts: ["mpeg", "mpg"],  openrouter: { mime: "video/mpeg" } },
   { kind: "video", type: "video/quicktime", ext: "mov",  exts: ["mov"],          openrouter: { mime: "video/mov" } },
-  { kind: "audio", type: "audio/wav",       ext: "wav",  exts: ["wav"],          openrouter: { format: "wav" },      agy: true },
-  { kind: "audio", type: "audio/mpeg",      ext: "mp3",  exts: ["mp3"],          openrouter: { format: "mp3" },      agy: true },
-  { kind: "audio", type: "audio/ogg",       ext: "ogg",  exts: ["ogg", "oga"],                                       agy: true },
-  { kind: "audio", type: "audio/mp4",       ext: "m4a",  exts: ["m4a"],                                              agy: true },
+  { kind: "audio", type: "audio/wav",       ext: "wav",  exts: ["wav"],          openrouter: { format: "wav" },      agy: true, codex: true },
+  { kind: "audio", type: "audio/mpeg",      ext: "mp3",  exts: ["mp3"],          openrouter: { format: "mp3" },      agy: true, codex: true },
+  { kind: "audio", type: "audio/ogg",       ext: "ogg",  exts: ["ogg", "oga"],                                       agy: true, codex: true },
+  { kind: "audio", type: "audio/mp4",       ext: "m4a",  exts: ["m4a"],                                              agy: true, codex: true },
+  { kind: "audio", type: "audio/webm",      ext: "webm", exts: ["weba"],                                                        codex: true },
   { kind: "file",  type: "application/pdf", ext: "pdf",  exts: ["pdf"],          openrouter: {},                     agy: true },
 ];
 
@@ -325,12 +327,138 @@ export function agy_media(modalities: readonly Modality[]): MediaSpec[] {
   return MEDIA_SPECS.filter((m) => m.agy === true && modalities.includes(m.kind));
 }
 
+export function codex_media(modalities: readonly Modality[]): MediaSpec[] {
+  return MEDIA_SPECS.filter((m) => m.codex === true && modalities.includes(m.kind));
+}
+
+function ebml_vint(buf: Uint8Array, pos: number, limit: number, keep_marker: boolean): { value: number; next: number; unknown: boolean } | null {
+  if (pos >= limit) {
+    return null;
+  }
+  const first = buf[pos];
+  if (first === 0) {
+    return null;
+  }
+  let mask = 0x80;
+  let len = 1;
+  while (len <= 8 && (first & mask) === 0) {
+    mask >>= 1;
+    len += 1;
+  }
+  if (len > 8 || pos + len > limit || (keep_marker && len > 4)) {
+    return null;
+  }
+  let value = keep_marker ? first : first & (mask - 1);
+  let all_ones = !keep_marker && value === mask - 1;
+  for (let k = 1; k < len; k++) {
+    const byte = buf[pos + k];
+    value = value * 256 + byte;
+    if (byte !== 0xff) {
+      all_ones = false;
+    }
+  }
+  const unknown = !keep_marker && all_ones;
+  if (!unknown && !Number.isSafeInteger(value)) {
+    return null;
+  }
+  return { value, next: pos + len, unknown };
+}
+
+export function webm_kind(buf: Uint8Array): "audio" | "video" | null {
+  const ebml_id = ebml_vint(buf, 0, buf.length, true);
+  if (ebml_id === null || ebml_id.value !== 0x1a45dfa3) {
+    return null;
+  }
+  const ebml_size = ebml_vint(buf, ebml_id.next, buf.length, false);
+  if (ebml_size === null || ebml_size.unknown) {
+    return null;
+  }
+  let pos = ebml_size.next + ebml_size.value;
+  let seg_end = 0;
+  while (pos < buf.length) {
+    const id = ebml_vint(buf, pos, buf.length, true);
+    const size = id === null ? null : ebml_vint(buf, id.next, buf.length, false);
+    if (id === null || size === null) {
+      return null;
+    }
+    if (id.value === 0x18538067) {
+      pos = size.next;
+      seg_end = size.unknown ? buf.length : Math.min(buf.length, size.next + size.value);
+      break;
+    }
+    if (size.unknown) {
+      return null;
+    }
+    pos = size.next + size.value;
+  }
+  if (seg_end === 0) {
+    return null;
+  }
+  while (pos < seg_end) {
+    const id = ebml_vint(buf, pos, seg_end, true);
+    const size = id === null ? null : ebml_vint(buf, id.next, seg_end, false);
+    if (id === null || size === null) {
+      return null;
+    }
+    if (id.value === 0x1654ae6b) {
+      const complete = !size.unknown && size.next + size.value <= buf.length;
+      const tracks_end = size.unknown ? seg_end : Math.min(seg_end, size.next + size.value);
+      let tpos = size.next;
+      let has_video = false;
+      let has_audio = false;
+      while (tpos < tracks_end) {
+        const tid = ebml_vint(buf, tpos, tracks_end, true);
+        const tsize = tid === null ? null : ebml_vint(buf, tid.next, tracks_end, false);
+        if (tid === null || tsize === null) {
+          break;
+        }
+        const entry_end = tsize.unknown ? tracks_end : Math.min(tracks_end, tsize.next + tsize.value);
+        if (tid.value === 0xae) {
+          let epos = tsize.next;
+          while (epos < entry_end) {
+            const fid = ebml_vint(buf, epos, entry_end, true);
+            const fsize = fid === null ? null : ebml_vint(buf, fid.next, entry_end, false);
+            if (fid === null || fsize === null) {
+              break;
+            }
+            if (fid.value === 0x83 && !fsize.unknown && fsize.value >= 1 && fsize.value <= 4 && fsize.next + fsize.value <= entry_end) {
+              let tt = 0;
+              for (let k = 0; k < fsize.value; k++) {
+                tt = tt * 256 + buf[fsize.next + k];
+              }
+              if (tt === 1) {
+                has_video = true;
+              } else if (tt === 2) {
+                has_audio = true;
+              }
+            }
+            if (fsize.unknown) {
+              break;
+            }
+            epos = fsize.next + fsize.value;
+          }
+        }
+        if (tsize.unknown) {
+          break;
+        }
+        tpos = tsize.next + tsize.value;
+      }
+      return has_video ? "video" : has_audio && complete ? "audio" : null;
+    }
+    if (id.value === 0x1f43b675 || size.unknown) {
+      return null;
+    }
+    pos = size.next + size.value;
+  }
+  return null;
+}
+
 function mime_kind(type: string): Modality | null {
   return MEDIA_BY_TYPE.get(type)?.kind ?? (type === "application/pdf" ? "file" : type.startsWith("video/") ? "video" : type.startsWith("audio/") ? "audio" : null);
 }
 
 export function media_detect(head: Uint8Array, file: string): MediaInfo | null {
-  const text = String.fromCharCode(...head.subarray(0, MEDIA_HEAD));
+  const text = String.fromCharCode(...head.subarray(0, 128));
   const dot = file.lastIndexOf(".");
   const ext = dot < 0 ? "" : file.slice(dot + 1).toLowerCase();
   if (text.startsWith("%PDF-")) {
@@ -346,6 +474,10 @@ export function media_detect(head: Uint8Array, file: string): MediaInfo | null {
     return { kind: "audio", type: "audio/flac", ext: "flac" };
   }
   if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3 && text.toLowerCase().includes("webm")) {
+    const kind = webm_kind(head);
+    if (kind === "audio" || (kind === null && ext === "weba")) {
+      return { kind: "audio", type: "audio/webm", ext: "webm" };
+    }
     return { kind: "video", type: "video/webm", ext: "webm" };
   }
   if (head.length >= 12 && text.slice(4, 8) === "ftyp") {

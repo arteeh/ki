@@ -156,7 +156,7 @@ export namespace Pick {
       const speeds = v === "openai-sub" ? SPEEDS : ["slow"];
       const id = mine?.id ?? (COMPANY[v] === "anthropic" ? "claude-" + label.replace(/\./g, "-") : label);
       const fallback = v === "google-sub" ? Pick.google_routed(id, lists) : undefined;
-      const raw_mods = v === "openrouter-api" ? meta.modalities : v === "google-sub" ? (meta.modalities ?? fallback?.modalities) : undefined;
+      const raw_mods = v === "openrouter-api" ? meta.modalities : v === "google-sub" ? (meta.modalities ?? fallback?.modalities) : v === "openai-sub" ? mine?.modalities : undefined;
       const modalities = (raw_mods?.length ?? 0) > 0 ? raw_mods : undefined;
       const input = meta.input || fallback?.input || UNKNOWN.input;
       return [{ label, id, speeds, efforts: meta.efforts, effort: meta.effort, input, known: listed !== undefined, ...(modalities === undefined ? {} : { modalities }) }];
