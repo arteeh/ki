@@ -27,7 +27,9 @@ export type Catalog = Partial<Record<Vendor, Model[]>>;
 // legacy Beta 5 entry of unknown provenance, an object is an explicit choice
 export type Efforts = Record<string, string | { effort: string }>;
 
-export type Offer = { vendors: Vendor[]; models: string[]; profiles?: Record<string, Fall[]>; catalog: Catalog; efforts?: Efforts };
+export type Profile = { id: string; name: string; falls: Fall[] };
+
+export type Offer = { vendors: Vendor[]; models: string[]; profiles?: Profile[]; catalog: Catalog; efforts?: Efforts };
 
 export type Fall = { vendor: Vendor; model: Model; effort?: string; speed?: string };
 
@@ -268,9 +270,9 @@ export namespace Pick {
     const model = Pick.model(offer.catalog, pick.vendor, pick.model);
     const { profile: _, ...plain } = pick;
     const all = Pick.models(offer.catalog, offer.vendors, offer.models).map(([v, m]): [string, Pick] => [m.label, Pick.on(plain, v, m, offer.efforts, offer.catalog)]);
-    const profiles = Object.keys(offer.profiles ?? {}).flatMap((name): [string, Pick][] => {
-      const on = Pick.to_profile(plain, name, offer);
-      return on === null ? [] : [[name, on]];
+    const profiles = (offer.profiles ?? []).flatMap((p): [string, Pick][] => {
+      const on = Pick.to_profile(plain, p.id, offer);
+      return on === null ? [] : [[p.id, on]];
     });
     switch (move) {
       case "model": {
@@ -328,22 +330,30 @@ export namespace Pick {
     return [own, ...list].filter((p, k, all) => all.findIndex((q) => q.vendor === p.vendor && q.model === p.model) === k);
   }
 
-  export function to_profile(pick: Pick, name: string, offer: Offer): Pick | null {
-    const first = Pick.first(name, offer);
+  export function profile_of(id: string, offer: Offer): Profile | undefined {
+    return offer.profiles?.find((p) => p.id === id);
+  }
+
+  export function profile_name(id: string, offer: Offer): string {
+    return Pick.profile_of(id, offer)?.name ?? id;
+  }
+
+  export function to_profile(pick: Pick, id: string, offer: Offer): Pick | null {
+    const first = Pick.first(id, offer);
     if (first === undefined) {
       return null;
     }
     const on = Pick.on(pick, first.vendor, first.model, offer.efforts, offer.catalog);
-    return { ...on, effort: first.effort ?? on.effort, speed: first.speed ?? on.speed, profile: name };
+    return { ...on, effort: first.effort ?? on.effort, speed: first.speed ?? on.speed, profile: id };
   }
 
-  export function profile(name: string, offer: Offer, effort: string, speed: string): Pick | null {
-    const first = Pick.first(name, offer);
+  export function profile(id: string, offer: Offer, effort: string, speed: string): Pick | null {
+    const first = Pick.first(id, offer);
     if (first === undefined) {
       return null;
     }
     const on = Pick.on({ vendor: first.vendor, model: first.model.label, effort, speed }, first.vendor, first.model);
-    return { ...on, effort: first.effort ?? on.effort, speed: first.speed ?? on.speed, profile: name };
+    return { ...on, effort: first.effort ?? on.effort, speed: first.speed ?? on.speed, profile: id };
   }
 
   export function read(x: unknown, offer: Offer): Pick | null {
@@ -388,9 +398,8 @@ export namespace Pick {
     return Pick.model(catalog, pick.vendor, pick.model)?.input ?? UNKNOWN.input;
   }
 
-  export function first(profile: string, offer: Offer): Fall | undefined {
-    const profiles = offer.profiles ?? {};
-    return Object.hasOwn(profiles, profile) ? profiles[profile][0] : undefined;
+  export function first(id: string, offer: Offer): Fall | undefined {
+    return Pick.profile_of(id, offer)?.falls[0];
   }
 
   // the offered model a pick names

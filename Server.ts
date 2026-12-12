@@ -279,15 +279,16 @@ namespace Chat {
     const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), save: (body, file, size, display) => Chat.media_save(chat, body, file, size, display), subs: Chat.subs_of(chat) };
     tools.seats.set(id, seat);
     Main.chats.set(id, chat);
-    const saved = mem.pick === null ? null : Chat.pick_name(mem.pick as Pick);
-    const moved = saved !== null && saved !== Chat.pick_name(pick);
+    const was = mem.pick === null ? null : mem.pick as Pick;
+    const saved = was === null ? null : Chat.pick_key(was);
+    const moved = saved !== null && saved !== Chat.pick_key(pick);
     if (pick.model !== "" && (saved === null || moved)) {
       mem.pick = pick;
       Memory.save(mem);
     }
     Main.keep_picks();
-    if (pick.model !== "" && moved) {
-      Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Chat.pick_name(pick) + ".");
+    if (pick.model !== "" && moved && was !== null) {
+      Chat.note(chat, Chat.pick_name(was) + " isn't offered here, so the chat now runs on " + Chat.pick_name(pick) + ".");
     }
     if (mem.count === 0 && hello) {
       Memory.push(mem, [{ kind: "reply", text: HELLO, line: HELLO_LINE }]);
@@ -309,8 +310,15 @@ namespace Chat {
     return chat;
   }
 
-  export function pick_name(pick: Pick): string {
+  export function pick_key(pick: Pick): string {
     return pick.profile ?? Pick.label(pick);
+  }
+
+  export function pick_name(pick: Pick): string {
+    if (pick.profile === undefined) {
+      return Pick.label(pick);
+    }
+    return Pick.profile_of(pick.profile, config.OFFER)?.name ?? config.PROFILE_NAMES.get(pick.profile) ?? "The previous profile";
   }
 
   export function name(chat: Chat): string {
@@ -1073,7 +1081,7 @@ namespace Chat {
   }
 
   export function model_name(chat: Chat): string {
-    return chat.pick.profile ?? chat.pick.model;
+    return chat.pick.profile === undefined ? chat.pick.model : Pick.profile_name(chat.pick.profile, config.OFFER);
   }
 
   export function on(chat: Chat, run: Talk, ev: Heard): void {
@@ -2135,15 +2143,16 @@ namespace Chat {
 
   export function offer(chat: Chat): void {
     const pick = Pick.load(chat.mem.pick, config.OFFER, Pick.default_pick(config.OFFER));
-    const saved = chat.mem.pick === null ? null : Chat.pick_name(chat.mem.pick as Pick);
-    const moved = saved !== null && saved !== Chat.pick_name(pick);
+    const was = chat.mem.pick === null ? null : chat.mem.pick as Pick;
+    const saved = was === null ? null : Chat.pick_key(was);
+    const moved = saved !== null && saved !== Chat.pick_key(pick);
     chat.pick = pick;
     if (pick.model !== "" && (saved === null || moved)) {
       chat.mem.pick = pick;
       Memory.save(chat.mem);
       Main.keep_picks();
-      if (moved) {
-        Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Chat.pick_name(pick) + ".");
+      if (moved && was !== null) {
+        Chat.note(chat, Chat.pick_name(was) + " isn't offered here, so the chat now runs on " + Chat.pick_name(pick) + ".");
       }
     }
     Chat.change(chat);

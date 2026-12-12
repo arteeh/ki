@@ -1,7 +1,7 @@
 import type { Again, Kind, Parked, Vendor } from "./AskAI.ts";
 import * as Call from "./Call.ts";
 import * as Md from "./Md.ts";
-import { type Catalog, type Efforts, type Fall, type Modality, type Move, Pick } from "./Pick.ts";
+import { type Catalog, type Efforts, type Modality, type Move, Pick, type Profile } from "./Pick.ts";
 import { WHO } from "./Theme.ts";
 import type { Timer } from "./Timer.ts";
 import type { Bg, Job } from "./Machine.ts";
@@ -75,7 +75,7 @@ type Offered = {
   pick      : Pick | null;
   vendors   : Vendor[];
   models    : string[];
-  profiles? : Record<string, Fall[]>;
+  profiles? : Profile[];
   catalog   : Catalog;
   efforts?  : Efforts;
 };
@@ -1350,10 +1350,12 @@ function view_knobs(v: View, pick: Pick, menus: boolean): Knob[] {
   if (model === "" && profile === undefined) {
     return [];
   }
-  const ranks = (profile !== undefined && v.profiles !== undefined && Object.hasOwn(v.profiles, profile) ? v.profiles[profile] : []).map((f) => f.model.label).join(", ");
+  const prof = profile === undefined ? undefined : Pick.profile_of(profile, v);
+  const name = prof?.name;
+  const ranks = (prof?.falls ?? []).map((f) => f.model.label).join(", ");
   const choices = (move: Move) => (menus ? view_choices(pick, move, v) : []);
   return [
-    { text: profile ?? model, move: "model", hint: profile === undefined ? model : profile + ": " + ranks, choices: choices("model") },
+    { text: name ?? model, move: "model", hint: name === undefined ? model : name + ": " + ranks, choices: choices("model") },
     ...(effort === "" ? [] : [{ text: effort, move: "effort" as const, hint: effort + " effort", choices: choices("effort") }]),
     { text: speed, move: "speed", hint: speed, choices: choices("speed") },
   ];
@@ -1365,7 +1367,7 @@ function view_choices(pick: Pick, move: Move, v: View): Choice[] {
     const vendor = move === "model" && (i === 0 || head(all[i - 1][1]) !== head(to)) ? head(to) : null;
     const here = move !== "model" ? Pick.label(to) === Pick.label(pick) : to.profile !== undefined ? to.profile === pick.profile : pick.profile === undefined && Pick.label(to) === Pick.label(pick);
     const by = move === "model" && to.profile === undefined ? to.vendor + ":" + text : text;
-    return { text: move === "model" ? to.profile ?? to.model : text, to: by, move, here, vendor };
+    return { text: move === "model" ? (to.profile === undefined ? to.model : Pick.profile_name(to.profile, v)) : text, to: by, move, here, vendor };
   });
 }
 

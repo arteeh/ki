@@ -5,16 +5,19 @@ import * as path from "node:path";
 import type { Vendor } from "./AskAI.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
-import { VENDORS, Pick, type Efforts, type Fall, type Lists, type Offer } from "./Pick.ts";
+import { VENDORS, Pick, type Efforts, type Fall, type Lists, type Offer, type Profile } from "./Pick.ts";
 import { install_cmd } from "./Update.ts";
 import { write_whole } from "./Write.ts";
 
 export type Setting = { key: string; def: string; server_only: boolean };
 
+export type ProfileEntry = { id: string; name: string; models: string[] };
+
 export type From = "env" | "file" | "default";
 
 type Made = {
   offer             : Offer;
+  known             : Map<string, string>;
   zdr               : boolean;
   voice             : string;
   voice_zdr         : boolean;
@@ -81,7 +84,111 @@ for (const name of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) {
   delete process.env[name];
 }
 
-const FILE: Record<string, unknown> = config_file();
+export const PROFILE_ID = /^p[a-z0-9]{7}$/;
+const PROFILE_ALPHA = "0123456789abcdefghijklmnopqrstuvwxyz";
+const PROFILES_MIGRATE = DIR + "/.profiles-migrate.json";
+
+export function profile_id(taken: Set<string>): string {
+  for (;;) {
+    let id = "p";
+    while (id.length < 8) {
+      for (const b of crypto.randomBytes(8)) {
+        if (b < 252 && id.length < 8) {
+          id += PROFILE_ALPHA[b % PROFILE_ALPHA.length];
+        }
+      }
+    }
+    if (!taken.has(id)) {
+      return id;
+    }
+  }
+}
+
+function config_migrate_profiles(file: Record<string, unknown>): Record<string, unknown> {
+  if (config_older() !== null) {
+    return file;
+  }
+  let map: Record<string, string> | null = null;
+  if (fs.existsSync(PROFILES_MIGRATE)) {
+    try {
+      const raw: unknown = JSON.parse(fs.readFileSync(PROFILES_MIGRATE, "utf8"));
+      if (rec(raw)) {
+        map = Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === "string" && PROFILE_ID.test(e[1])));
+      }
+    } catch {}
+  }
+  if (map === null) {
+    if (!rec(file.profiles)) {
+      return file;
+    }
+    const taken = new Set<string>(Object.keys(file.profiles));
+    map = {};
+    for (const name of Object.keys(file.profiles)) {
+      const id = profile_id(taken);
+      taken.add(id);
+      map[name] = id;
+    }
+    write_whole(PROFILES_MIGRATE, JSON.stringify(map) + "\n", 0o600);
+  }
+  let cur = file;
+  if (rec(cur.profiles)) {
+    const next = { ...cur };
+    const taken = new Set<string>([...Object.keys(map), ...Object.values(map)]);
+    const entries: ProfileEntry[] = [];
+    for (const [name, list] of Object.entries(cur.profiles)) {
+      const id = Object.hasOwn(map, name) ? map[name] : profile_id(taken);
+      taken.add(id);
+      map[name] = id;
+      entries.push({ id, name, models: items(list).map(String) });
+    }
+    next.profiles = entries;
+    if (typeof next.compactor === "string" && Object.hasOwn(map, next.compactor.trim())) {
+      next.compactor = map[next.compactor.trim()];
+    }
+    const mode = fs.existsSync(FILE_PATH) ? fs.statSync(FILE_PATH).mode & 0o777 : 0o600;
+    write_whole(FILE_PATH, JSON.stringify(next, null, 2) + "\n", mode);
+    cur = next;
+  }
+  const agents = DIR + "/agents";
+  if (fs.existsSync(agents)) {
+    for (const entry of fs.readdirSync(agents, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const dir = path.join(agents, entry.name);
+      const view = path.join(dir, "view.json");
+      if (fs.existsSync(view)) {
+        try {
+          const parsed: unknown = JSON.parse(fs.readFileSync(view, "utf8"));
+          if (rec(parsed) && rec(parsed.pick) && typeof parsed.pick.profile === "string" && Object.hasOwn(map, parsed.pick.profile)) {
+            parsed.pick = { ...parsed.pick, profile: map[parsed.pick.profile] };
+            write_whole(view, JSON.stringify(parsed) + "\n");
+          }
+        } catch {}
+      }
+      const subs = path.join(dir, "agents");
+      if (fs.existsSync(subs)) {
+        for (const sub of fs.readdirSync(subs)) {
+          if (!sub.endsWith(".pick.json")) {
+            continue;
+          }
+          const pick = path.join(subs, sub);
+          try {
+            const parsed: unknown = JSON.parse(fs.readFileSync(pick, "utf8"));
+            if (rec(parsed) && typeof parsed.profile === "string" && Object.hasOwn(map, parsed.profile)) {
+              parsed.profile = map[parsed.profile];
+              write_whole(pick, JSON.stringify(parsed) + "\n");
+            }
+          } catch {}
+        }
+      }
+    }
+  }
+  fs.rmSync(PROFILES_MIGRATE, { force: true });
+  return cur;
+}
+
+const FILE: Record<string, unknown> = config_migrate_profiles(config_file());
 
 // the plan vendors' programs and their sign-ins (Harness.ts); claude: a
 // Claude Code of the user's own to run instead of the one there
@@ -107,7 +214,12 @@ export const RELOADED = new Set<() => void>();
 // what config_said told already
 const SAID = new Set<string>();
 
+export const PROFILE_NAMES = new Map<string, string>();
+
 const MADE = config_start();
+for (const [id, name] of MADE.known) {
+  PROFILE_NAMES.set(id, name);
+}
 
 export const OFFER: Offer = MADE.offer;
 
@@ -193,7 +305,7 @@ function config_models(text: string): string[] {
 function config_named(file: Record<string, unknown>): Vendor[] {
   const set = [config_env_value("compactor") ?? config_str(file.compactor) ?? ""];
   const profiles = config_profiles_set(file);
-  const lists = typeof profiles === "object" && profiles !== null ? Object.values(profiles) : [];
+  const lists = Array.isArray(profiles) ? profiles.map((p) => (rec(p) ? p.models : [])) : [];
   const falls = lists.flatMap((list: unknown) => (Array.isArray(list) ? list.map(String) : []));
   const named = [...set, ...falls].map((text) => text.split(":")[0].trim());
   return VENDORS.filter((v) => named.includes(v) || KEPT.includes(v));
@@ -340,9 +452,9 @@ export function config_make(file: Record<string, unknown>): Made {
   const zdr = config_value(file, "zdr") !== "off";
   const offer: Offer = { vendors, models, catalog: Pick.build(LISTS, models, vendors, zdr), efforts: EFFORTS };
   const full = Pick.build(LISTS, models, VENDORS, false);
-  const { active, names } = config_profiles(file, offer, full);
+  const { active, known } = config_profiles(file, offer, full);
   offer.profiles = active;
-  const comp = config_compactor(config_value(file, "compactor"), offer, full, names);
+  const comp = config_compactor(config_value(file, "compactor"), offer, full, known);
   const summary_bytes = config_int("summary_bytes", config_value(file, "summary_bytes"), 128, 4096);
   const summary_max_bytes = config_int("summary_max_bytes", config_value(file, "summary_max_bytes"), 128, 8192);
   if (summary_max_bytes < summary_bytes) {
@@ -350,6 +462,7 @@ export function config_make(file: Record<string, unknown>): Made {
   }
   return {
     offer,
+    known,
     zdr,
     voice             : config_value(file, "voice").trim(),
     voice_zdr         : config_value(file, "voice_zdr") === "on",
@@ -405,7 +518,7 @@ function config_int(key: string, text: string, min: number, max: number): number
 
 // none, with no model offered anywhere or its configured model/profile
 // unavailable (provider disabled or filtered by ZDR): AskAI reports why
-function config_compactor(text: string, offer: Offer, full: Offer["catalog"], profiles: Set<string>): { pick: Pick; why: string | null } {
+function config_compactor(text: string, offer: Offer, full: Offer["catalog"], known: Map<string, string>): { pick: Pick; why: string | null } {
   const empty: Pick = { vendor: offer.vendors[0] ?? VENDORS[0], model: "", effort: "", speed: "slow" };
   if (text === "") {
     return { pick: empty, why: null };
@@ -415,8 +528,9 @@ function config_compactor(text: string, offer: Offer, full: Offer["catalog"], pr
     return { pick: profile, why: null };
   }
   if (!text.includes(":")) {
-    if (profiles.has(text)) {
-      return { pick: { ...empty, profile: text }, why: "Compactor profile " + JSON.stringify(text) + " has no available models: re-enable a provider or pick another in Settings" };
+    const name = known.get(text);
+    if (name !== undefined) {
+      return { pick: { ...empty, profile: text }, why: "Compactor profile " + JSON.stringify(name) + " has no available models: re-enable a provider or pick another in Settings" };
     }
     throw new Error("config: compactor is no vendor:model:effort:speed or profile offered here: " + text);
   }
@@ -462,28 +576,57 @@ export function config_profiles_set(file: Record<string, unknown>): unknown {
   }
 }
 
-function config_profiles(file: Record<string, unknown>, offer: Offer, full: Offer["catalog"]): { active: Record<string, Fall[]>; names: Set<string> } {
+function config_profiles(file: Record<string, unknown>, offer: Offer, full: Offer["catalog"]): { active: Profile[]; known: Map<string, string> } {
   const env = process.env.KI_PROFILES;
-  const all: unknown = env === undefined ? file.profiles ?? {} : JSON.parse(env);
-  if (!rec(all)) {
-    throw new Error("config: profiles is no object of names, each a list of models");
-  }
-  const names = new Set<string>();
-  const entries: Array<[string, Fall[]]> = [];
-  for (const [name, list] of Object.entries(all)) {
-    if (name.trim() === "" || name.includes(":") || offer.models.includes(name) || !Array.isArray(list) || list.length === 0) {
-      throw new Error("config: profile " + JSON.stringify(name) + " is no name (none of a model, no \":\") with a list of models");
+  let all: unknown;
+  if (env === undefined) {
+    all = file.profiles ?? [];
+  } else {
+    try {
+      all = JSON.parse(env);
+    } catch {
+      throw new Error("config: KI_PROFILES is no JSON array of { id, name, models }");
     }
+  }
+  if (!Array.isArray(all)) {
+    throw new Error("config: profiles is no array of { id, name, models }");
+  }
+  const known = new Map<string, string>();
+  const names = new Set<string>();
+  const active: Profile[] = [];
+  for (const entry of all) {
+    if (!rec(entry) || typeof entry.id !== "string" || typeof entry.name !== "string" || !Array.isArray(entry.models)) {
+      throw new Error("config: profiles must be an array of { id, name, models }");
+    }
+    const id = entry.id.trim();
+    const name = entry.name.trim();
+    const list = entry.models;
+    if (!PROFILE_ID.test(id)) {
+      throw new Error("config: profile has invalid id " + JSON.stringify(id));
+    }
+    if (known.has(id)) {
+      throw new Error("config: duplicate profile id " + JSON.stringify(id));
+    }
+    if (name === "" || name.length > 60 || name.includes(":") || /[\x00-\x1f\x7f]/.test(name)) {
+      throw new Error("config: profile " + JSON.stringify(name) + " needs a name of 1 to 60 characters with no \":\"");
+    }
+    if (names.has(name)) {
+      throw new Error("config: duplicate profile name " + JSON.stringify(name));
+    }
+    if (list.length === 0) {
+      throw new Error("config: profile " + JSON.stringify(name) + " needs at least one model");
+    }
+    known.set(id, name);
     names.add(name);
     const falls = items(list).flatMap((f) => {
       const fall = config_fall(name, String(f).trim(), offer, full);
       return fall === null ? [] : [fall];
     });
     if (falls.length > 0) {
-      entries.push([name, falls]);
+      active.push({ id, name, falls });
     }
   }
-  return { active: Object.fromEntries(entries), names };
+  return { active, known };
 }
 
 function config_fall(name: string, f: string, offer: Offer, full: Offer["catalog"]): Fall | null {
@@ -621,6 +764,9 @@ export function config_reload(): void {
   OFFER.vendors = made.offer.vendors;
   OFFER.models = made.offer.models;
   OFFER.profiles = made.offer.profiles;
+  for (const [id, name] of made.known) {
+    PROFILE_NAMES.set(id, name);
+  }
   OFFER.catalog = made.offer.catalog;
   ZDR = made.zdr;
   VOICE = made.voice;
@@ -670,17 +816,27 @@ export function config_repair(file: Record<string, unknown>): Record<string, unk
   const models = config_models(config_value(next, "models"));
   const has = (text: string) => models.includes(text.split(":")[1]?.trim() ?? "");
   if (process.env.KI_PROFILES === undefined) {
-    if (rec(next.profiles)) {
-      next.profiles = Object.fromEntries(Object.entries(next.profiles).map(([name, list]): [string, string[]] => [name, items(list).map(String).filter(has)]).filter(([, list]) => list.length > 0));
-    }
-    if (!rec(next.profiles) || Object.keys(next.profiles).length === 0) {
+    if (Array.isArray(next.profiles)) {
+      const kept = next.profiles.flatMap((p): ProfileEntry[] => {
+        if (!rec(p) || typeof p.id !== "string" || typeof p.name !== "string") {
+          return [];
+        }
+        const list = items(p.models).map(String).filter(has);
+        return list.length > 0 ? [{ id: p.id, name: p.name, models: list }] : [];
+      });
+      if (kept.length > 0) {
+        next.profiles = kept;
+      } else {
+        delete next.profiles;
+      }
+    } else {
       delete next.profiles;
     }
   }
   const set = config_profiles_set(next);
-  const profiles = rec(set) ? set : {};
+  const ids = new Set(Array.isArray(set) ? set.flatMap((p) => (rec(p) && typeof p.id === "string" ? [p.id] : [])) : []);
   const text = config_str(next.compactor)?.trim() ?? "";
-  if (text !== "" && !(text.includes(":") ? has(text) : Object.hasOwn(profiles, text))) {
+  if (text !== "" && !(text.includes(":") ? has(text) : ids.has(text))) {
     delete next.compactor;
   }
   return next;

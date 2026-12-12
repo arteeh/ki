@@ -20,7 +20,7 @@ export type Key = { name: string; env: string; from: config.From; tail: string }
 
 // profiles_env: KI_PROFILES sets the profiles; lists: the vendors' lists of
 // models (#229); usable: the routes signed in to or with a key
-export type Page = { version: string; ki: string; settings: Row[]; keys: Key[]; profiles: Record<string, string[]>; profiles_env: boolean; error: string | null; none: string | null; lists: Lists; usable: Vendor[] };
+export type Page = { version: string; ki: string; settings: Row[]; keys: Key[]; profiles: config.ProfileEntry[]; profiles_env: boolean; error: string | null; none: string | null; lists: Lists; usable: Vendor[] };
 
 type Out = { status: number; body: object; saved: string[]; wrote: boolean };
 
@@ -71,8 +71,16 @@ export namespace Settings {
 
   // the profiles as ki runs them (Config.ts config_profiles), not as this
   // page may save them (Settings.profiles)
-  export function shown(x: unknown): Record<string, string[]> {
-    return Object.fromEntries(Object.entries(Settings.record(x)).flatMap(([name, list]) => (Array.isArray(list) ? [[name, list.map((m) => String(m).trim())]] : [])));
+  export function shown(x: unknown): config.ProfileEntry[] {
+    if (!Array.isArray(x)) {
+      return [];
+    }
+    return x.flatMap((p) => {
+      if (!rec(p) || typeof p.id !== "string" || typeof p.name !== "string" || !Array.isArray(p.models)) {
+        return [];
+      }
+      return [{ id: p.id.trim(), name: p.name.trim(), models: p.models.map((m) => String(m).trim()) }];
+    });
   }
 
   export function tail(key: string): string {
@@ -101,7 +109,6 @@ export namespace Settings {
     const set = Settings.record(get(body, "set"));
     const keys = Settings.record(get(body, "keys"));
     const given = get(body, "profiles");
-    const profiles = given === undefined ? undefined : given === null ? null : Settings.profiles(given);
     let snap: config.Snapshot;
     try {
       snap = config.config_snapshot();
@@ -145,14 +152,15 @@ export namespace Settings {
       }
       next[key] = value.trim();
     }
+    const profiles = given === undefined ? undefined : given === null ? null : Settings.profiles(given, Settings.shown(file.profiles));
     if (profiles !== undefined) {
       if (process.env.KI_PROFILES !== undefined) {
         return refuse(409, "KI_PROFILES sets the profiles: unset it on the server to change them here.", "profiles");
       }
-      if (given !== null && profiles === null) {
-        return refuse(400, "Each profile needs a name (up to " + NAME + " characters, no \":\") and one to " + RANKS + " models.", "profiles");
+      if (typeof profiles === "string") {
+        return refuse(400, profiles, "profiles");
       }
-      if (profiles === null || Object.keys(profiles).length === 0) {
+      if (profiles === null || profiles.length === 0) {
         delete next.profiles;
       } else {
         next.profiles = profiles;
@@ -178,7 +186,7 @@ export namespace Settings {
     }
     // a model removed, or a profile deleted, leaves no compactor or profile naming it
     const repaired = Object.hasOwn(set, "models") || profiles !== undefined ? config.config_repair(next) : next;
-    const why = Settings.check(repaired, new Set([...Object.keys(set), ...(profiles === undefined ? [] : ["profiles"])]), file);
+    const why = Settings.check(repaired, new Set([...Object.keys(set), ...(profiles === undefined ? [] : ["profiles"])]));
     if (why !== null) {
       return refuse(400, why.error, why.key);
     }
@@ -199,28 +207,53 @@ export namespace Settings {
     return { status: 200, body: { ...Settings.page(), saved }, saved, wrote: saved.length > 0 };
   }
 
-  export function profiles(x: unknown): Record<string, string[]> | null {
-    const all = Object.entries(Settings.record(x));
-    if (x === null || typeof x !== "object" || Array.isArray(x) || all.length > PROFILES) {
-      return null;
+  export function profiles(x: unknown, existing: config.ProfileEntry[]): config.ProfileEntry[] | string {
+    const bad = "Each profile needs a name (up to " + NAME + " characters, no \":\") and one to " + RANKS + " models.";
+    if (!Array.isArray(x) || x.length > PROFILES) {
+      return bad;
     }
     const line = (t: unknown): t is string => typeof t === "string" && t.trim() !== "" && t.length <= VALUE && !/[\x00-\x1f\x7f]/.test(t);
-    const out: Array<[string, string[]]> = [];
-    for (const [name, list] of all) {
-      const key = name.trim();
-      if (!line(key) || key.length > NAME || key.includes(":") || key === "__proto__" || out.some(([k]) => k === key) || !Array.isArray(list) || list.length === 0 || list.length > RANKS || !list.every(line)) {
-        return null;
+    const taken = new Set<string>(existing.map((p) => p.id));
+    const seen_ids = new Set<string>();
+    const seen_names = new Set<string>();
+    const out: config.ProfileEntry[] = [];
+    for (const item of x) {
+      if (!rec(item)) {
+        return bad;
       }
-      out.push([key, list.map((m) => m.trim())]);
+      const raw_id = item.id;
+      let id: string;
+      if (raw_id === undefined || raw_id === "") {
+        id = config.profile_id(taken);
+      } else if (typeof raw_id === "string" && config.PROFILE_ID.test(raw_id.trim())) {
+        id = raw_id.trim();
+        if (seen_ids.has(id)) {
+          return "Duplicate profile ID.";
+        }
+      } else {
+        return "Invalid profile ID.";
+      }
+      const name = typeof item.name === "string" ? item.name.trim() : "";
+      const list = item.models;
+      if (!line(name) || name.length > NAME || name.includes(":") || !Array.isArray(list) || list.length === 0 || list.length > RANKS || !list.every(line)) {
+        return bad;
+      }
+      if (seen_names.has(name)) {
+        return "Two profiles have the same name.";
+      }
+      taken.add(id);
+      seen_ids.add(id);
+      seen_names.add(name);
+      out.push({ id, name, models: list.map((m) => m.trim()) });
     }
-    return Object.fromEntries(out);
+    return out;
   }
 
   export function record(x: unknown): Record<string, unknown> {
     return rec(x) ? x : {};
   }
 
-  export function check(file: Record<string, unknown>, changed: Set<string>, prev: Record<string, unknown> = {}): { error: string; key?: string } | null {
+  export function check(file: Record<string, unknown>, changed: Set<string>): { error: string; key?: string } | null {
     // a model no list names can't be added; one the user has stays (#229)
     const models = config.config_value(file, "models").split(",").map((m) => m.trim()).filter((m) => m !== "");
     const lists = config.LISTS;
@@ -230,30 +263,21 @@ export namespace Settings {
     }
     try {
       const { offer } = config.config_make(file);
-      // a compactor set here is one offered as it is, not one mended (unless renaming its existing profile)
       if (changed.has("compactor")) {
         const text = config.config_value(file, "compactor");
-        const prev_comp = config.config_value(prev, "compactor");
-        const prev_profiles = Settings.shown(config.config_profiles_set(prev));
-        const next_profiles = Settings.shown(config.config_profiles_set(file));
-        const renamed = changed.has("profiles")
-          && prev_comp !== "" && !prev_comp.includes(":") && Object.hasOwn(prev_profiles, prev_comp)
-          && text !== "" && !text.includes(":") && text !== prev_comp
-          && !Object.hasOwn(next_profiles, prev_comp) && Object.hasOwn(next_profiles, text)
-          && JSON.stringify(prev_profiles[prev_comp]) === JSON.stringify(next_profiles[text]);
-        if (!renamed) {
-          const [vendor, model, effort, speed] = text.split(":");
-          if (text !== "" && Pick.first(text, offer) === undefined && Pick.read({ vendor, model, effort, speed }, offer) === null) {
-            throw new Error("config: compactor is not offered as it is");
-          }
+        const [vendor, model, effort, speed] = text.split(":");
+        if (text !== "" && Pick.first(text, offer) === undefined && Pick.read({ vendor, model, effort, speed }, offer) === null) {
+          throw new Error("config: compactor is not offered as it is");
         }
       }
     } catch (err) {
       const text = err_why(err).replace(/^config: /, "");
       const key = text.startsWith("profile") ? "profiles" : config.SETTINGS.find((s) => text.startsWith(s.key + " "))?.key;
       const comp = key === "compactor";
-      const error = comp && process.env.KI_COMPACTOR !== undefined ? "KI_COMPACTOR names " + config.config_value(file, "compactor") + ", which this leaves out: change KI_COMPACTOR on the server first."
-        : comp ? config.config_value(file, "compactor") + " isn't offered by the vendors and models checked: pick another." : key === "vendors" ? "There is no vendor " + text.replace(/^vendors can't offer /, "") + "." : text + ".";
+      const comp_val = config.config_value(file, "compactor");
+      const comp_label = Settings.shown(config.config_profiles_set(file)).find((p) => p.id === comp_val)?.name ?? config.PROFILE_NAMES.get(comp_val) ?? comp_val;
+      const error = comp && process.env.KI_COMPACTOR !== undefined ? "KI_COMPACTOR names " + comp_label + ", which this leaves out: change KI_COMPACTOR on the server first."
+        : comp ? comp_label + " isn't offered by the vendors and models checked: pick another." : key === "vendors" ? "There is no vendor " + text.replace(/^vendors can't offer /, "") + "." : text + ".";
       return { error, key };
     }
     return null;

@@ -2903,12 +2903,12 @@ function settings_draw(page: Page): void {
   const form = $("#account form.settings", HTMLFormElement);
   for (const input of form.querySelectorAll("input")) input.enterKeyHint = "done";
   const row = (key: string) => page.settings.find((r) => r.key === key);
-  type Prof = { id: number; name: string; list: string[] };
-  let next_prof = 1;
-  const profs: Prof[] = Object.entries(page.profiles).map(([name, list]) => ({ id: next_prof++, name, list: [...list] }));
+  type Prof = { id: string; name: string; list: string[] };
+  type ProfSave = { ref: Prof; id: string; name: string; list: string[] };
+  const profs_of = (list: Page["profiles"]): Prof[] => list.map((p) => ({ id: p.id, name: p.name, list: [...p.models] }));
+  const profs: Prof[] = profs_of(page.profiles);
   const blocks_of = () => new Map(Html.COMPANIES.map((c) => [c.company, Html.list(row("models")?.value ?? "").filter((m) => Pick.company(m, page.lists) === c.company)]));
   const blocks = blocks_of();
-  const acked = new Map<number, string>(profs.map((p) => [p.id, p.name]));
   const box = form.querySelector<HTMLElement>(".profiles .field");
   const zdr = () => form.querySelector<HTMLInputElement>(`input[name="zdr"]`)?.checked ?? row("zdr")?.value !== "off";
   const voice_zdr = () => form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`)?.checked ?? row("voice_zdr")?.value === "on";
@@ -2939,10 +2939,10 @@ function settings_draw(page: Page): void {
     }
     return "Not available.";
   };
-  const names = () => {
+  const avail_profiles = () => {
     const cat = catalog();
     const on = listed("vendors");
-    return [...new Set(profs.filter((p) => p.list.some((m) => entry_why(m, cat, on) === undefined)).map((p) => p.name.trim()).filter((name) => name !== ""))];
+    return profs.filter((p) => p.id !== "" && p.name.trim() !== "" && p.list.some((m) => entry_why(m, cat, on) === undefined)).map((p) => ({ id: p.id, name: p.name.trim() }));
   };
   // a one-model setting as its value is now: what it shows, what's wrong
   const one_of = (key: string, value: string): [Html.One | null, string] => {
@@ -2957,12 +2957,12 @@ function settings_draw(page: Page): void {
     const cat = catalog();
     const on = listed("vendors");
     if (!value.includes(":")) {
-      const prof = profs.find((p) => p.name.trim() === value && p.list.length > 0);
+      const prof = profs.find((p) => p.id === value && p.list.length > 0);
       if (prof === undefined) {
         return [{ ...none, text: value, small: "Profile", off: true }, "No such profile."];
       }
       const off = prof.list.every((m) => entry_why(m, cat, on) !== undefined);
-      return [{ ...none, text: value, small: "Profile", off }, off ? "No available models in profile." : ""];
+      return [{ ...none, text: prof.name.trim() || value, small: "Profile", off }, off ? "No available models in profile." : ""];
     }
     const [vendor = "", label = "", effort = "", speed = ""] = value.split(":");
     const m = Pick.model(cat, vendor as Vendor, label);
@@ -3067,9 +3067,7 @@ function settings_draw(page: Page): void {
     if (skip_key !== "profiles" && !dirty.has("profiles")) {
       const profs_changed = JSON.stringify(previous.profiles) !== JSON.stringify(page.profiles);
       if (profs_changed) {
-        profs.splice(0, profs.length, ...Object.entries(page.profiles).map(([name, list]) => ({ id: next_prof++, name, list: [...list] })));
-        acked.clear();
-        for (const p of profs) acked.set(p.id, p.name);
+        profs.splice(0, profs.length, ...profs_of(page.profiles));
       }
       const vendors_changed = previous.settings.find((r) => r.key === "vendors")?.value !== row("vendors")?.value;
       if (profs_changed || models_changed || zdr_changed || vendors_changed) {
@@ -3096,9 +3094,7 @@ function settings_draw(page: Page): void {
       blocks_draw();
       if (!dirty.has("profiles")) profs_draw();
     } else if (key === "profiles") {
-      profs.splice(0, profs.length, ...Object.entries(page.profiles).map(([name, list]) => ({ id: next_prof++, name, list: [...list] })));
-      acked.clear();
-      for (const p of profs) acked.set(p.id, p.name);
+      profs.splice(0, profs.length, ...profs_of(page.profiles));
       profs_draw();
     } else if (key === "compactor" || key === "voice") {
       const input = field(key);
@@ -3106,7 +3102,7 @@ function settings_draw(page: Page): void {
     }
     warning();
   };
-  const save = (key: string, value: string | null | Prof[], area?: HTMLElement) => {
+  const save = (key: string, value: string | null | ProfSave[], area?: HTMLElement) => {
     dirty.add(key);
     RENEW.dirty.add(form);
     const rev = bump(key);
@@ -3116,12 +3112,12 @@ function settings_draw(page: Page): void {
       const secret = key.startsWith("key.");
       let body: object;
       if (Array.isArray(value)) {
-        const renames = value.flatMap((p) => {
-          const was = acked.get(p.id);
-          return was !== undefined && was !== p.name ? [[was, p.name] as const] : [];
-        });
-        const comp = row("compactor")?.from === "env" ? undefined : renames.find(([was]) => was === row("compactor")?.value)?.[1];
-        body = { profiles: Object.fromEntries(value.map((p) => [p.name, p.list])), set: comp ? { compactor: comp } : {} };
+        body = {
+          profiles: value.map((p) => {
+            const id = p.id || p.ref.id;
+            return { ...(id === "" ? {} : { id }), name: p.name, models: p.list };
+          }),
+        };
       } else {
         body = secret ? { keys: { [key.slice(4)]: value } } : { set: { [key]: value } };
       }
@@ -3150,9 +3146,11 @@ function settings_draw(page: Page): void {
       const previous = page;
       page = out as Page;
       if (Array.isArray(value)) {
-        acked.clear();
         for (const p of value) {
-          if (Object.hasOwn(page.profiles, p.name)) acked.set(p.id, p.name);
+          if (p.ref.id === "") {
+            const saved = page.profiles.find((s) => s.name === p.name);
+            if (saved !== undefined) p.ref.id = saved.id;
+          }
         }
       }
       if (revisions.get(key) === rev) {
@@ -3199,7 +3197,7 @@ function settings_draw(page: Page): void {
       error("profiles", twice ? "Two profiles have the same name." : "");
       return;
     }
-    save("profiles", profs.map((p) => ({ id: p.id, name: p.name.trim(), list: [...p.list] })));
+    save("profiles", profs.map((p) => ({ ref: p, id: p.id, name: p.name.trim(), list: [...p.list] })));
   };
   form.onsubmit = (ev) => ev.preventDefault();
   form.onchange = (ev) => {
@@ -3215,7 +3213,7 @@ function settings_draw(page: Page): void {
       const value = must(field(key), "pick");
       const parts = value.value.split(":");
       parts[part === "effort" ? 2 : 3] = input.value;
-      value.value = Html.pick_mend(parts, catalog(), listed("models"), names());
+      value.value = Html.pick_mend(parts, catalog(), listed("models"), avail_profiles().map((p) => p.id));
       save(key, value.value);
       ones_draw();
       return;
@@ -3270,7 +3268,7 @@ function settings_draw(page: Page): void {
     } else if (b?.classList.contains("one-pick")) {
       choose_one(b.dataset.one ?? "");
     } else if (b?.classList.contains("pnew")) {
-      profs.push({ id: next_prof++, name: "", list: [] });
+      profs.push({ id: "", name: "", list: [] });
       changed("p:" + (profs.length - 1), `.pname[data-i="${profs.length - 1}"]`);
     } else if (b?.classList.contains("pdel")) {
       profs.splice(i, 1);
@@ -3342,10 +3340,10 @@ function settings_draw(page: Page): void {
     const now = input.value.split(":").slice(0, 2).join(":");
     const items: Item[] = key === "voice"
       ? (page.lists.stt ?? []).filter((m) => !voice_zdr() || m.zdr === true).map((m) => ({ value: m.id, text: m.id }))
-      : [...names().map((n) => ({ value: n, text: n, small: "Profile" })), ...Html.offered(catalog(), listed("vendors"), listed("models")).map(item)];
+      : [...avail_profiles().map((p) => ({ value: p.id, text: p.name, small: "Profile" })), ...Html.offered(catalog(), listed("vendors"), listed("models")).map(item)];
     modal("Choose model · " + (Html.ONE_FOR[key] ?? key), items.map((m) => ({ ...m, taken: m.value === now ? "Chosen" : "" })), key === "voice" && voice_zdr() ? NO_ZDR : NONE, (value) => {
       const [, , effort = "", speed = ""] = input.value.split(":");
-      input.value = key === "voice" || !value.includes(":") ? value : Html.pick_mend([...value.split(":"), effort, speed], catalog(), listed("models"), names());
+      input.value = key === "voice" || !value.includes(":") ? value : Html.pick_mend([...value.split(":"), effort, speed], catalog(), listed("models"), avail_profiles().map((p) => p.id));
       save(key, input.value, input.closest<HTMLElement>(".set") ?? undefined);
       ones_draw();
       form.querySelector<HTMLElement>(`.one-pick[data-one="${key}"]`)?.focus();

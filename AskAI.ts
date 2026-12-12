@@ -327,8 +327,7 @@ export namespace AskAI {
   }
 
   export function falls(pick: Pick): Pick[] {
-    const profiles = config.OFFER.profiles;
-    const list = pick.profile !== undefined && profiles !== undefined && Object.hasOwn(profiles, pick.profile) ? profiles[pick.profile] : [];
+    const list = pick.profile === undefined ? [] : Pick.profile_of(pick.profile, config.OFFER)?.falls ?? [];
     return Pick.falls(pick, list, config.OFFER.catalog, config.OFFER.efforts);
   }
 
