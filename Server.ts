@@ -30,7 +30,7 @@ import * as Timer from "./Timer.ts";
 import { Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, media_url, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, FOCUSED, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, media_url, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -51,7 +51,7 @@ import badge from "./web/badge.png" with { type: "file" };
 
 // agent: the chat a browser shows, by its agent's id
 type OutParts = { job: string; parts: number; got: number; chunks: Array<string | undefined> };
-type Sock = ServerWebSocket<{ who: string; tab: string; wire: string | null; host: string | null; scratch: string; shell: string | null; device: string | null; seen: Set<string>; notes: Map<number, Aside[]>; parts: Map<string, OutParts>; active: number; agent: string }>;
+type Sock = ServerWebSocket<{ who: string; tab: string; wire: string | null; host: string | null; scratch: string; shell: string | null; device: string | null; seen: Set<string>; notes: Map<number, Aside[]>; parts: Map<string, OutParts>; active: number; focused: number; agent: string }>;
 
 // where a chat's messages go: a link, or a page being made (#185)
 type To = { data: { seen: Set<string>; notes: Map<number, Aside[]> }; send: (text: string) => unknown };
@@ -1632,7 +1632,7 @@ namespace Chat {
 
   // whether someone has this chat in front of them now
   export function seen(chat: Chat): boolean {
-    return [...chat.socks].some((sock) => Date.now() - sock.data.active < ACTIVE_MS);
+    return [...chat.socks].some((sock) => sock.data.host === null && Date.now() - sock.data.active < ACTIVE_MS);
   }
 
   export function opened(chat: Chat): void {
@@ -1668,7 +1668,7 @@ namespace Chat {
 
   export function ring(chat: Chat, text: string, unread: boolean): void {
     const agent = Team.get(chat.id);
-    const not = agent === null ? "not a team agent" : chat.mem.origin !== null ? "a turn from " + (Team.get(chat.mem.origin)?.name ?? "another agent") : Chat.seen(chat) ? "seen" : !unread ? "not unread" : null;
+    const not = agent === null ? "not a team agent" : chat.mem.origin !== null ? "a turn from " + (Team.get(chat.mem.origin)?.name ?? "another agent") : Chat.seen(chat) ? "seen" : Main.focused() ? "focused" : !unread ? "not unread" : null;
     if (agent === null || not !== null) {
       console.log("push " + (agent?.name ?? chat.id) + ": skipped (" + not + ")");
       return;
@@ -2672,6 +2672,10 @@ namespace Main {
     config.config_keep([...new Set(vendors)]);
   }
 
+  export function focused(): boolean {
+    return [...Main.socks].some((sock) => sock.data.host === null && Date.now() - sock.data.focused < ACTIVE_MS);
+  }
+
   export function offer(): void {
     Main.chats.forEach((chat) => Chat.offer(chat));
   }
@@ -3233,7 +3237,7 @@ namespace Main {
       if (p === "/ws") {
         const q    = new URL(req.url).searchParams;
         const who  = Owner.hash(Owner.token(req));
-        const data = { who, tab: q.get("tab") ?? "", wire: q.get("wire"), host: q.get("device"), scratch: q.get("scratch") ?? "~/.ki/scratch", shell: q.get("shell") === "PowerShell" ? "PowerShell" : null, device: null, seen: new Set<string>(), notes: new Map<number, Aside[]>(), parts: new Map<string, OutParts>(), active: 0, agent: Main.chat_of(q.get("agent")).id };
+        const data = { who, tab: q.get("tab") ?? "", wire: q.get("wire"), host: q.get("device"), scratch: q.get("scratch") ?? "~/.ki/scratch", shell: q.get("shell") === "PowerShell" ? "PowerShell" : null, device: null, seen: new Set<string>(), notes: new Map<number, Aside[]>(), parts: new Map<string, OutParts>(), active: 0, focused: 0, agent: Main.chat_of(q.get("agent")).id };
         return server.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
       }
       return await Main.page(p, req);
@@ -3323,8 +3327,13 @@ namespace Main {
             ws.send(TICK);
             return;
           }
-          if (text === ACTIVE || text === IDLE) {
-            ws.data.active = text === ACTIVE ? Date.now() : 0;
+          if (text === ACTIVE || text === FOCUSED || text === IDLE) {
+            if (ws.data.host !== null) {
+              return;
+            }
+            const now = Date.now();
+            ws.data.focused = text === IDLE ? 0 : now;
+            ws.data.active = text === ACTIVE ? now : 0;
             const chat = Main.chats.get(ws.data.agent);
             if (text === ACTIVE && chat !== undefined && chat.socks.has(ws)) {
               Chat.opened(chat);

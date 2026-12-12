@@ -114,7 +114,7 @@ const P = {
   rows  : true,
   toast : 0,
   kept  : 0,
-  used  : { ws: null as WebSocket | null, on: false, at: 0, agent: "" },
+  used  : { ws: null as WebSocket | null, state: View.IDLE as Use, at: 0, agent: "" },
   retried: null as WebSocket | null,
   after : false,
   at    : "",
@@ -1308,16 +1308,17 @@ function notes_close(): void {
   }
 }
 
-// the server counts a chat read, and pushes none for it, while it's on
-// screen in a focused window
+type Use = typeof View.ACTIVE | typeof View.FOCUSED | typeof View.IDLE;
+
 function in_use(off = false): void {
-  const on = !off && on_screen() !== null && document.hasFocus();
+  const focused = !off && document.visibilityState === "visible" && document.hasFocus();
+  const state: Use = !focused ? View.IDLE : on_screen() !== null ? View.ACTIVE : View.FOCUSED;
   const ws = v.ws;
-  if (ws === null || !v.up || ws.readyState !== WebSocket.OPEN || (ws === P.used.ws && on === P.used.on && v.agent === P.used.agent && (!on || Date.now() - P.used.at < View.USE_PING))) {
+  if (ws === null || !v.up || ws.readyState !== WebSocket.OPEN || (ws === P.used.ws && state === P.used.state && v.agent === P.used.agent && (state === View.IDLE || Date.now() - P.used.at < View.USE_PING))) {
     return;
   }
-  ws.send(on ? View.ACTIVE : View.IDLE);
-  P.used = { ws, on, at: Date.now(), agent: v.agent };
+  ws.send(state);
+  P.used = { ws, state, at: Date.now(), agent: v.agent };
 }
 
 // after a sleep a request can hang on a dead connection: one that takes
@@ -1432,8 +1433,11 @@ function hear_now(msg: View.Server): void {
   }
   // the server's own pick for an agent it doesn't have; not a chat that
   // was asked for and hasn't come yet, while the screen is going to it
-  if (v.agent !== agent && AGENT.test(location.pathname) && !FORM.test(location.pathname)) {
-    history.replaceState({ chain: depth("/a/" + v.agent) }, "", "/a/" + v.agent);
+  if (v.agent !== agent) {
+    if (AGENT.test(location.pathname) && !FORM.test(location.pathname)) {
+      history.replaceState({ chain: depth("/a/" + v.agent) }, "", "/a/" + v.agent);
+    }
+    in_use();
   }
   P.rows ||= msg.$ === "state" ? JSON.stringify(v.sent) !== sent : msg.$ !== "delta" && msg.$ !== "live";
   if (msg.$ === "state") {

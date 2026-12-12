@@ -239,7 +239,7 @@ export type Choice = { text: string; to: string; move: Move; here: boolean; vend
 
 export const TURN = "the main turn";
 
-export const WIRE = 13;
+export const WIRE = 14;
 
 export const PING  = 10000;
 export const RETRY = 1000;
@@ -248,6 +248,7 @@ export const TICK  = "+";
 export const QUIT  = 4000;
 
 export const ACTIVE   = "active";
+export const FOCUSED  = "focused";
 export const IDLE     = "idle";
 export const USE_PING = 20000;
 
