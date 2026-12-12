@@ -785,6 +785,9 @@ function chat(): void {
   $("#log").addEventListener("toggle", (ev) => {
     if (ev.target instanceof HTMLDetailsElement && ev.target.matches(".line")) {
       SCROLL.still = true;
+      if (ev.target.open) {
+        lazy_open(ev.target);
+      }
       const of = ev.target.dataset.of;
       if (of !== undefined && ev.target.open) {
         OPENED.add(of);
@@ -1755,6 +1758,7 @@ function markup(el: Element, htmls: string[], spares: Element[] | null = null): 
     for (const d of [kid, ...kid.querySelectorAll("details.line[data-of]")]) {
       if (d instanceof HTMLDetailsElement && d.dataset.of !== undefined && OPENED.has(d.dataset.of)) {
         d.open = true;
+        lazy_open(d);
       }
     }
   }
@@ -1795,8 +1799,24 @@ function morph(was: Element, html: string): Element {
       nodes_set(was, html_parse(html));
     }
   }
+  for (const d of [was, ...was.querySelectorAll("details.line[open]")]) {
+    if (d instanceof HTMLDetailsElement && d.open) {
+      lazy_open(d);
+    }
+  }
   MARKUP.set(was, html);
   return was;
+}
+
+function lazy_open(el: HTMLDetailsElement): void {
+  const templates = [...el.querySelectorAll<HTMLTemplateElement>("template.lazy")].filter((t) => t.closest("details") === el);
+  if (templates.length === 0) {
+    return;
+  }
+  for (const tpl of templates) {
+    tpl.replaceWith(tpl.content.cloneNode(true));
+  }
+  Box.box_sizes(el);
 }
 
 // the user's own: an opened row stays open while it is the same call's;

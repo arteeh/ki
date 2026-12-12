@@ -5,7 +5,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import type { ServerWebSocket } from "bun";
 import type { Out as Done } from "./Agent.ts";
-import { AskAI, type Asked, type Block, type End, type Event, type Kind, type Media, type Parked, type Said, type Vendor } from "./AskAI.ts";
+import { AskAI, type Asked, type Block, type End, type Event, type Img, type Kind, type Media, type Parked, type Said, type Vendor } from "./AskAI.ts";
 import { call_parse, call_text, report_read, tool_name } from "./Call.ts";
 import { Sub, type How, type Role, type Row as SubRow, type Spawn, type Told } from "./Sub.ts";
 import { Disk } from "./Disk.ts";
@@ -30,7 +30,7 @@ import * as Timer from "./Timer.ts";
 import { Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FOCUSED, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, media_url, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, FOCUSED, FRAME, IDLE, image_kind, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, media_url, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -276,7 +276,7 @@ namespace Chat {
       eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), restarting: new Map(), gone: new Map(), leader: null,
       talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, cut: defer ? cut : null, resumed_turn: false,
     };
-    const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), subs: Chat.subs_of(chat) };
+    const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), save: (body, file, size, display) => Chat.media_save(chat, body, file, size, display), subs: Chat.subs_of(chat) };
     tools.seats.set(id, seat);
     Main.chats.set(id, chat);
     const saved = mem.pick === null ? null : Chat.pick_name(mem.pick as Pick);
@@ -872,11 +872,11 @@ namespace Chat {
 
   // sent: a message the run takes from its queue, shown queued till answered (Run.sent)
   // a result is logged in its call's message (#188)
-  export function push(chat: Chat, run: Talk, kind: Kind, text: string, images: string[] = [], more = false, act?: string, pair: Pair & { from?: string; lead?: number; cmds?: string[] } = {}, sent = false): Msg {
+  export function push(chat: Chat, run: Talk, kind: Kind, text: string, images: string[] = [], more = false, act?: string, pair: Pair & { from?: string; lead?: number; cmds?: string[]; media?: string[] } = {}, sent = false): Msg {
     const call = kind === "echo" && pair.of !== undefined ? run.calls.get(pair.of) : undefined;
     if (call !== undefined && !call.logged && !Chat.mid_message(chat, run)) {
       call.logged = true;
-      const msg = Chat.log(chat, run, { kind: "tool", text: call.text + "\n" + text, of: pair.of, tool: pair.tool, result: call.text.length, line: Chat.line_of(call.text), mind: call.mind }, sent);
+      const msg = Chat.log(chat, run, { kind: "tool", text: call.text + "\n" + text, of: pair.of, tool: pair.tool, result: call.text.length, line: Chat.line_of(call.text), mind: call.mind, ...(pair.media?.length ? { media: pair.media } : {}) }, sent);
       Chat.later(chat, run);
       return msg;
     }
@@ -924,8 +924,9 @@ namespace Chat {
     }
     const { i, kind, date, of, tool, from, result, mind, cmds } = roots[0];
     const pages = roots.length > 1 ? { pages: roots.length } : {};
+    const media = roots.flatMap((r) => r.media ?? []);
     const said = Memory.shown_of({ text: roots.map((r) => r.text).join(""), result, lead: Memory.lead_of(roots), cmds });
-    Chat.all(chat, { $: "entry", id: i, kind, ...said, date, images: roots.flatMap((r) => r.images ?? []), of, tool, from, mind, ...pages, ...queued });
+    Chat.all(chat, { $: "entry", id: i, kind, ...said, date, images: roots.flatMap((r) => r.images ?? []), ...(media.length > 0 ? { media } : {}), of, tool, from, mind, ...pages, ...queued });
     if (first && Chat.real(roots[0])) {
       chat.gist = roots[0].i;
     }
@@ -1037,6 +1038,42 @@ namespace Chat {
     return Memory.talk_room(Pick.input(chat.pick, config.OFFER.catalog));
   }
 
+  export async function media_save(chat: Chat, body: ReadableStream<Uint8Array>, file: string, size: number | null, display = file): Promise<string | null> {
+    const room = Main.room(file, size);
+    if (typeof room === "string") {
+      return null;
+    }
+    const out = await Memory.media_add(chat.mem, body, file, room).catch(() => null);
+    if (out === null || "error" in out) {
+      return null;
+    }
+    const ext = out.name.slice(out.name.lastIndexOf(".") + 1);
+    const clean = media_name(display);
+    const suffix = !MEDIA.has(ext) && clean !== "" ? "?name=" + media_query_name(clean) : "";
+    return "/media/" + chat.id + "/" + out.name + suffix;
+  }
+
+  export function view_media(chat: Chat, imgs?: Img[], media?: Media[]): string[] {
+    const urls: string[] = [];
+    for (const img of imgs ?? []) {
+      const bytes = Buffer.from(img.data, "base64");
+      const ext = image_kind(bytes)?.split("/")[1];
+      if (ext === undefined) {
+        continue;
+      }
+      const name = new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 16) + "." + ext;
+      if (Memory.media_file(chat.mem, name) !== null) {
+        urls.push("/media/" + chat.id + "/" + name);
+      }
+    }
+    for (const m of media ?? []) {
+      if (typeof m.url === "string" && m.url !== "") {
+        urls.push(m.url);
+      }
+    }
+    return urls;
+  }
+
   export function model_name(chat: Chat): string {
     return chat.pick.profile ?? chat.pick.model;
   }
@@ -1095,8 +1132,9 @@ namespace Chat {
       if (call !== undefined) {
         call.started = true;
       }
+      const media = kind === "echo" && tool_name(call?.tool ?? "") === "view_media" ? Chat.view_media(chat, ev.imgs, ev.media) : [];
       Chat.hold(chat, () => {
-        const pair = of === undefined ? {} : { of, tool: run.calls.get(of)?.tool };
+        const pair = { ...(of === undefined ? {} : { of, tool: run.calls.get(of)?.tool }), ...(media.length > 0 ? { media } : {}) };
         if (kind === "echo" && run.calls.get(of ?? "")?.logged === false) {
           Chat.push(chat, run, kind, text, [], false, undefined, pair);
         } else {
@@ -1256,7 +1294,7 @@ namespace Chat {
     chat.subs.set(it, sub);
     // a job's report reaches it while it runs, else its spawner
     const report = (text: string) => (Chat.sub_alive(sub) ? void Run.take(sub.run, { text, imgs: [] }) : Chat.report(chat, text.replace("] ", "] " + it + "'s job, "), true));
-    const seat: Seat = { mem: chat.mem, note: (text) => Chat.noted(chat, sub.run, text), report, timed: () => {}, message: () => Promise.resolve({ text: "A subagent messages no one.", fail: true }), subs: null, mcp };
+    const seat: Seat = { mem: chat.mem, note: (text) => Chat.noted(chat, sub.run, text), report, timed: () => {}, message: () => Promise.resolve({ text: "A subagent messages no one.", fail: true }), save: (body, file, size, display) => Chat.media_save(chat, body, file, size, display), subs: null, mcp };
     chat.tools.seats.set(it, seat);
     if (name === null) {
       Memory.agent_role(chat.mem, it, { role, memory, mcp });
@@ -1427,13 +1465,13 @@ namespace Chat {
   }
 
   export function sub_put(chat: Chat, run: Talk, msg: Log, sent: boolean): Msg {
-    const { kind, text, of, tool, result, mind } = msg;
-    const root = Memory.agent_push(chat.mem, run.name, kind, text, { of, tool, result, mind });
+    const { kind, text, of, tool, result, mind, media } = msg;
+    const root = Memory.agent_push(chat.mem, run.name, kind, text, { of, tool, result, mind, ...(media?.length ? { media } : {}) });
     const sub = chat.subs.get(run.name);
     if (sub !== undefined) {
       sub.bytes += Chat.sub_bytes(root);
     }
-    Chat.all(chat, { $: "entry", agent: run.name, id: root.i, kind, ...Memory.shown_of(root), date: root.date, of, tool, mind, ...(sent ? { sent } : {}) });
+    Chat.all(chat, { $: "entry", agent: run.name, id: root.i, kind, ...Memory.shown_of(root), date: root.date, ...(root.media?.length ? { media: root.media } : {}), of, tool, mind, ...(sent ? { sent } : {}) });
     return { id: root.i, end: root.i + 1 };
   }
 
@@ -2211,7 +2249,7 @@ namespace Chat {
         const asked = typeof msg.before === "number" ? msg.before : undefined;
         const before = asked ?? log?.length ?? 0;
         const from = Math.max(0, before - SHOWN);
-        const entries = (log ?? []).slice(from, before).map((root) => ({ id: root.i, kind: root.kind, ...Memory.shown_of(root), date: root.date, of: root.of, tool: root.tool, mind: root.mind, ...(Sub.old_role(root) === null ? {} : { role: true as const }) }));
+        const entries = (log ?? []).slice(from, before).map((root) => ({ id: root.i, kind: root.kind, ...Memory.shown_of(root), date: root.date, ...(root.media?.length ? { media: root.media } : {}), of: root.of, tool: root.tool, mind: root.mind, ...(Sub.old_role(root) === null ? {} : { role: true as const }) }));
         const all_notes = log === null ? new Map<number, Aside[]>() : Memory.agent_notes(chat.mem, name);
         const end = asked === undefined ? log?.length ?? 0 : before - 1;
         const notes = Object.fromEntries([...all_notes].filter(([at]) => at >= from && at <= end));
@@ -2491,7 +2529,8 @@ namespace Chat {
           const m = pages[0];
           const said = Memory.shown_of({ text: pages.map((p) => p.text).join(""), result: m.result, lead: Memory.lead_of(pages), cmds: m.cmds });
           const images = pages.flatMap((p) => p.images ?? []);
-          Chat.send(sock, { $: "know", whole: { [a]: { kind: m.kind, ...said, date: m.date, images, of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}) } } });
+          const media = pages.flatMap((p) => p.media ?? []);
+          Chat.send(sock, { $: "know", whole: { [a]: { kind: m.kind, ...said, date: m.date, images, ...(media.length > 0 ? { media } : {}), of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}) } } });
         }
       }
       // a fold's summary, or a team copy's line under its page

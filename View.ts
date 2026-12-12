@@ -16,7 +16,7 @@ export type Part = [number, number, string?];
 // (#151); echo: a tool call's result, logged in the call's message (#188);
 // mind: the reasoning that came before it (#204); cmds: skills invoked
 // anywhere in the message (#203, #238)
-type Entry = { kind: Kind; text: string; echo?: string; date?: string; images?: string[]; of?: string; tool?: string; from?: string; pages?: number; mind?: string; cmds?: string[] };
+type Entry = { kind: Kind; text: string; echo?: string; date?: string; images?: string[]; media?: string[]; of?: string; tool?: string; from?: string; pages?: number; mind?: string; cmds?: string[] };
 
 export type Queued = { kind: Kind; text: string };
 
@@ -226,7 +226,7 @@ export type Act =
 
 export type Row =
   | { $: "Sum"; id: number; ref: string; level: number | null; meta: string; text: string; full: string; rows: Row[] | null }
-  | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmds?: string[] }
+  | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; media?: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmds?: string[] }
   | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase }
   | { $: "Cap"; text: string; think?: true; earlier?: true; wait?: true }
 
@@ -1868,7 +1868,7 @@ function aside_rows(v: View, at: number): Row[] {
 function whole_rows(id: number | null, entry: Entry, before: Entry | undefined): Row[] {
   const of = entry_of(entry, before);
   const made = of.apart ? APART : ROWS;
-  const rows = made.get(entry) ?? (entry.echo === undefined ? cmd_rows(entry, entry_rows(id, entry.kind, entry.text, entry.images, of, entry.from, entry.of)) : pair_rows(id, entry, entry.echo));
+  const rows = made.get(entry) ?? (entry.echo === undefined ? cmd_rows(entry, entry_rows(id, entry.kind, entry.text, entry.images, of, entry.from, entry.of, entry.media)) : pair_rows(id, entry, entry.echo));
   made.set(entry, rows);
   return rows;
 }
@@ -1995,7 +1995,7 @@ export function view_slash(v: View, text: string, caret: [number, number] = [tex
 // a call logged with its result: the one line they make (view_lines)
 function pair_rows(id: number | null, entry: Entry, echo: string): Row[] {
   const call = entry_rows(id, "tool", entry.text, entry.images, undefined, entry.from, entry.of);
-  const out = entry_rows(id, "echo", echo, [], { tool: entry.tool ?? "", apart: false });
+  const out = entry_rows(id, "echo", echo, [], { tool: entry.tool ?? "", apart: false }, undefined, undefined, entry.media);
   return call.map((r) => (r.$ === "Msg" && r.call !== null ? { $: "Line", id, call: r.call, echo, rows: [r, ...out] } : r));
 }
 
@@ -2059,7 +2059,7 @@ function entry_of(entry: Entry, before: Entry | undefined): Of {
   return { tool: entry.tool ?? "", apart: entry.kind === "echo" && entry.of !== undefined && before?.of !== entry.of };
 }
 
-function entry_rows(id: number | null, kind: Kind, text: string, images: string[] = [], of: Of = { tool: "", apart: false }, from?: string, pair?: string): Row[] {
+function entry_rows(id: number | null, kind: Kind, text: string, images: string[] = [], of: Of = { tool: "", apart: false }, from?: string, pair?: string, media?: string[]): Row[] {
   const call = kind === "tool" ? Call.call_parse(text) : null;
   const report = kind === "work" ? Call.report_read(text) : null;
   const label = of.apart ? "↳ " + (of.tool === "" ? "" : Call.tool_name(of.tool) + " ") + "result" : "result";
@@ -2067,8 +2067,9 @@ function entry_rows(id: number | null, kind: Kind, text: string, images: string[
   const named = body.some((b) => b.$ === "File" && b.k.startsWith(label));
   const who = report?.name ?? WHO[kind] ?? (kind === "echo" && of.apart && !named ? label : "");
   const pics = images.filter((name) => !text.includes("/" + name));
-  const sent = { ...(from === undefined ? {} : { from }), ...(pair === undefined ? {} : { of: pair }) };
-  return call === null && body.length === 0 && pics.length === 0 ? [] : [{ $: "Msg", id, kind, who, text, body, call, images: pics, ...sent }];
+  const urls = media !== undefined && media.length > 0 ? media : undefined;
+  const sent = { ...(from === undefined ? {} : { from }), ...(pair === undefined ? {} : { of: pair }), ...(urls === undefined ? {} : { media: urls }) };
+  return call === null && body.length === 0 && pics.length === 0 && urls === undefined ? [] : [{ $: "Msg", id, kind, who, text, body, call, images: pics, ...sent }];
 }
 
 function entry_body(kind: Kind, text: string, label: string, tool: string): Md.Block[] {

@@ -26,7 +26,7 @@ export type Root = Msg & { i: number; size: number; date: string };
 // text before the message as written (#203, #238, #240); cmds: skills
 // invoked in the message; aside: a subagent's note, for its page only:
 // nothing shows it the model, nor counts it in a size (#223)
-export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; imported?: boolean; line?: string; more?: boolean; page?: boolean; act?: string; from?: string; copy?: number; mind?: string; lead?: number; cmds?: string[]; aside?: true } & Pair;
+export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; media?: string[]; imported?: boolean; line?: string; more?: boolean; page?: boolean; act?: string; from?: string; copy?: number; mind?: string; lead?: number; cmds?: string[]; aside?: true } & Pair;
 
 // result: a tool call's message holds its result too, after the newline
 // at result in its whole text (#188)
@@ -956,7 +956,8 @@ export namespace Memory {
   export function root(i: number, msg: Msg): Root {
     const date   = msg.date ?? new Date().toISOString();
     const images = msg.images?.length ? msg.images : undefined;
-    const root: Root = { ...msg, text: msg.text.toWellFormed(), i, size: 0, date, images };
+    const media  = msg.media?.length ? msg.media : undefined;
+    const root: Root = { ...msg, text: msg.text.toWellFormed(), i, size: 0, date, images, ...(media === undefined ? {} : { media }) };
     root.size = Memory.bytes(Memory.show(root));
     return root;
   }
@@ -1042,7 +1043,7 @@ export namespace Memory {
       const more = k < texts.length - 1 || msg.more === true ? true : undefined;
       const act = k === texts.length - 1 ? msg.act : undefined;
       const page = k > 0 || msg.page === true ? true : undefined;
-      return { ...msg, date, text, images, line: k === 0 ? msg.line : undefined, result: k === 0 ? msg.result : undefined, mind: k === 0 ? msg.mind : undefined, lead: k === 0 ? msg.lead : undefined, cmds: k === 0 ? msg.cmds : undefined, more, page, act };
+      return { ...msg, date, text, images, media: k === 0 ? msg.media : undefined, line: k === 0 ? msg.line : undefined, result: k === 0 ? msg.result : undefined, mind: k === 0 ? msg.mind : undefined, lead: k === 0 ? msg.lead : undefined, cmds: k === 0 ? msg.cmds : undefined, more, page, act };
     });
   }
 
@@ -2379,7 +2380,7 @@ export namespace Memory {
     return name;
   }
 
-  export function agent_push(mem: Memory, name: string, kind: Kind, text: string, pair: Pair & { mind?: string } = {}): Root {
+  export function agent_push(mem: Memory, name: string, kind: Kind, text: string, pair: Pair & { mind?: string; media?: string[] } = {}): Root {
     const n = AGENT_LOGS.get(mem.dir + name) ?? Memory.agent(mem, name)?.length ?? 0;
     const root = Memory.root(n, { kind, text, ...pair });
     Memory.append(mem.dir + AGENTS + name + ".jsonl", [JSON.stringify(root)]);

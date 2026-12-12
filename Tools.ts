@@ -43,6 +43,7 @@ export type Seat = {
   report : (text: string) => void;
   timed  : () => void;
   message: (to: string, text: string) => Promise<Out>;
+  save   : (body: ReadableStream<Uint8Array>, file: string, size: number | null, display?: string) => Promise<string | null>;
   subs   : Subs | null;
   mcp?   : boolean;
 };
@@ -386,6 +387,22 @@ export namespace Tools {
           } else {
             hand_note = handed.note ?? null;
             hand_skip = handed.skip ?? null;
+          }
+        }
+        const seat = tools.seats.get(who);
+        if (name === "view_media" && !out.fail && seat !== undefined) {
+          for (const img of imgs) {
+            const bytes = Buffer.from(img.data, "base64");
+            const ext = img.type.split("/")[1] || "png";
+            await seat.save(new Blob([bytes]).stream(), "image." + ext, bytes.length);
+          }
+          for (const m of media) {
+            const file = m.type === "audio/webm" ? "audio.weba" : m.path;
+            const stat = fs.statSync(m.path, { throwIfNoEntry: false });
+            const url = await seat.save(Bun.file(m.path).stream(), file, stat?.size ?? null, m.name);
+            if (url !== null) {
+              m.url = url;
+            }
           }
         }
         const text = [out.text, hand_skip ?? "", hand_note ?? ""].filter((s) => s !== "").join("\n");

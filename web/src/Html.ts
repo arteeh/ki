@@ -236,17 +236,27 @@ function line_html(row: Extract<View.Row, { $: "Line" }>): string {
   const where = c.device === "" ? "" : `<span class="on">· ${esc(c.device)}</span>`;
   const head = `<summary><span class="ic">${Theme.tool_glyph(c.name)}</span>${name}${what}${fail}${where}</summary>`;
   const phase = row.phase === undefined ? "" : " " + row.phase;
-  return `<details class="msg tool line${phase}"${at}${of}>${head}<div class="full">${row.rows.map(line_part).join("")}</div></details>`;
+  const label = View.media_name(c.head);
+  return `<details class="msg tool line${phase}"${at}${of}>${head}<div class="full">${row.rows.map((r) => line_part(r, label)).join("")}</div></details>`;
 }
 
 // an opened line's part: the call's whole input, or the result as it is
-function line_part(row: View.Row): string {
+function line_part(row: View.Row, label = ""): string {
   if (row.$ !== "Msg") {
     return row_html(row);
   }
   const input = row.call === null ? "" : `<p class="call">${esc(row.call.head)}</p>` + row.call.blocks.map((b) => block_html(b)).join("");
   const out = row.call === null ? row.body.map((b) => block_html(b)).join("") : "";
-  return input + out + images_html(row.images);
+  const media = row.call === null ? view_media_html(row.media, label) : "";
+  return input + out + images_html(row.images) + media;
+}
+
+function view_media_html(urls: string[] | undefined, label: string): string {
+  if (urls === undefined || urls.length === 0) {
+    return "";
+  }
+  const items = urls.map((url) => span_html({ $: "Pict", x: label, k: url, t: "" }, false, [false, false], null, [false, false], true)).join("");
+  return `<template class="lazy">${items}</template>`;
 }
 
 function call_html(c: Call.Call): string {
@@ -654,7 +664,7 @@ function text_html(x: string, linked: boolean, glued: [boolean, boolean], cmds: 
   }).join("");
 }
 
-function span_html(s: Md.Span, linked: boolean, glued: [boolean, boolean], cmds: Set<string> | null = null, tight: [boolean, boolean] = [false, false]): string {
+function span_html(s: Md.Span, linked: boolean, glued: [boolean, boolean], cmds: Set<string> | null = null, tight: [boolean, boolean] = [false, false], lazy = false): string {
   switch (s.$) {
     case "Text": {
       return text_html(s.x, linked, glued, cmds, tight);
@@ -681,9 +691,10 @@ function span_html(s: Md.Span, linked: boolean, glued: [boolean, boolean], cmds:
     case "Pict": {
       const [k, title, kind] = [esc(s.k), s.t === "" ? "" : ` title="${esc(s.t)}"`, View.media_kind(s.k)];
       const store = kind === null ? View.store_file(s.k) : null;
+      const pre = lazy ? "none" : "metadata";
       return kind === "image" ? `<a class="media" href="${k}" target="_blank"><img src="${k}" alt="${esc(s.x)}"${title} loading="lazy"></a>`
-        : kind === "video" ? `<video class="media" src="${k}"${title} controls preload="metadata"></video>`
-        : kind === "audio" ? `<audio class="media" src="${k}"${title} controls preload="metadata"></audio>`
+        : kind === "video" ? `<video class="media" src="${k}"${title} controls preload="${pre}"></video>`
+        : kind === "audio" ? `<audio class="media" src="${k}"${title} controls preload="${pre}"></audio>`
         : kind === "html" ? `<iframe class="media page" src="${k}" title="${esc(s.t || s.x)}" sandbox="allow-same-origin allow-popups" loading="lazy"></iframe>`
         : kind === "model" ? model_html(s.k, s.x, s.t)
         : store !== null ? chip_html(s.k, s.x, store)
