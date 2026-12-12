@@ -200,13 +200,14 @@ export namespace Agy {
   // are too, never the user's own Antigravity's
   export function env(): Record<string, string | undefined> {
     const home = Agy.home();
+    const base = { ...process.env, HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
     if (process.platform !== "win32") {
-      return { ...process.env, HOME: home };
+      return base;
     }
     const [local, roaming] = [path.join(home, "AppData", "Local"), path.join(home, "AppData", "Roaming")];
     fs.mkdirSync(local, { recursive: true });
     fs.mkdirSync(roaming, { recursive: true });
-    return { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: local, APPDATA: roaming };
+    return { ...base, USERPROFILE: home, LOCALAPPDATA: local, APPDATA: roaming };
   }
 
   // a self-update agy put in its home's ~/.local/bin, which Ki never runs,
