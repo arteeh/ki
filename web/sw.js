@@ -11,7 +11,7 @@ self.addEventListener("install", (ev) => {
 });
 
 self.addEventListener("activate", (ev) => {
-  ev.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith("ki-shell") && key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
+  ev.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE && key !== FACES).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
 });
 
 self.addEventListener("fetch", (ev) => {
@@ -25,7 +25,7 @@ self.addEventListener("fetch", (ev) => {
     ev.respondWith(kept(req, page ? "/" : url.pathname));
     return;
   }
-  if (url.pathname.startsWith("/media/") && url.search === "" && !req.headers.has("range")) {
+  if (req.destination === "image" && url.pathname.startsWith("/media/") && url.search === "" && !req.headers.has("range")) {
     ev.respondWith(face(req, url.pathname));
   }
 });
@@ -34,14 +34,19 @@ self.addEventListener("fetch", (ev) => {
 // (#185): a new build is a new worker, which caches its own; one the cache
 // lacks comes from the network, and is kept
 async function kept(req, key) {
-  const cache = await caches.open(CACHE);
-  const had = await cache.match(key);
-  if (had !== undefined) {
-    return had;
-  }
+  let cache = null;
+  try {
+    cache = await caches.open(CACHE);
+    const had = await cache.match(key);
+    if (had !== undefined) {
+      return had;
+    }
+  } catch {}
   const res = await fetch(req.mode === "navigate" ? req.url : req, { cache: "no-cache" });
-  if (res.ok) {
-    await cache.put(key, res.clone());
+  if (res.ok && cache !== null) {
+    try {
+      await cache.put(key, res.clone());
+    } catch {}
   }
   return res;
 }

@@ -33,12 +33,19 @@ function copy_html(text: string): string {
   return `<button class="copy" data-copy="${esc(text)}" title="Copy">${SHEETS}</button>`;
 }
 
+export function face_src(picture: string): string {
+  if (picture === "logo") {
+    return "";
+  }
+  return /^head-\d\d$/.test(picture) ? "/heads/" + picture + ".svg" : picture;
+}
+
 // an agent's picture: the logo, a premade head, or an upload
 export function face_html(picture: string): string {
   if (picture === "logo") {
     return `<span class="pic logo"><i class="mark"></i></span>`;
   }
-  const src = /^head-\d\d$/.test(picture) ? "/heads/" + picture + ".svg" : picture;
+  const src = face_src(picture);
   return src === "" ? `<span class="pic"></span>` : `<img class="pic" src="${esc(src)}" alt="">`;
 }
 
@@ -66,12 +73,13 @@ export function list_html(team: View.Mate[], here: string | null, sub: string | 
   });
 }
 
-const MADE = new WeakMap<View.Row, { html: string; names: string }>();
+const MADE = new WeakMap<View.Row, { html: string; row: string }>();
 
 // the names that link to their chat (#141): the team's, and the running
 // subagents' of the chat shown, but not its own. Every name is matched, so
 // one inside a longer one ("Ki" in "Ki Dev") stays part of it. here: the
-// agent shown, whose store its pictures are in (#169)
+// agent shown, whose store its pictures are in (#169). key: mention and block
+// cache key; row: also includes team pictures for row HTML (#302)
 const NAMES: { key: string; row: string; re: RegExp | null; to: Map<string, string>; here: string } = { key: "", row: "", re: null, to: new Map(), here: "" };
 
 const WORD_END = /[\p{L}\p{N}_]$/u;
@@ -159,11 +167,11 @@ function block_kept(b: Md.Block): string {
 
 export function row_html(row: View.Row): string {
   const made = MADE.get(row);
-  if (made !== undefined && made.names === NAMES.row) {
+  if (made !== undefined && made.row === NAMES.row) {
     return made.html;
   }
   const html = row_make(row);
-  MADE.set(row, { html, names: NAMES.row });
+  MADE.set(row, { html, row: NAMES.row });
   return html;
 }
 

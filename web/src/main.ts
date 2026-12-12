@@ -241,6 +241,27 @@ async function boot(): Promise<void> {
   addEventListener("online", () => {
     awake();
     images_retry();
+    FACES_KEY = "";
+    FACES_ACTIVE = "";
+    if (v.team.length > 0) {
+      faces_sync(v.team);
+    }
+  });
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === null || (ev.key === SIGNED && ev.newValue === null)) {
+      FACES_SEQ++;
+      FACES_KEY = "";
+      FACES_ACTIVE = "";
+      FACES_NEXT = null;
+      if (localStorage.getItem(SIGNED) === null) {
+        void cache_store()?.delete(FACES_CACHE).catch(() => false);
+      }
+    }
+  });
+  navigator.serviceWorker?.addEventListener("controllerchange", () => {
+    if (v.team.length > 0) {
+      faces_sync(v.team);
+    }
   });
   (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener("change", awake);
   // a phone freezes a page in the background: suspend its link now and
@@ -384,6 +405,22 @@ function copy_keys(): string[] {
 }
 
 let FACES_SEQ = 0;
+let FACES_IN = false;
+let FACES_ACTIVE = "";
+let FACES_NEXT: View.Mate[] | null = null;
+let FACES_KEY = "";
+
+const BROKEN = new WeakSet<HTMLImageElement>();
+document.addEventListener("error", (ev) => {
+  if (ev.target instanceof HTMLImageElement) {
+    BROKEN.add(ev.target);
+  }
+}, true);
+document.addEventListener("load", (ev) => {
+  if (ev.target instanceof HTMLImageElement) {
+    BROKEN.delete(ev.target);
+  }
+}, true);
 
 function cache_store(): CacheStorage | null {
   try {
@@ -393,66 +430,176 @@ function cache_store(): CacheStorage | null {
   }
 }
 
+function faces_allowed(seq: number): boolean {
+  return seq === FACES_SEQ && localStorage.getItem(SIGNED) !== null;
+}
+
+function faces_plan(team: View.Mate[]): { heads: string[]; want: string[]; key: string } {
+  const srcs = team.map((m) => Html.face_src(m.picture));
+  const heads = [...new Set(srcs.filter((s) => s.startsWith("/heads/")))].sort();
+  const want = [...new Set(srcs.filter((s) => s.startsWith("/media/")))].sort();
+  return { heads, want, key: JSON.stringify([RENEW.build, Boolean(navigator.serviceWorker?.controller), heads, want]) };
+}
+
 // signed out: nothing of the session stays in this browser
 function copies_drop(): Promise<void> {
   FACES_SEQ++;
+  FACES_KEY = "";
+  FACES_ACTIVE = "";
+  FACES_NEXT = null;
   [SIGNED, TEAM_COPY, ...copy_keys()].forEach((k) => localStorage.removeItem(k));
   return cache_store()?.delete(FACES_CACHE).then(() => {}, () => {}) ?? Promise.resolve();
 }
 
-async function faces_sync(team: View.Mate[]): Promise<void> {
-  const seq = ++FACES_SEQ;
-  const store = cache_store();
-  if (store === null) {
+function faces_sync(team: View.Mate[]): void {
+  if (localStorage.getItem(SIGNED) === null) {
     return;
   }
-  const heads = [...new Set(team.flatMap((m) => (/^head-\d\d$/.test(m.picture) ? ["/heads/" + m.picture + ".svg"] : [])))];
-  const want = new Set(team.map((m) => m.picture).filter((p) => p.startsWith("/media/")));
-  let added = false;
+  const key = faces_plan(team).key;
+  if (FACES_IN) {
+    if (key === FACES_ACTIVE) {
+      FACES_NEXT = null;
+      return;
+    }
+    FACES_NEXT = team;
+    return;
+  }
+  if (key === FACES_KEY && FACES_NEXT === null) {
+    return;
+  }
+  FACES_NEXT = team;
+  void faces_drain();
+}
+
+async function faces_drain(): Promise<void> {
+  if (FACES_IN) {
+    return;
+  }
+  FACES_IN = true;
   try {
-    if (heads.length > 0 && RENEW.build !== "") {
-      const shell = await store.open("ki-shell-" + RENEW.build);
+    while (FACES_NEXT !== null) {
+      const team = FACES_NEXT;
+      FACES_NEXT = null;
+      const seq = FACES_SEQ;
+      if (!faces_allowed(seq)) {
+        return;
+      }
+      const store = cache_store();
+      if (store === null) {
+        return;
+      }
+      const { heads, want, key } = faces_plan(team);
+      if (key === FACES_KEY) {
+        continue;
+      }
+      FACES_ACTIVE = key;
+      const done = await faces_pass(store, heads, want, seq);
+      const fresh = FACES_ACTIVE === key;
+      if (fresh) {
+        FACES_ACTIVE = "";
+      }
+      if (done && fresh && faces_allowed(seq)) {
+        FACES_KEY = key;
+      }
+    }
+  } finally {
+    FACES_IN = false;
+    FACES_ACTIVE = "";
+  }
+}
+
+async function faces_pass(store: CacheStorage, heads: string[], want: string[], seq: number): Promise<boolean> {
+  let added = false;
+  let unauth = false;
+  try {
+    const shell_name = RENEW.build === "" ? "" : "ki-shell-" + RENEW.build;
+    if (heads.length > 0 && shell_name !== "" && navigator.serviceWorker?.controller != null && await store.has(shell_name)) {
+      if (!faces_allowed(seq)) {
+        return false;
+      }
+      const shell = await store.open(shell_name);
       await Promise.all(heads.map(async (url) => {
-        if (await shell.match(url) !== undefined) {
+        if (!faces_allowed(seq) || await shell.match(url) !== undefined) {
           return;
         }
         const res = await fetch(url).catch(() => null);
-        if (res !== null && res.status === 200 && seq === FACES_SEQ) {
+        if (res !== null && res.status === 200 && faces_allowed(seq)) {
           await shell.put(url, res);
           added = true;
         }
       }));
     }
-    if (seq !== FACES_SEQ) {
-      return;
+    if (!faces_allowed(seq)) {
+      return false;
     }
-    if (want.size === 0) {
+    if (want.length === 0) {
       await store.delete(FACES_CACHE);
     } else {
       const cache = await store.open(FACES_CACHE);
+      if (!faces_allowed(seq)) {
+        if (localStorage.getItem(SIGNED) === null) {
+          await store.delete(FACES_CACHE).catch(() => false);
+        }
+        return false;
+      }
+      const want_set = new Set(want);
       const keys = await cache.keys();
-      await Promise.all(keys.filter((req) => !want.has(new URL(req.url).pathname)).map((req) => cache.delete(req)));
-      await Promise.all([...want].map(async (url) => {
-        if (await cache.match(url) !== undefined) {
+      if (!faces_allowed(seq)) {
+        if (localStorage.getItem(SIGNED) === null) {
+          await store.delete(FACES_CACHE).catch(() => false);
+        }
+        return false;
+      }
+      await Promise.all(keys.filter((req) => !want_set.has(new URL(req.url).pathname)).map((req) => cache.delete(req)));
+      if (!faces_allowed(seq)) {
+        if (localStorage.getItem(SIGNED) === null) {
+          await store.delete(FACES_CACHE).catch(() => false);
+        }
+        return false;
+      }
+      await Promise.all(want.map(async (url) => {
+        if (unauth || !faces_allowed(seq) || await cache.match(url) !== undefined) {
           return;
         }
         const res = await fetch(url).catch(() => null);
-        if (res !== null && res.status === 200 && seq === FACES_SEQ) {
+        if (res !== null && res.status === 401) {
+          if (faces_allowed(seq) && !unauth) {
+            unauth = true;
+            signed_out();
+          }
+          return;
+        }
+        if (res !== null && res.status === 200 && faces_allowed(seq) && !unauth) {
           await cache.put(url, res);
+          if (!faces_allowed(seq)) {
+            if (localStorage.getItem(SIGNED) === null) {
+              await store.delete(FACES_CACHE).catch(() => false);
+            }
+            return;
+          }
           added = true;
         }
       }));
     }
-  } catch {}
-  if (added && seq === FACES_SEQ) {
+  } catch {
+    return false;
+  }
+  if (unauth || !faces_allowed(seq)) {
+    if (localStorage.getItem(SIGNED) === null) {
+      await store.delete(FACES_CACHE).catch(() => false);
+    }
+    return false;
+  }
+  if (added) {
     images_retry();
   }
+  return true;
 }
 
 function images_retry(): void {
   for (const img of document.querySelectorAll<HTMLImageElement>("#list img, header img, #log img, #account img")) {
     const src = img.getAttribute("src");
-    if (src === null || src === "" || !img.complete || img.naturalWidth > 0) {
+    if (src === null || src === "" || !BROKEN.has(img)) {
       continue;
     }
     const fresh = img.cloneNode(false) as HTMLImageElement;
@@ -1190,9 +1337,6 @@ function lost(up: boolean): void {
     ME_BACKOFF.at = 0;
     ME_BACKOFF.step = 0;
     ME_BACKOFF.gen++;
-    if (v.up) {
-      images_retry();
-    }
     return;
   }
   if (ME_BACKOFF.in || Date.now() < ME_BACKOFF.at) {
@@ -1246,8 +1390,16 @@ function hear_now(msg: View.Server): void {
       $("#toast").hidden = true;
     }
     if (v.ws !== null && v.ws !== P.retried) {
+      const again = P.retried !== null;
       P.retried = v.ws;
       images_retry();
+      FACES_KEY = "";
+      if (again) {
+        FACES_ACTIVE = "";
+      }
+      if (v.team.length > 0) {
+        faces_sync(v.team);
+      }
     }
   }
   if (v.ws !== P.used.ws) {
@@ -1264,7 +1416,7 @@ function hear_now(msg: View.Server): void {
   }
   if (msg.$ === "team") {
     Html.team_set(v.team);
-    void faces_sync(v.team);
+    faces_sync(v.team);
     copy_keys().filter((k) => !v.team.some((m) => k.slice(COPY.length).split("/")[0] === m.id)).forEach((k) => localStorage.removeItem(k));
     start(v.team);
     if (location.pathname === "/" && v.agent !== home()) {
@@ -2251,7 +2403,7 @@ function with_timeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
 
 function signed_out(): void {
   document.body.hidden = true;
-  void copies_drop().finally(() => {
+  void with_timeout(copies_drop(), NOTIFY_WAIT, undefined).finally(() => {
     location.href = "/";
   });
 }
@@ -2619,7 +2771,7 @@ function mcp_draw(): void {
 async function signout(): Promise<void> {
   await with_timeout(notify_sub().then((sub) => sub?.unsubscribe()), NOTIFY_WAIT, undefined);
   await View.post("/api/logout", {});
-  await copies_drop();
+  await with_timeout(copies_drop(), NOTIFY_WAIT, undefined);
   location.href = "/";
 }
 
@@ -3291,7 +3443,7 @@ async function renew(hidden = false): Promise<void> {
   const tries = was === v.build ? Number(n) : 0;
   const store = cache_store();
   const keys = (await store?.keys().catch(() => [])) ?? [];
-  await Promise.all(store === null ? [] : keys.filter((k) => k.startsWith("ki-shell")).map((k) => store.delete(k).catch(() => false)));
+  await Promise.all(store === null ? [] : keys.filter((k) => k.startsWith("ki-shell-")).map((k) => store.delete(k).catch(() => false)));
   if (tries > 0) {
     await Promise.all(["/", "/app.js", "/style.css", "/sw.js"].map((path) => fetch(path, { cache: "reload" }).catch(() => null)));
   }
