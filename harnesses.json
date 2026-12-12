@@ -61,117 +61,117 @@
     }
   },
   "codex": {
-    "version": "0.177.3",
+    "version": "0.177.4",
     "files": {
       "linux-x64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-x86_64-unknown-linux-musl.zst",
-          "sha256": "0c4901af68349e2ca16bddd73fc3a89cd4c1e41f09a5ea1cb528543ec39e57ea",
-          "out": "57996ba1a9534e26625ba9ac8fd783a1639bfc9d58be566bbd0e2b82327cb7e4",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-x86_64-unknown-linux-musl.sigstore"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-x86_64-unknown-linux-musl.zst",
+          "sha256": "6133e86e5a6d37aa16311ab79e124fd0388d3c9a55745b09adfa67d757bae0dd",
+          "out": "ded8b6b66f05819e898edea87a6cac25257dccfd2eb55d2674c2c256c9d17386",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-x86_64-unknown-linux-musl.sigstore"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-x86_64-unknown-linux-musl.zst",
-          "sha256": "91a3368d94c9b67d9c0b145d466f2aea98aa86723f2c2d9d9fca54969a7dfa9f",
-          "out": "3ce2ec422fe8b673d2ca02e5248c317429c8366bd85fa7f279c89a6d4612412a",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-x86_64-unknown-linux-musl.sigstore",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-x86_64-unknown-linux-musl.zst",
+          "sha256": "72cecfd76ba90e98183cbb840a9c6b47665b10e8f3258d9835f093196690c165",
+          "out": "474a5207b4124f527318bf391460727269e56a9654238f412009926824e62052",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-x86_64-unknown-linux-musl.sigstore",
           "as": "codex-code-mode-host"
         }
       ],
       "linux-arm64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-aarch64-unknown-linux-musl.zst",
-          "sha256": "abd0bfcc58a1837c5fdf51f34e7b5a4aad690ec43f64f2a3177f5e18b298a4f8",
-          "out": "c6e2ba00d5324fae25616c69a6bfee9e8f04270efeb1661349672aa7f9b9414d",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-aarch64-unknown-linux-musl.sigstore"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-aarch64-unknown-linux-musl.zst",
+          "sha256": "44673a31c993ea9ce3cb690324b323f9dcc3584d51d7dcc52ab8f203e668af57",
+          "out": "542d11b3384e9aabd4301bbd95abcd03b6b574634de8fb7e2391db2b9ed1815b",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-aarch64-unknown-linux-musl.sigstore"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-aarch64-unknown-linux-musl.zst",
-          "sha256": "e8dddab4bb37f8e5f742d05131a98ee256c918b73f17cd5f6a13de4c49bbca16",
-          "out": "0142e06abfe1f2d4003d8821794dadba9b02011253ba891b9e9760580e3760b5",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-aarch64-unknown-linux-musl.sigstore",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-aarch64-unknown-linux-musl.zst",
+          "sha256": "7d692afe7e52c4ef2dac0d2b8efbb8570a7204db2a7a85b778c6b502aa21a72d",
+          "out": "d7103ea32f0af0482bae6e53e8d1f8ba5926c08ec76dd1f44dcb9dabbb1c45f3",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-aarch64-unknown-linux-musl.sigstore",
           "as": "codex-code-mode-host"
         }
       ],
       "linux-x64-musl": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-x86_64-unknown-linux-musl.zst",
-          "sha256": "0c4901af68349e2ca16bddd73fc3a89cd4c1e41f09a5ea1cb528543ec39e57ea",
-          "out": "57996ba1a9534e26625ba9ac8fd783a1639bfc9d58be566bbd0e2b82327cb7e4",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-x86_64-unknown-linux-musl.sigstore"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-x86_64-unknown-linux-musl.zst",
+          "sha256": "6133e86e5a6d37aa16311ab79e124fd0388d3c9a55745b09adfa67d757bae0dd",
+          "out": "ded8b6b66f05819e898edea87a6cac25257dccfd2eb55d2674c2c256c9d17386",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-x86_64-unknown-linux-musl.sigstore"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-x86_64-unknown-linux-musl.zst",
-          "sha256": "91a3368d94c9b67d9c0b145d466f2aea98aa86723f2c2d9d9fca54969a7dfa9f",
-          "out": "3ce2ec422fe8b673d2ca02e5248c317429c8366bd85fa7f279c89a6d4612412a",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-x86_64-unknown-linux-musl.sigstore",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-x86_64-unknown-linux-musl.zst",
+          "sha256": "72cecfd76ba90e98183cbb840a9c6b47665b10e8f3258d9835f093196690c165",
+          "out": "474a5207b4124f527318bf391460727269e56a9654238f412009926824e62052",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-x86_64-unknown-linux-musl.sigstore",
           "as": "codex-code-mode-host"
         }
       ],
       "linux-arm64-musl": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-aarch64-unknown-linux-musl.zst",
-          "sha256": "abd0bfcc58a1837c5fdf51f34e7b5a4aad690ec43f64f2a3177f5e18b298a4f8",
-          "out": "c6e2ba00d5324fae25616c69a6bfee9e8f04270efeb1661349672aa7f9b9414d",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-aarch64-unknown-linux-musl.sigstore"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-aarch64-unknown-linux-musl.zst",
+          "sha256": "44673a31c993ea9ce3cb690324b323f9dcc3584d51d7dcc52ab8f203e668af57",
+          "out": "542d11b3384e9aabd4301bbd95abcd03b6b574634de8fb7e2391db2b9ed1815b",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-aarch64-unknown-linux-musl.sigstore"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-aarch64-unknown-linux-musl.zst",
-          "sha256": "e8dddab4bb37f8e5f742d05131a98ee256c918b73f17cd5f6a13de4c49bbca16",
-          "out": "0142e06abfe1f2d4003d8821794dadba9b02011253ba891b9e9760580e3760b5",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-aarch64-unknown-linux-musl.sigstore",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-aarch64-unknown-linux-musl.zst",
+          "sha256": "7d692afe7e52c4ef2dac0d2b8efbb8570a7204db2a7a85b778c6b502aa21a72d",
+          "out": "d7103ea32f0af0482bae6e53e8d1f8ba5926c08ec76dd1f44dcb9dabbb1c45f3",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-aarch64-unknown-linux-musl.sigstore",
           "as": "codex-code-mode-host"
         }
       ],
       "darwin-x64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-x86_64-apple-darwin.zst",
-          "sha256": "388e0587250906f25ba5c7bcad1740c13f5de9fadda9fbe6cdbdfa8e8c6b84c7",
-          "out": "494a49922119b270db95c622b593b08deef2aa0a57a5e18dee6b1dad43bfc7d1"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-x86_64-apple-darwin.zst",
+          "sha256": "f943a66b2aab213fbe27c545f2283c9facd982c593db4eecb2da0b392d16a0f6",
+          "out": "6846fe2aec87295d807262451008b99be1ae9b4c8e4d88826f5fe1a5025d823f"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-x86_64-apple-darwin.zst",
-          "sha256": "ad53a751ab1a5afd0f52871f080839093250829904b480dc9290c29d714ff4d1",
-          "out": "6e546f8bbed0c14414b9e54ea19216cbc6ab5b8778ce8ff521e340685db4d9eb",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-x86_64-apple-darwin.zst",
+          "sha256": "eafa738e0e05919d27570a849b5c28e60e73f19abd31ee42841f806cbac36a59",
+          "out": "aae7871d4add57d8d2fc736506b7707c143fb4138b1f32c8bcfed46091221818",
           "as": "codex-code-mode-host"
         }
       ],
       "darwin-arm64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-aarch64-apple-darwin.zst",
-          "sha256": "0e517166566a315149c3dde066623eb6cc4f448d9093e7fbe9f0e7231fc5354e",
-          "out": "519c47c3c6899b9e40261340c062a70984f7fb3bae25c8b8e9ad4672f296448d"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-aarch64-apple-darwin.zst",
+          "sha256": "d326e88238bacaf604508a3c24a30c27704092189605b6bc684f27dae295bbcc",
+          "out": "8480c2aa4a90a6fb8f3fccbf60fa51585f744780a595a089a9b630f9ab978221"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-aarch64-apple-darwin.zst",
-          "sha256": "1a9c2096ff6071b2359fa2ebbe9f9c50954f587c9b5c7c8d68ee231b44acdaee",
-          "out": "c651f3373cc7249e8b21f04fdc5a22bc76681c00fbb4d7a2e8847e66cb35ed2c",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-aarch64-apple-darwin.zst",
+          "sha256": "876bf6bd2c6df1c2417155d12ea6f30e9ef88569ab0302329abbac4f3ae0ebd4",
+          "out": "16d0dfeb115d4fbbf1b9a8c99ed212346088289fb77441c7aead25d3ea6b9ad5",
           "as": "codex-code-mode-host"
         }
       ],
       "win32-x64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-x86_64-pc-windows-msvc.exe.zst",
-          "sha256": "07e5609732dda9b6083dd6106967a961678df17cbf229506092559f48ebdc5f8",
-          "out": "7bc4993bc79d276ad999606c8a7320b36b80be2ad36acbd846a28c9838d2df73"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-x86_64-pc-windows-msvc.exe.zst",
+          "sha256": "11d6eefc041c697ab6fd07269c11c13e2432e26932a829e9a8b2eed93dbef5b3",
+          "out": "6c88273cd1b6723c160045c2a66a4caa007f079707c33b1c55fd4e580da78865"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-x86_64-pc-windows-msvc.exe.zst",
-          "sha256": "80583bf3beec4890fca39d5830cb4ade34e09a5feb4b9a411765e4f3bb0f6bac",
-          "out": "a3ce11dd2b2c6b3bbac393d0b048bbba63c346e425c291c7c0c16e92808ed247",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-x86_64-pc-windows-msvc.exe.zst",
+          "sha256": "00d3fc1e07b5012cd28be770f99002a45fdc573cb2fa6f8e3dcc6bf927cdb04c",
+          "out": "62e3c8308cdfdb0bfe300108b10ca33fbd8ca1dc9bd6bf8c9d408501f1a85be6",
           "as": "codex-code-mode-host"
         }
       ],
       "win32-arm64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-aarch64-pc-windows-msvc.exe.zst",
-          "sha256": "05b645bdde9e02c8d8c784fe8adb49e22a511edf0462f9891325bb1d877bc651",
-          "out": "e7863c4150cd34bf145aca7071710bbe145d7ba9422ee041a7bdf49d061ded34"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-app-server-aarch64-pc-windows-msvc.exe.zst",
+          "sha256": "a9a6395e96bb81809fcf6b0db34a547f27b94a82e050b9f5cd822cdbbbc126ad",
+          "out": "8dcdcf46779517bc54ce3a20a353e088ea62797b2edfbfef6e3c6b2f3f55b758"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-code-mode-host-aarch64-pc-windows-msvc.exe.zst",
-          "sha256": "c9bb5dea38269a050b9199ed28ec2f988e13ef71ddc5c3ffda3dcb8f9aeaf3af",
-          "out": "d1af15901b91a586069b7e5c32b7ecc8a92271c230259e9f67797a2e66387c61",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-aarch64-pc-windows-msvc.exe.zst",
+          "sha256": "63f0bd9c26b599c48ef22511e0bb101ae578659e7c0bbe3b53f455f09621bfe7",
+          "out": "5e33eec8896399668e67c6899ee00df7f18df7e1a3bf2241b4e138e0c02eb18a",
           "as": "codex-code-mode-host"
         }
       ]
