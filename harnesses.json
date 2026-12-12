@@ -1,61 +1,61 @@
 {
   "claude": {
-    "version": "2.1.341",
+    "version": "2.1.346",
     "files": {
       "linux-x64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.341/linux-x64/claude.zst",
-          "sha256": "bfcf0b208db6a2bc6d689119405f2d6c7f33eacbc205e3cd61793f0f613cbb8d",
-          "out": "7ed575937424744e244f16560d71438c1f4e77f3d1487b24d153d2750eb4baaa"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.346/linux-x64/claude.zst",
+          "sha256": "1f7663578db0a763a9cc295f4176fdcf9c680c019345f4925a77e35f43a3553e",
+          "out": "b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06"
         }
       ],
       "linux-arm64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.341/linux-arm64/claude.zst",
-          "sha256": "e7277c7bb641f4a20e57f0699adb9d2aa87af43ef18df8864807cb6ac4f5faaf",
-          "out": "b406fb810df10643416b6699bcab0c64a4bb6c7a766b5c09a591ae0f7d3f6b91"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.346/linux-arm64/claude.zst",
+          "sha256": "051e9b4128d7d97658950b0a9d0f86d9dafdfa202c2c2cd9442cae1dbbfa9b1a",
+          "out": "da5e5a2b886c5d1322ceaeb7f187007f7fb43bed5420e570d8de7f136d2f9efb"
         }
       ],
       "linux-x64-musl": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.341/linux-x64-musl/claude.zst",
-          "sha256": "9771278424f98d8cc565525d963ccede8b966b0a15a358510457ceda6437d3a6",
-          "out": "bd00dbb28f91edc146c12fd09b42ec88b6349acabd66c84af3716574504ddc34"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.346/linux-x64-musl/claude.zst",
+          "sha256": "bbc51cd7dd8c4333a880b97fa4584108b03ad40cc0d80c1e7e2081f6fab4c584",
+          "out": "8c07fd11c7a81970e15fd44fc94ebd1cb5afe83ffd013ef35fceab64185a15d2"
         }
       ],
       "linux-arm64-musl": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.341/linux-arm64-musl/claude.zst",
-          "sha256": "955c58a0a6cb613b3ca07300d839dc302e1758292dead6f5ad8860b8be6c6b13",
-          "out": "56adde4a2258329a7bc9693e44075277d64236a6c5becf6202adc5cd51728494"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.346/linux-arm64-musl/claude.zst",
+          "sha256": "fde9af22bee2b59014c304e2a936f4288c146bd21954ee078e1b4144a750f832",
+          "out": "316c7820a6f841eb7cffb2613ac39fe37d921d8e440a47d4b8f9c003c67ccbb5"
         }
       ],
       "darwin-x64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.341/darwin-x64/claude.zst",
-          "sha256": "1ad9c6bbcd7001fec8491c5487d5c02560edb276b3df4af8b9b89a04e9e8015e",
-          "out": "d2977486f82fc6ae92767a0858195e8cac62b68f21d83824f79ede195cd22f33"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.346/darwin-x64/claude.zst",
+          "sha256": "dd96b243c25703ceb0368a64b1e8f9c97b94c3a0c3f8793c5ed368f12a0ad810",
+          "out": "f82a20200d901a49b42fcfba618eabcce33c6f51858f96220ab3c6634bc63fba"
         }
       ],
       "darwin-arm64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.341/darwin-arm64/claude.zst",
-          "sha256": "77e13bec79c0ab6265389f7c56b27b1fc4384244f9a7876c7c33d3fc07c251dc",
-          "out": "d8764aa714ef64a5b11dfc56015586a1c93f9d013444c721a86d9bc8b1fbebcd"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.346/darwin-arm64/claude.zst",
+          "sha256": "c9458c623c8ed12e01f97fd75e7bacb5e401a624b7da2ede0c346e44d30541a3",
+          "out": "65f4f3b6c732e4207d2aec33a56242f7d56174de531c76ac7ac5af402dc62136"
         }
       ],
       "win32-x64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.341/win32-x64/claude.exe.zst",
-          "sha256": "e781a361fa4853d38a335920f216f3e38add1190326f6f212c2a2a3208dd6126",
-          "out": "80d2f1b12bd1934b9f288bed736e910388289075671e373a6dbfd6ae5aa1c806"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.346/win32-x64/claude.exe.zst",
+          "sha256": "11d3a543d98f26de39644b3d54f399f49620d27c8b800142194ee341ffb2a90a",
+          "out": "04bb534359956e47bd24441143fa86687b55054b6fc4ed7951ae7428589a655a"
         }
       ],
       "win32-arm64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.341/win32-arm64/claude.exe.zst",
-          "sha256": "263437ac90b28b3e613368b1339d56241f059cc18032c5d7f19ed43669ac4842",
-          "out": "fad1da97428251f82178f2c684615870aa73702582d8a809cfddddb1c12d520a"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.346/win32-arm64/claude.exe.zst",
+          "sha256": "e2fab50624fdf11da6534a29a1add977d36eb7eb4d6091a4706835f635287d86",
+          "out": "7bd754eda3b3f11d2a35920055bfdfeea2b5b9d8a7dd9d3cbbc0e3313b0fe7fe"
         }
       ]
     }
@@ -178,70 +178,70 @@
     }
   },
   "agy": {
-    "version": "1.5.29",
+    "version": "1.5.30",
     "files": {
       "linux-x64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/linux-x64/cli_linux_x64.tar.gz",
-          "sha256": "617ab53be8c77ad6c496ca9d3d108f569612b82785d639c69c45b0075b263555",
-          "sha512": "c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26",
-          "out": "1cb441ddb6f4dd38e8c3a1e1bf1e11b9509da7a2deac5d1e9bba9de27111a608"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-x64/cli_linux_x64.tar.gz",
+          "sha256": "716f4af3c71492cb6b42a71bce39cce7f861c301f6919ba5348c295adb036060",
+          "sha512": "de52a594377781005cf96e28736e15f9e198abec6c473a366ada3c96072798d37a6327c8af4e6297e9bada5f3a1419c686588d85d09ac59a38335525d99dc868",
+          "out": "54665b3dac7445b08a0c2807e6db12de03ff5872e3d3adb59f8a0a8b1ead9c78"
         }
       ],
       "linux-arm64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/linux-arm/cli_linux_arm64.tar.gz",
-          "sha256": "b9669b72775e0fe604ae71389b2b4fd34bf4a0dc8ed4edae7806349a677a6a20",
-          "sha512": "040fbdca9f8baac95744e03d5861229745861d694ef59c5c52d24b9fc430e31f99f3a355debac8692dde8a9f260e2a85842c9611d0df4dc52cf92149b3ec1b3b",
-          "out": "7d562636369fb1106e2149c7dc20bfa63e4ef23a8e689acd3bd67aacc4a19e3b"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-arm/cli_linux_arm64.tar.gz",
+          "sha256": "7e03cd5ba796e4ee2c961e3085a1fe6561e7bb554e5f27f4c7535171c33ed192",
+          "sha512": "9d8cd240217558b6bfd78d1128f61972266e2da8461f1c0a099e211042847863c50bc9873232f3927b123901585faa8513375b614cd4318817452b41562f0e83",
+          "out": "6c4c301c7aaf7387d9dfd79fdee3a6807b7a65834e99b9652be7162e063c29df"
         }
       ],
       "linux-x64-musl": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/linux-x64-musl/cli_linux_x64_musl.tar.gz",
-          "sha256": "ec4125092aff08b297cf87320d074ff6e4a829c6972f4b9ee5d2ab17d25308e2",
-          "sha512": "9403e80f790b83fd9055165ad0f9f2171a993ccb73d21faf2de96a2d89756a8d7b6b7999df1d3c828da4807f1f5c463ed51662d99dfa9b890afd4e80a5f4cb4a",
-          "out": "9e1942d052bacdd55f1e74454c029247d25ae86b296a03c1fb6821fdecbeb3ea"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-x64-musl/cli_linux_x64_musl.tar.gz",
+          "sha256": "eca91a9cd264a0749316ae3319b5e3d7f080b34d37a1121346f7e9dcabc67578",
+          "sha512": "a0e4dca2cfb9b745bc8ece3724529438ab9ec970b316c97d4765e0bee8d018425d466892d5e31e415615849143858a9cd0935ebfdfb4a295ccc9e8bd1562ba6c",
+          "out": "03ab010a815b9de40f91ac549e3061d78e595404623a9c9f5f329587811dced4"
         }
       ],
       "linux-arm64-musl": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/linux-arm-musl/cli_linux_arm64_musl.tar.gz",
-          "sha256": "7e068ce4d9d2fd71904d049d00765860ecda5ec264149632b2e0ccef589aecea",
-          "sha512": "d8e585008d92079ada5af8a2d6a19f3a2c58455232ff942c8f085bb80adcd5124f6e9414cc09d7267cbcd7b5d42ab5f863b799fac1985bade9da0bf473f96a62",
-          "out": "b175781d6b2a30c6817112302d3fec47a5e66edccf9ebcb1751ec512ef34e845"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-arm-musl/cli_linux_arm64_musl.tar.gz",
+          "sha256": "28e5d3b4af95ad2a88f6ce96d4bdcb3a278b48d696a4e128078efcf75732dbec",
+          "sha512": "5bd84a425bcf2a6c7491c741ba26cf2446f121912ee5bbb484cb45413a72d66da0461defe6f26798460ea9e02aae43fec8ed34e507a719eb594d5d95d3398c7b",
+          "out": "11b5e5767289e0be49eb3e61c9456034eb82f14d57082f3caecf0953772370b6"
         }
       ],
       "darwin-x64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/darwin-x64/cli_mac_x64.tar.gz",
-          "sha256": "3a7daf4897fca675e52cba96a81a94feb8f62d78812b22c27d80621f3acecf5d",
-          "sha512": "38520edc21bed0e0a5828511ce40f858beb50b23f042dd11bbae03d6d912d4aa30dea6eba9101e02ad005c8c2d66700d4b6b1229cf9a11271ef8756947e9a763",
-          "out": "51eea34d9f30d9398c2bd5a6c1a680ef268f111e696fc43f2a911a01ef208dff"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/darwin-x64/cli_mac_x64.tar.gz",
+          "sha256": "3551bf334a3f408a5bf1a208b63968e2fa5e61843d4e55d3e8180c19cc02dcb5",
+          "sha512": "8ac994f0f24e0817e5641ebfd51517d392f629570f8462cbdbc08a26df79609bdc939806670ce1e10fa0dd44d1e26f528b85f4fffd3b5812088cca99cbfadfec",
+          "out": "2dcd2bae87fdf081ae931fcce9069fce545aad230b2be0ba1cc8cd62ba5bfdea"
         }
       ],
       "darwin-arm64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/darwin-arm/cli_mac_arm64.tar.gz",
-          "sha256": "66fd36a9d337ab7328d1c5fc617724c2bc1e4cd42918c4cb59dcaa8e4c26e664",
-          "sha512": "262f2eaadd97abf27d27a313240c83a05179ea1904c85ab9454d8c0da13ec4ff5dc40d7d1e0ce7ea158805c8c1c5c6ac57b57361199d11f4ece618b23da590b5",
-          "out": "73515a20ad4c9902aabf1bb2198099eaf1d9b5d96b700c96d16dbc166a1093a4"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/darwin-arm/cli_mac_arm64.tar.gz",
+          "sha256": "c211043dbfdc7883dd93be668cddb0677fb95ddfeaeb5a14a732016c8755bb5e",
+          "sha512": "e6fcb2c45c73fb3865dd7e15c41a42d93c2d20133dd99899f74e369f9e2580a40cd42b231c047948e2d41aef7400808a6a64b65002a321a5ae330f6c64c039c6",
+          "out": "7cd27f5a70f4ac8987f71f63bd46cea9be4eb02eb7782495dce665c7b37adc11"
         }
       ],
       "win32-x64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/windows-x64/cli_windows_x64.exe",
-          "sha256": "1e6bc614f11310a6c6e9c6d643d3309f071d7d9f099e7e24c9007f0fea59e88c",
-          "sha512": "63eefc00e67f8ccde8a0d24abcb1af4a6ebb275f81391ffd2d6393f67048e5368b4bcfa3fcf8eeb73ab219a8ca4ac03fc56eae12ac1154f2507805cc9a0bd4ab",
-          "out": "1e6bc614f11310a6c6e9c6d643d3309f071d7d9f099e7e24c9007f0fea59e88c"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/windows-x64/cli_windows_x64.exe",
+          "sha256": "5e7a6620d8b46f020381b7e0b39b40eb962714e6c41f603dbb3311085c8efd66",
+          "sha512": "734b2590ffa9b23b9f8a0e8328d9a74ed0daa9f46e6552c3abdc945827365235e4323d7d4d782c8e748d4653cba4763bef5b29c881c62e7022b2cf5ccee4d31d",
+          "out": "5e7a6620d8b46f020381b7e0b39b40eb962714e6c41f603dbb3311085c8efd66"
         }
       ],
       "win32-arm64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/windows-arm/cli_windows_arm64.exe",
-          "sha256": "be5ea15ffb58c82f7f59ee028b0d59bde28e9ef18287671c6325810d4573fb59",
-          "sha512": "d52c46048399dd3f880ecadf9667b716ceb45086055fde6c6079cedacdcd75b4b7ec17169ea721a07957c298a5fb6b2e59e8c88d368c5807a89f0ecba962c1b6",
-          "out": "be5ea15ffb58c82f7f59ee028b0d59bde28e9ef18287671c6325810d4573fb59"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/windows-arm/cli_windows_arm64.exe",
+          "sha256": "c47d8c1939696ebf8f6b8976b4d0dd00e676e88a01c32c3e769b6345b8dbfd7b",
+          "sha512": "835ab6307b474dbf91a449461304f5200349c8100bf2079fffd1e63f3ee5502b74c10392d869a45395219375768714a77eade61317ab01fd4b51989c93524b99",
+          "out": "c47d8c1939696ebf8f6b8976b4d0dd00e676e88a01c32c3e769b6345b8dbfd7b"
         }
       ]
     }
