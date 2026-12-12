@@ -1,13 +1,14 @@
+import type { Database } from "bun:sqlite";
 import { Owner } from "./Owner.ts";
 import { get as field } from "./Json.ts";
-import * as Prompts from "./Prompts.ts";
 
-// prompt null: the default, which follows renames until it's edited
-export type Agent = { id: string; name: string; about: string; picture: string; prompt: string | null; archived: number; made: number; unread: number };
+export type Agent = { id: string; name: string; about: string; picture: string; prompt: string; archived: number; made: number; unread: number };
 
-type Fields = { name: string; about: string; picture: string; prompt: string | null };
+type Fields = { name: string; about: string; picture: string; prompt: string };
 
-const SCHEMA = "create table if not exists agents (id text primary key, name text not null, about text not null, picture text not null, prompt text, archived integer not null default 0, made integer not null, unread integer not null default 0)";
+const SCHEMA = "create table if not exists agents (id text primary key, name text not null, about text not null, picture text not null, prompt text not null default '', archived integer not null default 0, made integer not null, unread integer not null default 0)";
+
+const USER_VERSION = 1;
 
 const NAME  = 24;
 const ABOUT = 120;
@@ -18,18 +19,53 @@ const LOGO = "logo";
 
 const FIRST_ABOUT = "The user's assistant and first point of contact.";
 
+function strip_identity(name: string, prompt: string): string {
+  const prefix = "you are " + name.toLowerCase() + ".";
+  if (!prompt.toLowerCase().startsWith(prefix)) {
+    return prompt;
+  }
+  const rest = prompt.slice(prefix.length);
+  if (rest !== "" && !/^\s/.test(rest)) {
+    return prompt;
+  }
+  return rest.replace(/^\s+/, "");
+}
+
 export namespace Team {
 
   // a new install's one agent, made now (null: there are agents already)
   export function open(): string | null {
     const db = Owner.open();
     db.run(SCHEMA);
-    if (db.query("select 1 from agents").get() !== null) {
-      return null;
+    const ver = (db.query("pragma user_version").get() as { user_version: number } | null)?.user_version ?? 0;
+    if (db.query("select 1 from agents").get() === null) {
+      const id = Team.new_id();
+      db.transaction(() => {
+        db.query("insert into agents (id, name, about, picture, prompt, made) values (?, ?, ?, ?, '', 0)").run(id, "Ki", FIRST_ABOUT, LOGO);
+        if (ver < USER_VERSION) {
+          db.run("pragma user_version = " + USER_VERSION);
+        }
+      })();
+      return id;
     }
-    const id = Team.new_id();
-    db.query("insert into agents (id, name, about, picture, prompt, made) values (?, ?, ?, ?, null, 0)").run(id, "Ki", FIRST_ABOUT, LOGO);
-    return id;
+    if (ver < USER_VERSION) {
+      Team.migrate_prompts(db);
+    }
+    return null;
+  }
+
+  export function migrate_prompts(db: Database): void {
+    db.transaction(() => {
+      const rows = db.query("select id, name, prompt from agents").all() as Array<{ id: string; name: string; prompt: string | null }>;
+      const update = db.query("update agents set prompt = ? where id = ?");
+      for (const row of rows) {
+        const next = row.prompt === null ? "" : strip_identity(row.name, row.prompt);
+        if (row.prompt === null || next !== row.prompt) {
+          update.run(next, row.id);
+        }
+      }
+      db.run("pragma user_version = " + USER_VERSION);
+    })();
   }
 
   export function all(): Agent[] {
@@ -53,16 +89,7 @@ export namespace Team {
     return Team.all().find((a) => a.name.toLowerCase() === name.trim().toLowerCase()) ?? null;
   }
 
-  export function prompt(a: Agent): string {
-    return a.prompt ?? Team.default_prompt(a.name);
-  }
-
-  export function default_prompt(name: string): string {
-    return Prompts.prompt("agent", { Name: name });
-  }
-
-  // the fields a form sent, checked: a text saying what's wrong, or the
-  // fields to keep (a prompt that is the default is kept as none)
+  // the fields a form sent, checked: a text saying what's wrong, or the fields to keep
   export function fields(x: unknown, id: string | null): Fields | string {
     const was = id === null ? null : Team.get(id);
     const given = (k: string) => field(x, k) !== undefined;
@@ -70,8 +97,7 @@ export namespace Team {
     const name = !given("name") && was !== null ? was.name : text("name").trim();
     const about = !given("about") && was !== null ? was.about : text("about").trim();
     const picture = !given("picture") && was !== null ? was.picture : text("picture").trim() || Team.head_random();
-    const prompt_given = given("prompt") || was === null;
-    const own = prompt_given ? text("prompt").trim() : (was.prompt ?? "");
+    const prompt = !given("prompt") && was !== null ? was.prompt : text("prompt").trim();
     const taken = Team.by_name(name);
     if (name === "" || name.length > NAME) {
       return "A name is 1 to " + NAME + " characters.";
@@ -88,10 +114,6 @@ export namespace Team {
     if (!Team.picture_ok(picture)) {
       return "No picture " + picture + ".";
     }
-    if (prompt_given && own === "") {
-      return "A system prompt is needed.";
-    }
-    const prompt = !prompt_given && was.prompt === null ? null : own === Team.default_prompt(name) ? null : own;
     return { name, about, picture, prompt };
   }
 

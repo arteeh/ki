@@ -2456,12 +2456,12 @@ function account_recover(): void {
 }
 
 // the agents, and a new one's default prompt
-async function agents(): Promise<{ agents: Html.Agent[]; template: string } | 401 | null> {
+async function agents(): Promise<{ agents: Html.Agent[] } | 401 | null> {
   const res = await fetch("/api/agents", { signal: AbortSignal.timeout(PAGE_WAIT) }).catch(() => null);
   if (res?.status === 401) {
     return 401;
   }
-  return res?.ok ? ((await res.json().catch(() => null)) as { agents: Html.Agent[]; template: string } | null) : null;
+  return res?.ok ? ((await res.json().catch(() => null)) as { agents: Html.Agent[] } | null) : null;
 }
 
 // new agent (id null) or an agent's settings
@@ -2495,27 +2495,23 @@ async function agent_page(id: string | null): Promise<void> {
   $("header .title").textContent = a?.name ?? "New agent";
   el.innerHTML = Html.agent_html(a, leader_others(id));
   const form = find(el, "form", HTMLFormElement);
-  const [name, prompt] = [find(form, "[name=name]", HTMLInputElement), find(form, "[name=prompt]", HTMLTextAreaElement)];
-  const was = { prompt: a?.own === true ? null : a?.template ?? all.template };
-  const follow = () => {
-    if (was.prompt !== null) {
-      prompt.value = was.prompt.replaceAll("{Name}", name.value.trim() || a?.name || "");
-    }
+  const [name, prompt, head] = [find(form, "[name=name]", HTMLInputElement), find(form, "[name=prompt]", HTMLTextAreaElement), find(form, ".prompt-head", HTMLElement)];
+  const prefix_draw = () => {
+    const trimmed = name.value.trim();
+    head.textContent = trimmed === "" ? "You are …" : "You are " + trimmed + ".";
+    head.classList.toggle("empty", trimmed === "");
   };
+  head.onclick = () => prompt.focus();
   if (a === null) {
     const heads = form.querySelectorAll<HTMLInputElement>("[name=picture][value^='head-']");
     heads[Math.floor(Math.random() * heads.length)].checked = true;
-    follow();
   }
   RENEW.dirty.clear();
   const pending = { n: 0 };
   form.oninput = (ev) => {
     RENEW.dirty.add(form);
-    const t = ev.target as HTMLElement;
-    if (t === prompt) {
-      was.prompt = null;
-    } else if (t === name) {
-      follow();
+    if (ev.target === name) {
+      prefix_draw();
     }
     leader_draw(form, id);
   };

@@ -319,10 +319,8 @@ namespace Chat {
 
   // what every agent shares: the fixed base and the team; then its own:
   // who it is, its prompt
-  // the agent's own part: its name, unless its prompt starts with it
   export function you(chat: Chat, name: string, prompt: string): string {
-    const named = prompt.startsWith("You are " + name + ".") || prompt.startsWith("You are " + name + ",");
-    return Prompts.prompt("you", { intro: named ? "" : "You are " + name + ". ", who: chat.who, prompt });
+    return Prompts.prompt("you", { Name: name, who: chat.who, prompt }).trimEnd();
   }
 
   export function system(chat: Chat): { system: string; own: string } {
@@ -335,7 +333,7 @@ namespace Chat {
       shared.push(team.join("\n"));
     }
     const own = [
-      Chat.you(chat, name, agent === null ? "" : Team.prompt(agent)),
+      Chat.you(chat, name, agent?.prompt ?? ""),
     ];
     return { system: shared.join("\n\n"), own: own.join("\n\n") };
   }
@@ -1445,7 +1443,7 @@ namespace Chat {
     const media = log.filter((root) => taken.has(root.i) && (root.kind === "user" || root.kind === "work" || root.kind === "team")).flatMap((root) => Main.media_in(root.text)).filter((m) => (seen_media.has(m.path) ? false : (seen_media.add(m.path), true)));
     const history = { text: Prompts.prompt("sub-folder", { Name: sub.name }) + "\n\n" + parts.before + "\n\n", mark: true, ...(parts.after === "" && media.length > 0 ? { media } : {}) };
     const agent = Team.get(chat.id);
-    const own = agent === null ? "" : Prompts.prompt("sub-prompt", { prompt: Team.prompt(agent) });
+    const own = agent === null || agent.prompt === "" ? "" : Prompts.prompt("sub-prompt", { prompt: "You are " + agent.name + ".\n\n" + agent.prompt });
     const turn_date = msgs.reduce<string | null>((d, m) => (m.note === undefined ? log[m.end - 1]?.date ?? d : m.date ?? d), null) ?? log.at(-1)?.date ?? null;
     const turn = turn_date === null ? [] : [{ text: Prompts.prompt("turn") + " " + Memory.clock(turn_date) + "\n\n", mark: false }];
     const starter = start?.note === undefined ? [] : [{ text: AskAI.labeled({ text: start.note, imgs: [], from: Prompts.sender("ki") }), mark: false }];
@@ -2885,9 +2883,9 @@ namespace Main {
     }
     const agents = Team.all().map((a) => {
       const mem = Main.chats.get(a.id)?.mem;
-      return { ...a, prompt: Team.prompt(a), own: a.prompt !== null, template: Main.template(), leader: mem?.leader ?? false, lines: mem?.lines ?? LINES };
+      return { ...a, leader: mem?.leader ?? false, lines: mem?.lines ?? LINES };
     });
-    return Response.json({ agents, template: Main.template() });
+    return Response.json({ agents });
   }
 
   // /api/agents/<id>: edit; /archive, /restore; DELETE: delete (archived
@@ -2925,11 +2923,6 @@ namespace Main {
     Main.lead_set(chat, knobs);
     Main.chats.forEach((c) => Chat.change(c));
     return out({});
-  }
-
-  // an agent's default prompt, its name left as {Name}
-  export function template(): string {
-    return Prompts.prompt("agent");
   }
 
   export function shelve(chat: Chat, on: boolean): Answer {

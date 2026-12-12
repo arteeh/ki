@@ -594,7 +594,13 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .set .field :where(input:not([type=checkbox]), textarea) { box-sizing: border-box; width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 8px; background: var(--paper); color: var(--ink); font: 14.5px var(--sans); }
 .set .field textarea { display: block; height: auto; padding: 9px 10px; line-height: 20px; resize: vertical; }
 .set .field :where(input:not([type=checkbox]), textarea):focus { outline: 2px solid var(--ink); outline-offset: -1px; }
-@media (hover: none) { .set .field :where(input:not([type=checkbox]), textarea) { font-size: 16px; } }
+.set .field .prompt-box { border: 1px solid var(--frame); border-radius: 8px; background: var(--paper); overflow: hidden; }
+.set .field .prompt-box:focus-within { outline: 2px solid var(--ink); outline-offset: -1px; }
+.set .field .prompt-head { padding: 8px 10px 6px; border-bottom: 1px solid var(--hair); color: var(--mid); font: 14.5px/20px var(--sans); user-select: none; cursor: text; }
+.set .field .prompt-head.empty { color: var(--soft); }
+.set .field .prompt-box textarea { border: 0; border-radius: 0; background: transparent; }
+.set .field .prompt-box textarea:focus { outline: none; }
+@media (hover: none) { .set .field :where(input:not([type=checkbox]), textarea) { font-size: 16px; } .set .field .prompt-head { font-size: 16px; } }
 .set .row { display: flex; gap: 16px; align-items: center; justify-content: space-between; min-height: 36px; }
 .set .row label { flex: 1; min-width: 0; cursor: pointer; }
 .set .row:has(.switch:disabled) label { cursor: default; }
