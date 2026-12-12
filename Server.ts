@@ -30,7 +30,7 @@ import * as Timer from "./Timer.ts";
 import { Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FOCUSED, FRAME, IDLE, image_kind, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, media_url, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, FOCUSED, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_name, media_query_name, media_url, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -136,6 +136,7 @@ const HALT       = 5000;
 const SKILL_WAIT = 10e3;
 // the order of the calls and of what waits for them (Chat.behind)
 const SEQ        = { n: 0 };
+const SAVING     = new WeakMap<Talk, Promise<void>>();
 
 // a finished subagent's scratch folders are kept this long after its log's
 // last line, then dropped on each device, looked for about this often (#147)
@@ -268,6 +269,7 @@ namespace Chat {
       finish : () => Chat.finish(chat),
       parked : () => chat.resume !== null,
       on     : (run, ev) => Chat.on(chat, run, ev),
+      drain  : (run) => Chat.drain(run),
       change : () => Chat.change(chat),
     });
     const pick = Pick.load(mem.pick, config.OFFER, Pick.default_pick(config.OFFER));
@@ -276,7 +278,7 @@ namespace Chat {
       eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), restarting: new Map(), gone: new Map(), leader: null,
       talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, cut: defer ? cut : null, resumed_turn: false,
     };
-    const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), save: (body, file, size, display) => Chat.media_save(chat, body, file, size, display), subs: Chat.subs_of(chat) };
+    const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), subs: Chat.subs_of(chat) };
     tools.seats.set(id, seat);
     Main.chats.set(id, chat);
     const was = mem.pick === null ? null : mem.pick as Pick;
@@ -340,10 +342,7 @@ namespace Chat {
       const team = Prompts.prompt("team", { Name: name }).split("\n").flatMap((line) => (line.includes("{name}") ? active.map((a) => Prompts.fill(line, { name: a.name, about: a.about })) : [line]));
       shared.push(team.join("\n"));
     }
-    const own = [
-      Chat.you(chat, name, agent?.prompt ?? ""),
-    ];
-    return { system: shared.join("\n\n"), own: own.join("\n\n") };
+    return { system: shared.join("\n\n"), own: Chat.you(chat, name, agent?.prompt ?? "") };
   }
 
   // in the order they came, a message whose skill is read from its device
@@ -1059,22 +1058,25 @@ namespace Chat {
     return "/media/" + chat.id + "/" + out.name + suffix;
   }
 
-  export function view_media(chat: Chat, imgs?: Img[], media?: Media[]): string[] {
+  export async function view_media(chat: Chat, imgs?: Img[], media?: Media[]): Promise<string[]> {
     const urls: string[] = [];
     for (const img of imgs ?? []) {
       const bytes = Buffer.from(img.data, "base64");
-      const ext = image_kind(bytes)?.split("/")[1];
-      if (ext === undefined) {
-        continue;
-      }
-      const name = new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 16) + "." + ext;
-      if (Memory.media_file(chat.mem, name) !== null) {
-        urls.push("/media/" + chat.id + "/" + name);
+      const ext = img.type.split("/")[1] || "png";
+      const url = await Chat.media_save(chat, new Blob([bytes]).stream(), "image." + ext, bytes.length);
+      if (url !== null) {
+        urls.push(url);
       }
     }
     for (const m of media ?? []) {
-      if (typeof m.url === "string" && m.url !== "") {
-        urls.push(m.url);
+      const file = m.type === "audio/webm" ? "audio.weba" : m.path;
+      const stat = fs.statSync(m.path, { throwIfNoEntry: false });
+      if (stat === undefined) {
+        continue;
+      }
+      const url = await Chat.media_save(chat, Bun.file(m.path).stream(), file, stat.size, m.name);
+      if (url !== null) {
+        urls.push(url);
       }
     }
     return urls;
@@ -1084,7 +1086,44 @@ namespace Chat {
     return chat.pick.profile === undefined ? chat.pick.model : Pick.profile_name(chat.pick.profile, config.OFFER);
   }
 
-  export function on(chat: Chat, run: Talk, ev: Heard): void {
+  export async function drain(run: Talk): Promise<void> {
+    while (SAVING.has(run)) {
+      await SAVING.get(run)?.catch(() => {});
+    }
+  }
+
+  export function on(chat: Chat, run: Talk, ev: Heard, after?: () => void): void {
+    const queued = SAVING.get(run);
+    if (queued !== undefined) {
+      const next = queued.then(async () => {
+        await Chat.on_one(chat, run, ev);
+        after?.();
+      });
+      SAVING.set(run, next);
+      void next.finally(() => {
+        if (SAVING.get(run) === next) {
+          SAVING.delete(run);
+        }
+      });
+      return;
+    }
+    const pending = Chat.on_one(chat, run, ev);
+    if (pending !== undefined) {
+      const next = pending.then(() => {
+        after?.();
+      });
+      SAVING.set(run, next);
+      void next.finally(() => {
+        if (SAVING.get(run) === next) {
+          SAVING.delete(run);
+        }
+      });
+      return;
+    }
+    after?.();
+  }
+
+  export function on_one(chat: Chat, run: Talk, ev: Heard): Promise<void> | void {
     const agent = run === chat.main ? undefined : run.name;
     if (ev.$ === "Ended") {
       run.limit = null;
@@ -1138,19 +1177,27 @@ namespace Chat {
       if (call !== undefined) {
         call.started = true;
       }
-      const media = kind === "echo" && tool_name(call?.tool ?? "") === "view_media" ? Chat.view_media(chat, ev.imgs, ev.media) : [];
-      Chat.hold(chat, () => {
-        const pair = { ...(of === undefined ? {} : { of, tool: run.calls.get(of)?.tool }), ...(media.length > 0 ? { media } : {}) };
-        if (kind === "echo" && run.calls.get(of ?? "")?.logged === false) {
-          Chat.push(chat, run, kind, text, [], false, undefined, pair);
-        } else {
-          Chat.behind(chat, run, () => Chat.log(chat, run, { kind, text, ...pair, ...mind }, false), { kind, text });
-        }
-        if (of !== undefined && run.calls.delete(of)) {
-          Chat.live(chat, run, Chat.waiting(run));
-          Chat.later(chat, run);
-        }
-      });
+      const commit = (media: string[]) => {
+        Chat.hold(chat, () => {
+          const pair = { ...(of === undefined ? {} : { of, tool: run.calls.get(of)?.tool }), ...(media.length > 0 ? { media } : {}) };
+          if (kind === "echo" && run.calls.get(of ?? "")?.logged === false) {
+            Chat.push(chat, run, kind, text, [], false, undefined, pair);
+          } else {
+            Chat.behind(chat, run, () => Chat.log(chat, run, { kind, text, ...pair, ...mind }, false), { kind, text });
+          }
+          if (of !== undefined && run.calls.delete(of)) {
+            Chat.live(chat, run, Chat.waiting(run));
+            Chat.later(chat, run);
+          }
+        });
+        Chat.live(chat, run, Chat.waiting(run));
+      };
+      const has_media = (ev.imgs?.length ?? 0) > 0 || (ev.media?.length ?? 0) > 0;
+      if (kind === "echo" && tool_name(call?.tool ?? "") === "view_media" && !text.startsWith("error: ") && has_media) {
+        return Chat.view_media(chat, ev.imgs, ev.media).catch(() => [] as string[]).then(commit);
+      }
+      commit([]);
+      return;
     }
     Chat.live(chat, run, Chat.waiting(run));
   }
@@ -1300,7 +1347,7 @@ namespace Chat {
     chat.subs.set(it, sub);
     // a job's report reaches it while it runs, else its spawner
     const report = (text: string) => (Chat.sub_alive(sub) ? void Run.take(sub.run, { text, imgs: [] }) : Chat.report(chat, text.replace("] ", "] " + it + "'s job, "), true));
-    const seat: Seat = { mem: chat.mem, note: (text) => Chat.noted(chat, sub.run, text), report, timed: () => {}, message: () => Promise.resolve({ text: "A subagent messages no one.", fail: true }), save: (body, file, size, display) => Chat.media_save(chat, body, file, size, display), subs: null, mcp };
+    const seat: Seat = { mem: chat.mem, note: (text) => Chat.noted(chat, sub.run, text), report, timed: () => {}, message: () => Promise.resolve({ text: "A subagent messages no one.", fail: true }), subs: null, mcp };
     chat.tools.seats.set(it, seat);
     if (name === null) {
       Memory.agent_role(chat.mem, it, { role, memory, mcp });
@@ -1379,6 +1426,7 @@ namespace Chat {
       finish : (run) => Chat.sub_finish(chat, sub(), run),
       parked : () => false,
       on     : (_, ev) => Chat.sub_on(chat, sub(), ev),
+      drain  : (run) => Chat.drain(run),
       change : () => Chat.change(chat),
     };
   }
@@ -1408,7 +1456,7 @@ namespace Chat {
   }
 
   export function sub_picked(chat: Chat, sub: Sub<Msg>, pick: Pick): void {
-    if (sub.pick === null || Pick.label(sub.pick) !== Pick.label(pick)) {
+    if (sub.pick === null || (sub.pick.profile ?? "") !== (pick.profile ?? "") || Pick.label(sub.pick) !== Pick.label(pick)) {
       sub.pick = Memory.agent_pick(chat.mem, sub.name, pick);
       Main.team_soon();
     }
@@ -1495,14 +1543,15 @@ namespace Chat {
     if (ev.$ === "Delta" || (ev.$ === "Entry" && ev.kind !== "mind")) {
       sub.told = false;
     }
-    Chat.on(chat, run, ev);
-    const call = [...run.calls.values()].at(-1);
-    const doing = run.limit !== null ? "usage limit" : call !== undefined ? tool_name(call.tool) : run.live.at(-1)?.kind === "reply" ? "writing" : "thinking";
-    if (doing !== sub.doing) {
-      sub.doing = doing;
-      sub.at = Date.now();
-      Main.team_soon();
-    }
+    Chat.on(chat, run, ev, () => {
+      const call = [...run.calls.values()].at(-1);
+      const doing = run.limit !== null ? "usage limit" : call !== undefined ? tool_name(call.tool) : run.live.at(-1)?.kind === "reply" ? "writing" : "thinking";
+      if (doing !== sub.doing) {
+        sub.doing = doing;
+        sub.at = Date.now();
+        Main.team_soon();
+      }
+    });
   }
 
   export function sub_alive(sub: Sub<Msg>): boolean {

@@ -1411,6 +1411,7 @@ function hear_now(msg: View.Server): void {
   }
   const sent = JSON.stringify(v.sent);
   const agent = v.agent;
+  const page = v.page;
   for (const out of View.view_hear(v, msg)) {
     View.link_send(v, out);
   }
@@ -1440,6 +1441,8 @@ function hear_now(msg: View.Server): void {
     if (AGENT.test(location.pathname) && !FORM.test(location.pathname)) {
       history.replaceState({ chain: depth("/a/" + v.agent) }, "", "/a/" + v.agent);
     }
+    in_use();
+  } else if ((v.page === null) !== (page === null)) {
     in_use();
   }
   P.rows ||= msg.$ === "state" ? JSON.stringify(v.sent) !== sent : msg.$ !== "delta" && msg.$ !== "live";
@@ -1842,12 +1845,19 @@ function nodes_set(was: Element, now: Element): void {
       if (x.data !== y.data) {
         y.data.startsWith(x.data) ? x.appendData(y.data.slice(x.data.length)) : (x.data = y.data);
       }
+    } else if (x instanceof HTMLTemplateElement && y instanceof HTMLTemplateElement) {
+      if (x.innerHTML !== y.innerHTML) {
+        x.replaceWith(y);
+      }
     } else if (x instanceof Element && y instanceof Element && x.tagName === y.tagName) {
       if (x.matches(".media.model") || y.matches(".media.model")) {
         if (x.matches(".media.model") && y.matches(".media.model") && x.getAttribute("data-src") === y.getAttribute("data-src") && x.getAttribute("data-name") === y.getAttribute("data-name")) {
           return;
         }
         x.replaceWith(y);
+        return;
+      }
+      if (x.matches(".view-media") && y.matches(".view-media") && x.getAttribute("data-lazy") === y.getAttribute("data-lazy") && x.querySelector("template.lazy") === null) {
         return;
       }
       attrs_set(x, y);
@@ -2455,7 +2465,7 @@ function account_recover(): void {
   }
 }
 
-// the agents, and a new one's default prompt
+// the agents
 async function agents(): Promise<{ agents: Html.Agent[] } | 401 | null> {
   const res = await fetch("/api/agents", { signal: AbortSignal.timeout(PAGE_WAIT) }).catch(() => null);
   if (res?.status === 401) {
@@ -2907,6 +2917,16 @@ function settings_draw(page: Page): void {
   type ProfSave = { ref: Prof; id: string; name: string; list: string[] };
   const profs_of = (list: Page["profiles"]): Prof[] => list.map((p) => ({ id: p.id, name: p.name, list: [...p.models] }));
   const profs: Prof[] = profs_of(page.profiles);
+  const prof_names = new Map<string, string>();
+  const remember_profiles = () => {
+    for (const p of page.profiles) {
+      if (p.id !== "" && p.name.trim() !== "") prof_names.set(p.id, p.name.trim());
+    }
+    for (const p of profs) {
+      if (p.id !== "" && p.name.trim() !== "") prof_names.set(p.id, p.name.trim());
+    }
+  };
+  remember_profiles();
   const blocks_of = () => new Map(Html.COMPANIES.map((c) => [c.company, Html.list(row("models")?.value ?? "").filter((m) => Pick.company(m, page.lists) === c.company)]));
   const blocks = blocks_of();
   const box = form.querySelector<HTMLElement>(".profiles .field");
@@ -2957,12 +2977,16 @@ function settings_draw(page: Page): void {
     const cat = catalog();
     const on = listed("vendors");
     if (!value.includes(":")) {
-      const prof = profs.find((p) => p.id === value && p.list.length > 0);
+      remember_profiles();
+      const prof = profs.find((p) => p.id === value && p.list.length > 0)
+        ?? (row(key)?.from === "env" ? profs.find((p) => p.name.trim() === value.trim() && p.list.length > 0) : undefined);
       if (prof === undefined) {
-        return [{ ...none, text: value, small: "Profile", off: true }, "No such profile."];
+        const label = prof_names.get(value) ?? "Unavailable profile";
+        return [{ ...none, text: label, small: "Profile", off: true }, "No such profile."];
       }
       const off = prof.list.every((m) => entry_why(m, cat, on) !== undefined);
-      return [{ ...none, text: prof.name.trim() || value, small: "Profile", off }, off ? "No available models in profile." : ""];
+      const label = prof.name.trim() || prof_names.get(prof.id) || "Unavailable profile";
+      return [{ ...none, text: label, small: "Profile", off }, off ? "No available models in profile." : ""];
     }
     const [vendor = "", label = "", effort = "", speed = ""] = value.split(":");
     const m = Pick.model(cat, vendor as Vendor, label);
@@ -3013,7 +3037,9 @@ function settings_draw(page: Page): void {
     (focus === undefined ? null : form.querySelector<HTMLElement>(focus))?.focus();
   };
   let chain = Promise.resolve();
+  let conflict = 0;
   const dirty = new Set<string>();
+  const dirty_at = new Map<string, number>();
   const revisions = new Map<string, number>();
   const bump = (key: string): number => {
     const rev = (revisions.get(key) ?? 0) + 1;
@@ -3103,12 +3129,14 @@ function settings_draw(page: Page): void {
     warning();
   };
   const save = (key: string, value: string | null | ProfSave[], area?: HTMLElement) => {
+    const at = conflict;
     dirty.add(key);
+    dirty_at.set(key, at);
     RENEW.dirty.add(form);
     const rev = bump(key);
     for (const el of form.querySelectorAll(".err")) el.textContent = "";
     chain = chain.then(async () => {
-      if (revisions.get(key) !== rev) return;
+      if (at !== conflict || revisions.get(key) !== rev) return;
       const secret = key.startsWith("key.");
       let body: object;
       if (Array.isArray(value)) {
@@ -3124,17 +3152,38 @@ function settings_draw(page: Page): void {
       RENEW.saving++;
       const out = await View.post("/api/settings", { version: page.version, ...body }).finally(() => RENEW.saving--);
       if (!out.ok) {
-        const fresh = out.status === 409 ? await fetch("/api/settings").then((r) => (r.ok ? r.json() as Promise<Page> : null)).catch(() => null) : null;
+        if (out.status === 409) {
+          conflict++;
+          const stale: string[] = [];
+          for (const [k, gen] of dirty_at) {
+            if (gen < conflict) {
+              stale.push(k);
+              dirty.delete(k);
+              dirty_at.delete(k);
+            }
+          }
+          if (!dirty.size) RENEW.dirty.delete(form);
+          const fresh = await fetch("/api/settings").then((r) => (r.ok ? r.json() as Promise<Page> : null)).catch(() => null);
+          if (!form.isConnected) return;
+          if (fresh !== null) {
+            const previous = page;
+            page = fresh;
+            sync(previous);
+          }
+          for (const k of stale) {
+            if (!dirty.has(k)) revert(k);
+          }
+          const target = typeof out.key === "string" && out.key !== "" ? out.key : key;
+          const where = target === key ? area ?? section_of(key) : section_of(target) ?? area ?? section_of(key);
+          error(target, text_of(out.error, "Could not save."), where ?? undefined);
+          return;
+        }
         if (revisions.get(key) === rev) {
           dirty.delete(key);
+          dirty_at.delete(key);
           if (!dirty.size) RENEW.dirty.delete(form);
         }
         if (!form.isConnected) return;
-        if (fresh !== null) {
-          const previous = page;
-          page = fresh;
-          sync(previous);
-        }
         if (revisions.get(key) === rev) {
           revert(key);
           const target = typeof out.key === "string" && out.key !== "" ? out.key : key;
@@ -3145,6 +3194,7 @@ function settings_draw(page: Page): void {
       }
       const previous = page;
       page = out as Page;
+      remember_profiles();
       if (Array.isArray(value)) {
         for (const p of value) {
           if (p.ref.id === "") {
@@ -3155,6 +3205,7 @@ function settings_draw(page: Page): void {
       }
       if (revisions.get(key) === rev) {
         dirty.delete(key);
+        dirty_at.delete(key);
       }
       if (!dirty.size) RENEW.dirty.delete(form);
       if (!form.isConnected) return;
@@ -3178,6 +3229,7 @@ function settings_draw(page: Page): void {
     }).catch((e: unknown) => {
       if (revisions.get(key) === rev) {
         dirty.delete(key);
+        dirty_at.delete(key);
         if (!dirty.size) RENEW.dirty.delete(form);
       }
       if (!form.isConnected) return;
@@ -3192,6 +3244,7 @@ function settings_draw(page: Page): void {
     const twice = new Set(all).size !== all.length;
     if (twice || all.length !== profs.length || profs.some((p) => !p.list.length)) {
       dirty.add("profiles");
+      dirty_at.set("profiles", conflict);
       RENEW.dirty.add(form);
       bump("profiles");
       error("profiles", twice ? "Two profiles have the same name." : "");

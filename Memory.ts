@@ -957,7 +957,7 @@ export namespace Memory {
     const date   = msg.date ?? new Date().toISOString();
     const images = msg.images?.length ? msg.images : undefined;
     const media  = msg.media?.length ? msg.media : undefined;
-    const root: Root = { ...msg, text: msg.text.toWellFormed(), i, size: 0, date, images, ...(media === undefined ? {} : { media }) };
+    const root: Root = { ...msg, text: msg.text.toWellFormed(), i, size: 0, date, images, media };
     root.size = Memory.bytes(Memory.show(root));
     return root;
   }
@@ -1107,13 +1107,15 @@ export namespace Memory {
 
   export async function media_add(mem: Memory, body: ReadableStream<Uint8Array>, file: string, room: Room): Promise<{ name: string } | { error: string }> {
     const named = media_ext(file);
-    fs.mkdirSync(mem.dir + MEDIA_DIR, { recursive: true });
     const tmp = mem.dir + MEDIA_DIR + ".up-" + crypto.randomUUID();
-    const out = await fs.promises.open(tmp, "wx");
     const hash = new Bun.CryptoHasher("sha256");
-    const reader = body.getReader();
+    let out: fs.promises.FileHandle | null = null;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let [size, head, done] = [0, Buffer.alloc(0), false];
     try {
+      fs.mkdirSync(mem.dir + MEDIA_DIR, { recursive: true });
+      out = await fs.promises.open(tmp, "wx");
+      reader = body.getReader();
       for (let got = await reader.read(); !got.done; got = await reader.read()) {
         const piece = got.value;
         size += piece.length;
@@ -1123,8 +1125,15 @@ export namespace Memory {
         }
         head = head.length < HEAD ? Buffer.concat([head, piece]).subarray(0, HEAD) : head;
         hash.update(piece);
-        await out.write(piece);
-        room.wrote(piece.length);
+        let off = 0;
+        while (off < piece.length) {
+          const { bytesWritten } = await out.write(piece, off, piece.length - off);
+          if (bytesWritten <= 0) {
+            throw new Error("Short write saving " + file + ".");
+          }
+          room.wrote(bytesWritten);
+          off += bytesWritten;
+        }
       }
       done = true;
       const sniffed = image_kind(head)?.split("/")[1] ?? null;
@@ -1134,17 +1143,22 @@ export namespace Memory {
       }
       const ext = picture || named === "" ? sniffed ?? "bin" : named;
       await out.close();
+      out = null;
       const name = hash.digest("hex").slice(0, 16) + "." + ext;
       fs.renameSync(tmp, mem.dir + MEDIA_DIR + name);
       await Disk.wrote(mem.dir + MEDIA_DIR + name);
       return { name };
     } finally {
-      if (!done) {
+      room.end();
+      if (!done && reader !== null) {
         reader.cancel().catch(() => {});
       }
-      await out.close().catch(() => {});
-      fs.rmSync(tmp, { force: true });
-      room.end();
+      if (out !== null) {
+        await out.close().catch(() => {});
+      }
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {}
     }
   }
 

@@ -64,6 +64,7 @@ type CallHooks<Q, M> = {
   ask    : (run: Run<Q, M>, take: () => M[]) => Asked | null | Promise<Asked | null>;
   ended  : (run: Run<Q, M>, end: End) => boolean;
   on     : (run: Run<Q, M>, ev: Heard) => void;
+  drain  : (run: Run<Q, M>) => Promise<void>;
 };
 
 type Kind<Q, M> = LoopHooks<Q, M> & InboxHooks<Q, M> & CallHooks<Q, M> & { change: () => void };
@@ -115,6 +116,7 @@ export namespace Run {
         const end = await call.done;
         live = false;
         run.call = null;
+        await kind.drain(run);
         kind.on(run, { $: "Ended" });
         go = kind.ended(run, end);
         // messages a failed call took and didn't answer, of any kind, go into
@@ -131,6 +133,7 @@ export namespace Run {
     } catch (err) {
       Run.safe(run, () => kind.failed(run, err_why(err)));
     } finally {
+      await kind.drain(run);
       Run.safe(run, () => kind.ending(run));
       run.call = null;
       // unanswered, so the next call carries them whole: messages taken into

@@ -27,12 +27,12 @@ export type Block =
 
 export const MEDIA: ReadonlyMap<string, string> = new Map([
   ["png", "image/png"], ["jpeg", "image/jpeg"], ["gif", "image/gif"], ["webp", "image/webp"], ["svg", "image/svg+xml"],
-  ["mp4", "video/mp4"], ["webm", "video/webm"], ["mov", "video/quicktime"],
+  ["mp4", "video/mp4"], ["webm", "video/webm"], ["mpeg", "video/mpeg"], ["mov", "video/quicktime"],
   ["mp3", "audio/mpeg"], ["m4a", "audio/mp4"], ["aac", "audio/aac"], ["ogg", "audio/ogg"], ["opus", "audio/ogg"], ["wav", "audio/wav"], ["weba", "audio/webm"],
   ["html", "text/html"],
   ["glb", "model/gltf-binary"], ["stl", "model/stl"],
 ]);
-export const MEDIA_AS: ReadonlyMap<string, string> = new Map([["jpg", "jpeg"], ["m4v", "mp4"], ["oga", "ogg"], ["htm", "html"]]);
+export const MEDIA_AS: ReadonlyMap<string, string> = new Map([["jpg", "jpeg"], ["m4v", "mp4"], ["mpg", "mpeg"], ["oga", "ogg"], ["htm", "html"]]);
 const MEDIA_URL = /\/media\/(?:[a-z0-9]{1,16}\/)?[0-9a-f]{16}\.[a-z0-9]{1,10}(?:\?name=[A-Za-z0-9._~%-]+)?(?=\))/y;
 const STORED = /^\/media\/(?:[a-z0-9]{1,16}\/)?[0-9a-f]{16}\.[a-z0-9]{1,10}(?:\?name=[A-Za-z0-9._~%-]+)?$/;
 const LIST  = /^ {0,3}([-*+]|\d{1,9}[.)])(?=[ \t]|$)/;

@@ -236,12 +236,12 @@ function line_html(row: Extract<View.Row, { $: "Line" }>): string {
   const where = c.device === "" ? "" : `<span class="on">· ${esc(c.device)}</span>`;
   const head = `<summary><span class="ic">${Theme.tool_glyph(c.name)}</span>${name}${what}${fail}${where}</summary>`;
   const phase = row.phase === undefined ? "" : " " + row.phase;
-  const label = View.media_name(c.head);
+  const label = call.$ === "Msg" && call.call === null ? "" : View.media_name(c.head);
   return `<details class="msg tool line${phase}"${at}${of}>${head}<div class="full">${row.rows.map((r) => line_part(r, label)).join("")}</div></details>`;
 }
 
 // an opened line's part: the call's whole input, or the result as it is
-function line_part(row: View.Row, label = ""): string {
+function line_part(row: View.Row, label: string): string {
   if (row.$ !== "Msg") {
     return row_html(row);
   }
@@ -256,7 +256,7 @@ function view_media_html(urls: string[] | undefined, label: string): string {
     return "";
   }
   const items = urls.map((url) => span_html({ $: "Pict", x: label, k: url, t: "" }, false, [false, false], null, [false, false], true)).join("");
-  return `<template class="lazy">${items}</template>`;
+  return `<div class="view-media" data-lazy="${esc(label + "\n" + urls.join("\n"))}"><template class="lazy">${items}</template></div>`;
 }
 
 function call_html(c: Call.Call): string {

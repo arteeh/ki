@@ -76,10 +76,10 @@ export namespace Settings {
       return [];
     }
     return x.flatMap((p) => {
-      if (!rec(p) || typeof p.id !== "string" || typeof p.name !== "string" || !Array.isArray(p.models)) {
+      if (!rec(p) || typeof p.id !== "string" || !config.PROFILE_ID.test(p.id) || typeof p.name !== "string" || !Array.isArray(p.models)) {
         return [];
       }
-      return [{ id: p.id.trim(), name: p.name.trim(), models: p.models.map((m) => String(m).trim()) }];
+      return [{ id: p.id, name: p.name.trim(), models: p.models.filter((m): m is string => typeof m === "string").map((m) => m.trim()) }];
     });
   }
 
@@ -213,7 +213,8 @@ export namespace Settings {
       return bad;
     }
     const line = (t: unknown): t is string => typeof t === "string" && t.trim() !== "" && t.length <= VALUE && !/[\x00-\x1f\x7f]/.test(t);
-    const taken = new Set<string>(existing.map((p) => p.id));
+    const known_ids = new Set<string>(existing.map((p) => p.id));
+    const taken = new Set<string>(known_ids);
     const seen_ids = new Set<string>();
     const seen_names = new Set<string>();
     const out: config.ProfileEntry[] = [];
@@ -225,8 +226,11 @@ export namespace Settings {
       let id: string;
       if (raw_id === undefined || raw_id === "") {
         id = config.profile_id(taken);
-      } else if (typeof raw_id === "string" && config.PROFILE_ID.test(raw_id.trim())) {
-        id = raw_id.trim();
+      } else if (typeof raw_id === "string" && config.PROFILE_ID.test(raw_id)) {
+        if (!known_ids.has(raw_id)) {
+          return "Unknown profile ID.";
+        }
+        id = raw_id;
         if (seen_ids.has(id)) {
           return "Duplicate profile ID.";
         }

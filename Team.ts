@@ -19,16 +19,18 @@ const LOGO = "logo";
 
 const FIRST_ABOUT = "The user's assistant and first point of contact.";
 
+function esc_re(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function strip_identity(name: string, prompt: string): string {
-  const prefix = "you are " + name.toLowerCase() + ".";
-  if (!prompt.toLowerCase().startsWith(prefix)) {
-    return prompt;
+  let pat = "";
+  for (const ch of name.normalize("NFC")) {
+    const low = ch.toLowerCase();
+    pat += low.length === ch.length ? esc_re(ch) : "(?:" + esc_re(ch) + "|" + esc_re(low) + ")";
   }
-  const rest = prompt.slice(prefix.length);
-  if (rest !== "" && !/^\s/.test(rest)) {
-    return prompt;
-  }
-  return rest.replace(/^\s+/, "");
+  const m = new RegExp("^you are " + pat + "\\.(?:\\s+|$)", "iu").exec(prompt);
+  return m === null ? prompt : prompt.slice(m[0].length);
 }
 
 export namespace Team {
