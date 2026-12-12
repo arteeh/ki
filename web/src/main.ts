@@ -48,6 +48,7 @@ const KEEP_EVERY = 60 * 60 * 1000;
 const SIGNED = "ki.signed";
 const TEAM_COPY = "ki.team";
 const COPY = "ki.copy.";
+const FACES_CACHE = "ki-faces";
 const COPY_MOST = 2 ** 19;
 // the parts (a page's entries) kept of a chat not on screen
 const COPY_PARTS = 30;
@@ -114,6 +115,7 @@ const P = {
   toast : 0,
   kept  : 0,
   used  : { ws: null as WebSocket | null, on: false, at: 0, agent: "" },
+  retried: null as WebSocket | null,
   after : false,
   at    : "",
   copy  : 0,
@@ -191,7 +193,7 @@ async function boot(): Promise<void> {
   // signed in as the page or this browser knows, else as /api/me says
   const stamp = document.documentElement.dataset.signed;
   if (stamp === "out" || (stamp === undefined && localStorage.getItem(SIGNED) === null && await boot_me() === null)) {
-    copies_drop();
+    void copies_drop();
     solo("Sign in", View.SIGN_IN, View.sign_in_form(location.pathname + location.search));
     return;
   }
@@ -236,7 +238,10 @@ async function boot(): Promise<void> {
     }
   });
   addEventListener("pageshow", awake);
-  addEventListener("online", awake);
+  addEventListener("online", () => {
+    awake();
+    images_retry();
+  });
   (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener("change", awake);
   // a phone freezes a page in the background: suspend its link now and
   // reconnect on resume (#114, #244)
@@ -378,9 +383,85 @@ function copy_keys(): string[] {
   return Object.keys(localStorage).filter((k) => k.startsWith(COPY));
 }
 
+let FACES_SEQ = 0;
+
+function cache_store(): CacheStorage | null {
+  try {
+    return isSecureContext && "caches" in window ? window.caches : null;
+  } catch {
+    return null;
+  }
+}
+
 // signed out: nothing of the session stays in this browser
-function copies_drop(): void {
+function copies_drop(): Promise<void> {
+  FACES_SEQ++;
   [SIGNED, TEAM_COPY, ...copy_keys()].forEach((k) => localStorage.removeItem(k));
+  return cache_store()?.delete(FACES_CACHE).then(() => {}, () => {}) ?? Promise.resolve();
+}
+
+async function faces_sync(team: View.Mate[]): Promise<void> {
+  const seq = ++FACES_SEQ;
+  const store = cache_store();
+  if (store === null) {
+    return;
+  }
+  const heads = [...new Set(team.flatMap((m) => (/^head-\d\d$/.test(m.picture) ? ["/heads/" + m.picture + ".svg"] : [])))];
+  const want = new Set(team.map((m) => m.picture).filter((p) => p.startsWith("/media/")));
+  let added = false;
+  try {
+    if (heads.length > 0 && RENEW.build !== "") {
+      const shell = await store.open("ki-shell-" + RENEW.build);
+      await Promise.all(heads.map(async (url) => {
+        if (await shell.match(url) !== undefined) {
+          return;
+        }
+        const res = await fetch(url).catch(() => null);
+        if (res !== null && res.status === 200 && seq === FACES_SEQ) {
+          await shell.put(url, res);
+          added = true;
+        }
+      }));
+    }
+    if (seq !== FACES_SEQ) {
+      return;
+    }
+    if (want.size === 0) {
+      await store.delete(FACES_CACHE);
+    } else {
+      const cache = await store.open(FACES_CACHE);
+      const keys = await cache.keys();
+      await Promise.all(keys.filter((req) => !want.has(new URL(req.url).pathname)).map((req) => cache.delete(req)));
+      await Promise.all([...want].map(async (url) => {
+        if (await cache.match(url) !== undefined) {
+          return;
+        }
+        const res = await fetch(url).catch(() => null);
+        if (res !== null && res.status === 200 && seq === FACES_SEQ) {
+          await cache.put(url, res);
+          added = true;
+        }
+      }));
+    }
+  } catch {}
+  if (added && seq === FACES_SEQ) {
+    images_retry();
+  }
+}
+
+function images_retry(): void {
+  for (const img of document.querySelectorAll<HTMLImageElement>("#list img, header img, #log img, #account img")) {
+    const src = img.getAttribute("src");
+    if (src === null || src === "" || !img.complete || img.naturalWidth > 0) {
+      continue;
+    }
+    const fresh = img.cloneNode(false) as HTMLImageElement;
+    const html = MARKUP.get(img);
+    if (html !== undefined) {
+      MARKUP.set(fresh, html);
+    }
+    img.replaceWith(fresh);
+  }
 }
 
 
@@ -1109,6 +1190,9 @@ function lost(up: boolean): void {
     ME_BACKOFF.at = 0;
     ME_BACKOFF.step = 0;
     ME_BACKOFF.gen++;
+    if (v.up) {
+      images_retry();
+    }
     return;
   }
   if (ME_BACKOFF.in || Date.now() < ME_BACKOFF.at) {
@@ -1119,9 +1203,7 @@ function lost(up: boolean): void {
   void me().then((res) => {
     ME_BACKOFF.in = false;
     if (res !== null && res.status === 401) {
-      copies_drop();
-      document.body.hidden = true;
-      location.href = "/";
+      signed_out();
       return;
     }
     if (gen === ME_BACKOFF.gen) {
@@ -1163,6 +1245,10 @@ function hear_now(msg: View.Server): void {
     if (v.refused !== null) {
       $("#toast").hidden = true;
     }
+    if (v.ws !== null && v.ws !== P.retried) {
+      P.retried = v.ws;
+      images_retry();
+    }
   }
   if (v.ws !== P.used.ws) {
     in_use();
@@ -1178,6 +1264,7 @@ function hear_now(msg: View.Server): void {
   }
   if (msg.$ === "team") {
     Html.team_set(v.team);
+    void faces_sync(v.team);
     copy_keys().filter((k) => !v.team.some((m) => k.slice(COPY.length).split("/")[0] === m.id)).forEach((k) => localStorage.removeItem(k));
     start(v.team);
     if (location.pathname === "/" && v.agent !== home()) {
@@ -2163,9 +2250,10 @@ function with_timeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
 }
 
 function signed_out(): void {
-  copies_drop();
   document.body.hidden = true;
-  location.href = "/";
+  void copies_drop().finally(() => {
+    location.href = "/";
+  });
 }
 
 function retry_note(box: Element, text: string, on_retry: () => void): void {
@@ -2531,7 +2619,7 @@ function mcp_draw(): void {
 async function signout(): Promise<void> {
   await with_timeout(notify_sub().then((sub) => sub?.unsubscribe()), NOTIFY_WAIT, undefined);
   await View.post("/api/logout", {});
-  copies_drop();
+  await copies_drop();
   location.href = "/";
 }
 
@@ -3201,9 +3289,9 @@ function renew_free(hidden = false): boolean {
 async function renew(hidden = false): Promise<void> {
   const [was, n] = (sessionStorage.getItem(kept("build")) ?? "").split(" ");
   const tries = was === v.build ? Number(n) : 0;
-  const store = isSecureContext && "caches" in window ? window.caches : null;
+  const store = cache_store();
   const keys = (await store?.keys().catch(() => [])) ?? [];
-  await Promise.all(store === null ? [] : keys.filter((k) => k.startsWith("ki-shell")).map((k) => store.delete(k)));
+  await Promise.all(store === null ? [] : keys.filter((k) => k.startsWith("ki-shell")).map((k) => store.delete(k).catch(() => false)));
   if (tries > 0) {
     await Promise.all(["/", "/app.js", "/style.css", "/sw.js"].map((path) => fetch(path, { cache: "reload" }).catch(() => null)));
   }

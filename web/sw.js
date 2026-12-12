@@ -1,6 +1,8 @@
 const CACHE = "ki-shell-{build}";
+const FACES = "ki-faces";
 const SHELL = ["/", "/app.js", "/style.css", "/favicon.svg", "/mark.svg", "/manifest.webmanifest", "/icon-192.png"];
 const PAGES = ["/", "/settings", "/account", "/tree", "/new"];
+const HEAD  = /^\/heads\/head-\d\d\.svg$/;
 // an agent's replies in its one notification, newest first (#178)
 const SHOWN = 5;
 
@@ -9,17 +11,23 @@ self.addEventListener("install", (ev) => {
 });
 
 self.addEventListener("activate", (ev) => {
-  ev.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
+  ev.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith("ki-shell") && key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
 });
 
 self.addEventListener("fetch", (ev) => {
   const req = ev.request;
   const url = new URL(req.url);
-  const page = req.mode === "navigate" && (PAGES.includes(url.pathname) || /^\/a\/[a-z0-9]+(\/edit|\/s\/[A-Za-z]+)?$/.test(url.pathname));
-  if (req.method !== "GET" || url.origin !== location.origin || !(page || SHELL.includes(url.pathname))) {
+  if (req.method !== "GET" || url.origin !== location.origin) {
     return;
   }
-  ev.respondWith(kept(req, page ? "/" : url.pathname));
+  const page = req.mode === "navigate" && (PAGES.includes(url.pathname) || /^\/a\/[a-z0-9]+(\/edit|\/s\/[A-Za-z]+)?$/.test(url.pathname));
+  if (page || SHELL.includes(url.pathname) || HEAD.test(url.pathname)) {
+    ev.respondWith(kept(req, page ? "/" : url.pathname));
+    return;
+  }
+  if (url.pathname.startsWith("/media/") && url.search === "" && !req.headers.has("range")) {
+    ev.respondWith(face(req, url.pathname));
+  }
 });
 
 // a page or shell file comes from the cache at once, as it is this build's
@@ -36,6 +44,16 @@ async function kept(req, key) {
     await cache.put(key, res.clone());
   }
   return res;
+}
+
+async function face(req, key) {
+  try {
+    const had = await caches.match(key, { cacheName: FACES });
+    if (had !== undefined) {
+      return had;
+    }
+  } catch {}
+  return fetch(req);
 }
 
 // a reply of an agent: its name and chat; no picture, which Android would

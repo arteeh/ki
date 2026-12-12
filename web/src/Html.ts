@@ -72,7 +72,7 @@ const MADE = new WeakMap<View.Row, { html: string; names: string }>();
 // subagents' of the chat shown, but not its own. Every name is matched, so
 // one inside a longer one ("Ki" in "Ki Dev") stays part of it. here: the
 // agent shown, whose store its pictures are in (#169)
-const NAMES: { key: string; re: RegExp | null; to: Map<string, string>; here: string } = { key: "", re: null, to: new Map(), here: "" };
+const NAMES: { key: string; row: string; re: RegExp | null; to: Map<string, string>; here: string } = { key: "", row: "", re: null, to: new Map(), here: "" };
 
 const WORD_END = /[\p{L}\p{N}_]$/u;
 const WORD_START = /^[\p{L}\p{N}_]/u;
@@ -90,13 +90,17 @@ export function names_set(team: View.Mate[], here: string, sub: string | null): 
   to.delete(own);
   const names = [...new Set([...team.map((m) => m.name), ...subs.map((s) => s.name), own])].filter((n) => n !== "").sort((a, b) => b.length - a.length);
   const key = JSON.stringify([[...to], names, here]);
-  if (key === NAMES.key) {
+  const row = JSON.stringify([key, team.map((m) => [m.id, m.picture])]);
+  if (row === NAMES.row) {
     return false;
   }
-  NAMES.key = key;
-  NAMES.to = to;
-  NAMES.here = here;
-  NAMES.re = names.length === 0 ? null : new RegExp("(?<![\\p{L}\\p{N}_])(" + names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")(?![\\p{L}\\p{N}_])", "u");
+  NAMES.row = row;
+  if (key !== NAMES.key) {
+    NAMES.key = key;
+    NAMES.to = to;
+    NAMES.here = here;
+    NAMES.re = names.length === 0 ? null : new RegExp("(?<![\\p{L}\\p{N}_])(" + names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")(?![\\p{L}\\p{N}_])", "u");
+  }
   return true;
 }
 
@@ -155,11 +159,11 @@ function block_kept(b: Md.Block): string {
 
 export function row_html(row: View.Row): string {
   const made = MADE.get(row);
-  if (made !== undefined && made.names === NAMES.key) {
+  if (made !== undefined && made.names === NAMES.row) {
     return made.html;
   }
   const html = row_make(row);
-  MADE.set(row, { html, names: NAMES.key });
+  MADE.set(row, { html, names: NAMES.row });
   return html;
 }
 

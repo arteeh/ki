@@ -3003,7 +3003,7 @@ namespace Main {
       return new Response("not found", { status: 404 });
     }
     if (!HASHED_INTO_BUILD.includes(file)) {
-      return new Response(Bun.file(file));
+      return new Response(Bun.file(file), pathname.startsWith("/heads/") ? { headers: { "cache-control": "public, max-age=86400" } } : undefined);
     }
     // the page also names the first agent in the list, so a page cached for another goes
     const first = file === PAGE ? Team.first().id : "";
