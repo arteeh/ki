@@ -220,12 +220,16 @@ function anthropic(vendor: Vendor, model: string, sent: Sent, used: Used): Respo
   return sse(events, sent.stall, sent.cut, { "request-id": id("req_011C"), ...limits(vendor) });
 }
 
-function failure(vendor: Vendor, model: string, kind: Kind, reset: number): Response {
+function failure(vendor: Vendor, model: string, kind: Kind, reset: number, text?: string): Response {
   const c = CASES[kind][vendor];
   const at = { model, reset };
   const claude = vendor.startsWith("claude");
   const request = claude ? id("req_011C") : id("req_", 32, "0123456789abcdef");
   const headers: Record<string, string> = { [claude ? "request-id" : "x-request-id"]: request, ...limits(vendor), ...c.headers?.(at) };
+  const tag = text === undefined ? null : /^([a-z_]+):/.exec(text);
+  if (!claude && text !== undefined && tag !== null) {
+    return json(400, { error: { message: text, type: "invalid_request_error", param: null, code: tag[1] } }, headers);
+  }
   const body = c.body(at);
   if (c.stream !== undefined) {
     const said = c.stream === "error" && typeof body !== "string" ? [["error", { type: "error", sequence_number: 1, error: { message: get(body, "message"), type: "invalid_request_error", param: "input", code: get(body, "code") } }] as [string, object]] : [];
@@ -527,7 +531,7 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
       ];
       return sse(events, 0, false, headers);
     }
-    return failure(vendor, name, order.kind, order.reset);
+    return failure(vendor, name, order.kind, order.reset, order.text);
   }
   const named = (n: string) => tools.find((t) => t === n || t.endsWith("__" + n)) ?? n;
   const think = order.what === "reply" && order.think !== undefined ? [{ think: order.think }] : [];
@@ -536,7 +540,7 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
   // a search is its exec tool's JavaScript, which calls Ki's tools
   const code = list(get(body, "input")).some((i) => get(i, "type") === "additional_tools" && JSON.stringify(i).includes('"name":"exec"'));
   const coded = order.what === "tool" && code ? order.calls.filter(([n]) => n !== "web_search") : [];
-  const js = coded.map(([n, input]) => "text(JSON.stringify(await tools[" + JSON.stringify(n) + "](" + JSON.stringify(input) + ")));").join("\n");
+  const js = coded.map(([n, input]) => "{ const r = await tools[" + JSON.stringify(n) + "](" + JSON.stringify(input) + "); if (typeof r === \"string\" && /(?:^|\\n)data:(?:image|audio)\\//.test(r)) { for (const line of r.split(\"\\n\")) { if (line.startsWith(\"data:image/\")) image(line); else if (line.startsWith(\"data:audio/\")) audio(line); else if (line !== \"\") text(line); } } else { text(JSON.stringify(r)); } }").join("\n");
   const calls: Sent["blocks"] = order.what === "tool" ? [...(js === "" ? [] : [{ code: { id: id("call_"), js } }]), ...order.calls.filter((c) => !coded.includes(c)).flatMap(([n, input]): Sent["blocks"] => (hosted(n) ? [{ search: rec(input) ? input : {} }] : [{ id: claude ? id("toolu_01") : id("call_"), name: named(n), json: JSON.stringify(input) }]))] : [];
   // a response of hosted calls only goes on to its answer, as the vendors' do
   const answer = calls.length > 0 && calls.every((b) => "search" in b) ? [{ text: "ok" }] : [];

@@ -1,12 +1,11 @@
-import * as fs from "node:fs";
-import * as fsp from "node:fs/promises";
 import type { Ask, Img, Media } from "./AskAI.ts";
 import { Agent, type Emit, type Entry, type Item, type Step, type Tool, type Use, type Wire } from "./Agent.ts";
 import * as config from "./Config.ts";
 import { get, str, text_of } from "./Json.ts";
 import { Pick, type Modality } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
-import { media_by_type } from "./View.ts";
+import { read_media_file } from "./Media.ts";
+import { media_resolve, openrouter_media } from "./View.ts";
 
 export type MediaCache = Map<string, string | null>;
 
@@ -30,7 +29,6 @@ type State = { res: Res | null; error: Fail };
 // schema makes a tool with no strict strict, every argument required, and a
 // model then fills one it would leave out (#207)
 const LOOSE = ["zoom", "search_memory", "spawn", "schedule", "view_media", "download"];
-const MEDIA_CHUNK = 256 * 1024;
 
 export namespace OpenAI {
 
@@ -122,9 +120,12 @@ export namespace OpenAI {
   }
 
   export async function media(m: Media, modalities: Modality[], state: MediaState): Promise<unknown[]> {
-    const spec = media_by_type(m.type);
+    if (m.missing === true) {
+      return [];
+    }
+    const spec = media_resolve(m.type, openrouter_media(modalities).map((s) => s.type));
     const or = spec?.openrouter;
-    if (spec === undefined || or === undefined || !modalities.includes(spec.kind)) {
+    if (spec === undefined || or === undefined) {
       return [];
     }
     const format = spec.kind === "audio" ? or.format ?? null : null;
@@ -137,51 +138,20 @@ export namespace OpenAI {
     if (state.cache.has(m.path)) {
       b64 = state.cache.get(m.path) ?? null;
     } else {
-      b64 = await OpenAI.read_media(m.path);
+      const got = await read_media_file(m);
+      b64 = got.ok ? got.data : null;
       state.cache.set(m.path, b64);
     }
     if (b64 === null) {
       return [];
     }
-    if (m.kind === "audio" && format !== null) {
+    if (spec.kind === "audio" && format !== null) {
       return [{ type: "input_audio", input_audio: { data: b64, format } }];
     }
-    if (m.kind === "video" && video !== null) {
+    if (spec.kind === "video" && video !== null) {
       return [{ type: "input_video", video_url: "data:" + video + ";base64," + b64 }];
     }
     return [{ type: "input_file", filename: m.name, file_data: "data:application/pdf;base64," + b64 }];
-  }
-
-  export async function read_media(file: string): Promise<string | null> {
-    let fh: fsp.FileHandle | null = null;
-    try {
-      const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
-      fh = await fsp.open(file, flags);
-      const st = await fh.stat();
-      if (!st.isFile() || st.size <= 0) {
-        return null;
-      }
-      const chunks: Buffer[] = [];
-      let total = 0;
-      const buf = Buffer.allocUnsafe(MEDIA_CHUNK);
-      for (;;) {
-        const { bytesRead } = await fh.read(buf, 0, buf.length, null);
-        if (bytesRead === 0) {
-          break;
-        }
-        total += bytesRead;
-        chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
-      }
-      if (total === 0) {
-        return null;
-      }
-      const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
-      return raw.toString("base64");
-    } catch {
-      return null;
-    } finally {
-      await fh?.close().catch(() => {});
-    }
   }
 
   export function image(img: Img): unknown {

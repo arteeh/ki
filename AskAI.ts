@@ -18,7 +18,7 @@ export type Vendor = "claude-sub" | "openai-sub" | "google-sub" | "openrouter-ap
 
 export type Img = { type: string; data: string };
 
-export type Media = { path: string; name: string; type: string; kind: Modality };
+export type Media = { path: string; name: string; type: string; kind: Modality; missing?: true };
 
 export type Say = { text: string; imgs: Img[]; media?: Media[] };
 

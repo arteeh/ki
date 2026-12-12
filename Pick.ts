@@ -69,7 +69,15 @@ const SPEEDS = ["slow", "fast"];
 // without the picked one goes on at its closest (#219)
 const LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+// ultra delegates to Codex's own agents (#197); persistent enables Codex's 24h mode targeting disabled built-in tools (#301)
+const CODEX_SKIP_EFFORTS = new Set(["ultra", "persistent"]);
+
 export namespace Pick {
+
+  export function codex_efforts(raw: readonly string[], def: string): { efforts: string[]; effort: string } {
+    const efforts = raw.filter((e) => !CODEX_SKIP_EFFORTS.has(e));
+    return { efforts, effort: efforts.includes(def) ? def : efforts[0] ?? "" };
+  }
 
   // exact match ignoring case, else closest on LEVELS (tie to the lesser),
   // else the model's default; always returns the destination's advertised
@@ -159,7 +167,8 @@ export namespace Pick {
       const raw_mods = v === "openrouter-api" ? meta.modalities : v === "google-sub" ? (meta.modalities ?? fallback?.modalities) : v === "openai-sub" ? mine?.modalities : undefined;
       const modalities = (raw_mods?.length ?? 0) > 0 ? raw_mods : undefined;
       const input = meta.input || fallback?.input || UNKNOWN.input;
-      return [{ label, id, speeds, efforts: meta.efforts, effort: meta.effort, input, known: listed !== undefined, ...(modalities === undefined ? {} : { modalities }) }];
+      const { efforts, effort } = v === "openai-sub" ? Pick.codex_efforts(meta.efforts, meta.effort) : { efforts: meta.efforts, effort: meta.effort };
+      return [{ label, id, speeds, efforts, effort, input, known: listed !== undefined, ...(modalities === undefined ? {} : { modalities }) }];
     })]));
   }
 

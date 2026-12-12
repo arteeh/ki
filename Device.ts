@@ -9,7 +9,8 @@ import { Mcp } from "./Mcp.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, text_of } from "./Json.ts";
 import * as Service from "./Service.ts";
-import { bytes_label, FRAME, image_kind, MEDIA_HEAD, media_detect, media_kind, media_unsupported, media_url, PING, QUIT, RETRY, SLOW, TICK, WIRE, type Server } from "./View.ts";
+import { detect_media_file } from "./Media.ts";
+import { bytes_label, bytes_over, FRAME, image_kind, MEDIA_HEAD, media_kind, media_resolve, media_unsupported, media_url, PING, QUIT, RETRY, SLOW, TICK, WIRE, type Server } from "./View.ts";
 import { move_over } from "./Write.ts";
 
 const LOCAL = process.platform === "darwin" ? child.spawnSync("scutil", ["--get", "LocalHostName"]).stdout?.toString().trim() : "";
@@ -217,6 +218,9 @@ async function view_media(job: Job, url: string, token: string, signal: AbortSig
   if (stat === undefined || !stat.isFile()) {
     return { text: stat === undefined ? "No file " + shown + "." : shown + " is not a file.", fail: true };
   }
+  if (stat.size === 0) {
+    return { text: shown + " is empty (0 bytes).", fail: true };
+  }
   let head: Buffer;
   try {
     head = Machine.head(file, MEDIA_HEAD);
@@ -235,38 +239,36 @@ async function view_media(job: Job, url: string, token: string, signal: AbortSig
       }
       const raw_bytes = out.imgs?.[0] === undefined ? 0 : Buffer.from(out.imgs[0].data, "base64").length;
       if (max_bytes !== null && raw_bytes > max_bytes) {
-        return { text: shown + " is " + bytes_label(raw_bytes) + ", over " + route + "'s " + bytes_label(max_bytes) + " per-item limit.", fail: true };
+        return { text: shown + " is " + bytes_over(raw_bytes, max_bytes) + ", over " + route + "'s " + bytes_label(max_bytes) + " per-item limit.", fail: true };
       }
       return out;
     } catch (err) {
       return { text: err_why(err), fail: true };
     }
   }
-  const info = media_detect(head, file);
+  const info = detect_media_file(file, head, { follow: true });
   if (info === null) {
     return { text: "Not a supported image or media file (images: png, jpeg, gif, webp; video: mp4, webm, mpeg, mov; audio: wav, mp3, ogg, m4a, webm; file: pdf).", fail: true };
   }
   const accept = Array.isArray(job.input.accept) ? job.input.accept.map(String) : [];
-  if (!accept.includes(info.type)) {
+  const resolved = media_resolve(info.type, accept);
+  if (resolved === undefined) {
     return { text: media_unsupported(info.kind, info.type, accept, route), fail: true };
   }
-  if (stat.size === 0) {
-    return { text: shown + " is empty (0 bytes).", fail: true };
-  }
   if (max_bytes !== null && stat.size > max_bytes) {
-    return { text: shown + " is " + bytes_label(stat.size) + ", over " + route + "'s " + bytes_label(max_bytes) + " per-item limit.", fail: true };
+    return { text: shown + " is " + bytes_over(stat.size, max_bytes) + ", over " + route + "'s " + bytes_label(max_bytes) + " per-item limit.", fail: true };
   }
   const upload = text_of(job.input.upload);
   if (upload === "") {
     return { text: "No upload slot for view_media.", fail: true };
   }
-  const q = new URLSearchParams({ token: upload, name: path.basename(file), type: info.type, kind: info.kind, ext: info.ext });
+  const q = new URLSearchParams({ token: upload, name: path.basename(file), type: resolved.type, kind: resolved.kind, ext: resolved.ext });
   try {
     const res = await fetch(url + "/api/view?" + q.toString(), { method: "POST", headers: Client.auth(token), body: Bun.file(file), signal });
     const out: unknown = await res.json().catch(() => null);
     if (res.ok && typeof out === "object" && out !== null && "ok" in out && out.ok === true) {
       const size = "size" in out && typeof out.size === "number" ? out.size : stat.size;
-      return { text: "[" + info.kind + " " + info.type + ", " + bytes_label(size) + "]", fail: false };
+      return { text: "[" + resolved.kind + " " + resolved.type + ", " + bytes_label(size) + "]", fail: false };
     }
     const err = typeof out === "object" && out !== null && "error" in out && typeof out.error === "string" ? out.error : "HTTP " + res.status;
     return { text: err, fail: true };

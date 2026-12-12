@@ -13,7 +13,7 @@ import { Pick as Picks } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import { Team } from "./Team.ts";
 import * as Timer from "./Timer.ts";
-import { bytes_label, codex_media, media_name, openrouter_media, PING, type BgJob, type Slash } from "./View.ts";
+import { bytes_label, codex_media, media_name, media_resolve, openrouter_media, PING, type BgJob, type Slash } from "./View.ts";
 import { Sub, type Spawn } from "./Sub.ts";
 import { err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
@@ -606,13 +606,32 @@ export namespace Tools {
         const n = Number(args.n ?? 1);
         const at = Number(args.at ?? 0);
         const accept = n === 1 && at === 0 ? Tools.media_accept(vendor, model) : [];
-        const filter_media = (found: Media[]) => (accept.length === 0 ? [] : found.filter((m) => accept.includes(m.type)));
+        const route = model !== "" ? model : vendor !== "" ? vendor : "current model";
+        const filter_media = (found: Media[]): { media: Media[]; notes: string[] } => {
+          const media: Media[] = [];
+          const notes: string[] = [];
+          for (const m of found) {
+            if (m.missing === true) {
+              notes.push("[" + m.name + " was not attached because the stored file is missing.]");
+              continue;
+            }
+            const spec = media_resolve(m.type, accept);
+            if (spec !== undefined) {
+              media.push({ ...m, type: spec.type, kind: spec.kind });
+            } else {
+              notes.push("[" + m.name + " (" + m.type + ") was not attached because " + route + " does not accept " + m.type + " natively; use download to fetch it to a device.]");
+            }
+          }
+          return { media, notes };
+        };
         const copy = n === 1 ? Memory.leaf_root(there.mem, id) : null;
         const from = copy?.kind === "team" && copy.from !== undefined && copy.copy !== undefined ? Tools.seat(tools, copy.from) : undefined;
         if (copy !== null && from !== undefined && copy.copy !== undefined) {
           const imgs = at === 0 ? Memory.images(from.mem, copy.copy) : [];
-          const media = at === 0 ? filter_media(Memory.media(from.mem, copy.copy, (u) => Tools.stored_media(tools, from.mem, u))) : [];
-          return { text: (Team.get(copy.from ?? "")?.name ?? "") + "'s message " + copy.copy + ":\n" + Memory.zoom(from.mem, Memory.leaf_of(from.mem, copy.copy), 1, at, depth), fail: false, imgs, ...(media.length > 0 ? { media } : {}) };
+          const got = at === 0 ? filter_media(Memory.media(from.mem, copy.copy, (u) => Tools.stored_media(tools, from.mem, u))) : { media: [], notes: [] };
+          const base = (Team.get(copy.from ?? "")?.name ?? "") + "'s message " + copy.copy + ":\n" + Memory.zoom(from.mem, Memory.leaf_of(from.mem, copy.copy), 1, at, depth);
+          const text = got.notes.length > 0 ? base + "\n" + got.notes.join("\n") : base;
+          return { text, fail: false, imgs, ...(got.media.length > 0 ? { media: got.media } : {}) };
         }
         const line = copy?.kind === "team" ? Memory.node(there.mem, { l: 0, i: id }) : null;
         if (copy !== null && line !== null) {
@@ -621,8 +640,10 @@ export namespace Tools {
         }
         const ok_leaf = n === 1 && at === 0 && Number.isInteger(id) && Memory.leaf(there.mem, id) !== undefined;
         const imgs = ok_leaf ? Memory.leaf_images(there.mem, id) : [];
-        const media = ok_leaf ? filter_media(Memory.leaf_media(there.mem, id, (u) => Tools.stored_media(tools, there.mem, u))) : [];
-        return { text: Memory.zoom(there.mem, id, n, at, depth), fail: false, imgs, ...(media.length > 0 ? { media } : {}) };
+        const got = ok_leaf ? filter_media(Memory.leaf_media(there.mem, id, (u) => Tools.stored_media(tools, there.mem, u))) : { media: [], notes: [] };
+        const base = Memory.zoom(there.mem, id, n, at, depth);
+        const text = got.notes.length > 0 ? base + "\n" + got.notes.join("\n") : base;
+        return { text, fail: false, imgs, ...(got.media.length > 0 ? { media: got.media } : {}) };
       }
       case "search_memory": {
         const pattern = typeof args.pattern === "string" ? args.pattern : "";

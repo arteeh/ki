@@ -691,7 +691,14 @@ function config_lists_read(): Lists {
   try {
     got = JSON.parse(fs.readFileSync(LISTS_PATH, "utf8"));
   } catch {}
-  return rec(got) && rec(got.own) && Array.isArray(got.router) ? got as Lists : { own: {}, router: [], stt: [] };
+  if (!rec(got) || !rec(got.own) || !Array.isArray(got.router)) {
+    return { own: {}, router: [], stt: [] };
+  }
+  const lists = got as Lists;
+  if (Array.isArray(lists.own["openai-sub"])) {
+    lists.own["openai-sub"] = lists.own["openai-sub"].map((m) => ({ ...m, ...Pick.codex_efforts(m.efforts, m.effort) }));
+  }
+  return lists;
 }
 
 function config_efforts_read(): Efforts {

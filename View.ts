@@ -331,7 +331,35 @@ export function codex_media(modalities: readonly Modality[]): MediaSpec[] {
   return MEDIA_SPECS.filter((m) => m.codex === true && modalities.includes(m.kind));
 }
 
-function ebml_vint(buf: Uint8Array, pos: number, limit: number, keep_marker: boolean): { value: number; next: number; unknown: boolean } | null {
+export function media_resolve(type: string, accept: readonly string[]): MediaSpec | undefined {
+  const spec = MEDIA_BY_TYPE.get(type);
+  if (spec === undefined) {
+    return undefined;
+  }
+  if (accept.includes(spec.type)) {
+    return spec;
+  }
+  if (spec.type === "audio/webm" && accept.includes("video/webm")) {
+    return MEDIA_BY_TYPE.get("video/webm");
+  }
+  return undefined;
+}
+
+const DETECT_PREFIX = 128;
+
+export const EBML_ID          = 0x1a45dfa3;
+const        EBML_DOCTYPE     = 0x4282;
+export const EBML_SEGMENT     = 0x18538067;
+export const EBML_TRACKS      = 0x1654ae6b;
+const        EBML_TRACK_ENTRY = 0xae;
+const        EBML_TRACK_TYPE  = 0x83;
+export const EBML_CLUSTER     = 0x1f43b675;
+export const WEBM_MAX_STEPS   = 64;
+export const WEBM_MAX_READ    = 64 * 1024;
+
+export type WebmResult = "not-webm" | "audio" | "video" | "unknown";
+
+export function ebml_vint(buf: Uint8Array, pos: number, limit: number, keep_marker: boolean): { value: number; next: number; unknown: boolean } | null {
   if (pos >= limit) {
     return null;
   }
@@ -364,93 +392,135 @@ function ebml_vint(buf: Uint8Array, pos: number, limit: number, keep_marker: boo
   return { value, next: pos + len, unknown };
 }
 
-export function webm_kind(buf: Uint8Array): "audio" | "video" | null {
+export function ebml_is_webm(buf: Uint8Array): { ok: true; next: number } | { ok: false } {
   const ebml_id = ebml_vint(buf, 0, buf.length, true);
-  if (ebml_id === null || ebml_id.value !== 0x1a45dfa3) {
-    return null;
+  if (ebml_id === null || ebml_id.value !== EBML_ID) {
+    return { ok: false };
   }
   const ebml_size = ebml_vint(buf, ebml_id.next, buf.length, false);
   if (ebml_size === null || ebml_size.unknown) {
-    return null;
+    return { ok: false };
   }
-  let pos = ebml_size.next + ebml_size.value;
-  let seg_end = 0;
-  while (pos < buf.length) {
+  const end = ebml_size.next + ebml_size.value;
+  if (end > buf.length) {
+    return { ok: false };
+  }
+  let doc: string | null = null;
+  let pos = ebml_size.next;
+  while (pos < end) {
+    const cid = ebml_vint(buf, pos, end, true);
+    const csize = cid === null ? null : ebml_vint(buf, cid.next, end, false);
+    if (cid === null || csize === null || csize.unknown || csize.next + csize.value > end) {
+      return { ok: false };
+    }
+    if (cid.value === EBML_DOCTYPE) {
+      let d_end = csize.next + csize.value;
+      while (d_end > csize.next && buf[d_end - 1] === 0) {
+        d_end -= 1;
+      }
+      doc = String.fromCharCode(...buf.subarray(csize.next, d_end));
+    }
+    pos = csize.next + csize.value;
+  }
+  return doc === "webm" ? { ok: true, next: end } : { ok: false };
+}
+
+export function ebml_tracks_kind(buf: Uint8Array, start: number, end: number, complete_outer: boolean): "audio" | "video" | "unknown" {
+  let complete = complete_outer;
+  let has_video = false;
+  let has_audio = false;
+  let tpos = start;
+  while (tpos < end) {
+    const tid = ebml_vint(buf, tpos, end, true);
+    const tsize = tid === null ? null : ebml_vint(buf, tid.next, end, false);
+    if (tid === null || tsize === null || tsize.unknown || tsize.next + tsize.value > end) {
+      complete = false;
+      break;
+    }
+    const entry_end = tsize.next + tsize.value;
+    if (tid.value === EBML_TRACK_ENTRY) {
+      let epos = tsize.next;
+      let saw_type = false;
+      while (epos < entry_end) {
+        const fid = ebml_vint(buf, epos, entry_end, true);
+        const fsize = fid === null ? null : ebml_vint(buf, fid.next, entry_end, false);
+        if (fid === null || fsize === null || fsize.unknown || fsize.next + fsize.value > entry_end) {
+          complete = false;
+          break;
+        }
+        if (fid.value === EBML_TRACK_TYPE) {
+          if (fsize.value < 1 || fsize.value > 4) {
+            complete = false;
+          } else {
+            saw_type = true;
+            let tt = 0;
+            for (let k = 0; k < fsize.value; k++) {
+              tt = tt * 256 + buf[fsize.next + k];
+            }
+            if (tt === 1) {
+              has_video = true;
+            } else if (tt === 2) {
+              has_audio = true;
+            }
+          }
+        }
+        epos = fsize.next + fsize.value;
+      }
+      if (!saw_type) {
+        complete = false;
+      }
+    }
+    tpos = entry_end;
+  }
+  return has_video ? "video" : has_audio && complete ? "audio" : "unknown";
+}
+
+function webm_classify(buf: Uint8Array): WebmResult {
+  const hdr = ebml_is_webm(buf);
+  if (!hdr.ok) {
+    return "not-webm";
+  }
+  let pos = hdr.next;
+  let seg_end = -1;
+  let steps = 0;
+  while (pos < buf.length && steps < WEBM_MAX_STEPS) {
+    steps += 1;
     const id = ebml_vint(buf, pos, buf.length, true);
     const size = id === null ? null : ebml_vint(buf, id.next, buf.length, false);
     if (id === null || size === null) {
-      return null;
+      return "unknown";
     }
-    if (id.value === 0x18538067) {
+    if (id.value === EBML_SEGMENT) {
       pos = size.next;
       seg_end = size.unknown ? buf.length : Math.min(buf.length, size.next + size.value);
       break;
     }
     if (size.unknown) {
-      return null;
+      return "unknown";
     }
     pos = size.next + size.value;
   }
-  if (seg_end === 0) {
-    return null;
+  if (seg_end < 0) {
+    return "unknown";
   }
-  while (pos < seg_end) {
+  while (pos < seg_end && steps < WEBM_MAX_STEPS) {
+    steps += 1;
     const id = ebml_vint(buf, pos, seg_end, true);
     const size = id === null ? null : ebml_vint(buf, id.next, seg_end, false);
     if (id === null || size === null) {
-      return null;
+      return "unknown";
     }
-    if (id.value === 0x1654ae6b) {
-      const complete = !size.unknown && size.next + size.value <= buf.length;
+    if (id.value === EBML_TRACKS) {
+      const complete = !size.unknown && size.next + size.value <= seg_end;
       const tracks_end = size.unknown ? seg_end : Math.min(seg_end, size.next + size.value);
-      let tpos = size.next;
-      let has_video = false;
-      let has_audio = false;
-      while (tpos < tracks_end) {
-        const tid = ebml_vint(buf, tpos, tracks_end, true);
-        const tsize = tid === null ? null : ebml_vint(buf, tid.next, tracks_end, false);
-        if (tid === null || tsize === null) {
-          break;
-        }
-        const entry_end = tsize.unknown ? tracks_end : Math.min(tracks_end, tsize.next + tsize.value);
-        if (tid.value === 0xae) {
-          let epos = tsize.next;
-          while (epos < entry_end) {
-            const fid = ebml_vint(buf, epos, entry_end, true);
-            const fsize = fid === null ? null : ebml_vint(buf, fid.next, entry_end, false);
-            if (fid === null || fsize === null) {
-              break;
-            }
-            if (fid.value === 0x83 && !fsize.unknown && fsize.value >= 1 && fsize.value <= 4 && fsize.next + fsize.value <= entry_end) {
-              let tt = 0;
-              for (let k = 0; k < fsize.value; k++) {
-                tt = tt * 256 + buf[fsize.next + k];
-              }
-              if (tt === 1) {
-                has_video = true;
-              } else if (tt === 2) {
-                has_audio = true;
-              }
-            }
-            if (fsize.unknown) {
-              break;
-            }
-            epos = fsize.next + fsize.value;
-          }
-        }
-        if (tsize.unknown) {
-          break;
-        }
-        tpos = tsize.next + tsize.value;
-      }
-      return has_video ? "video" : has_audio && complete ? "audio" : null;
+      return ebml_tracks_kind(buf, size.next, tracks_end, complete);
     }
-    if (id.value === 0x1f43b675 || size.unknown) {
-      return null;
+    if (id.value === EBML_CLUSTER || size.unknown) {
+      return "unknown";
     }
     pos = size.next + size.value;
   }
-  return null;
+  return "unknown";
 }
 
 function mime_kind(type: string): Modality | null {
@@ -458,7 +528,7 @@ function mime_kind(type: string): Modality | null {
 }
 
 export function media_detect(head: Uint8Array, file: string): MediaInfo | null {
-  const text = String.fromCharCode(...head.subarray(0, 128));
+  const text = String.fromCharCode(...head.subarray(0, DETECT_PREFIX));
   const dot = file.lastIndexOf(".");
   const ext = dot < 0 ? "" : file.slice(dot + 1).toLowerCase();
   if (text.startsWith("%PDF-")) {
@@ -473,12 +543,12 @@ export function media_detect(head: Uint8Array, file: string): MediaInfo | null {
   if (text.startsWith("fLaC")) {
     return { kind: "audio", type: "audio/flac", ext: "flac" };
   }
-  if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3 && text.toLowerCase().includes("webm")) {
-    const kind = webm_kind(head);
-    if (kind === "audio" || (kind === null && ext === "weba")) {
-      return { kind: "audio", type: "audio/webm", ext: "webm" };
+  if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
+    const kind = webm_classify(head);
+    if (kind === "not-webm") {
+      return null;
     }
-    return { kind: "video", type: "video/webm", ext: "webm" };
+    return kind === "audio" ? { kind: "audio", type: "audio/webm", ext: "webm" } : { kind: "video", type: "video/webm", ext: "webm" };
   }
   if (head.length >= 12 && text.slice(4, 8) === "ftyp") {
     const brand = text.slice(8, 12);
@@ -525,7 +595,12 @@ export function media_unsupported(kind: Modality, type: string, accept: string[]
 }
 
 export function bytes_label(n: number): string {
-  return n >= 2 ** 20 ? (n / 2 ** 20).toFixed(1) + " MB" : n >= 1024 ? (n / 1024).toFixed(1) + " KB" : n + " B";
+  return n >= 2 ** 20 ? (n / 2 ** 20).toFixed(1) + " MiB" : n >= 1024 ? (n / 1024).toFixed(1) + " KiB" : n + " B";
+}
+
+export function bytes_over(actual: number, limit: number): string {
+  const a = bytes_label(actual);
+  return a === bytes_label(limit) ? a + " (" + actual.toLocaleString("en-US") + " bytes)" : a;
 }
 
 export const MEDIA = Md.MEDIA;

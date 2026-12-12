@@ -13,7 +13,8 @@ import * as Names from "./Names.ts";
 import { Pick } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import type { Timer } from "./Timer.ts";
-import { HEAD, image_kind, LINES, MEDIA, MEDIA_HEAD, media_by_ext, media_by_type, media_ext, media_name, STORED, TOKEN, webm_kind, type Aside, type Pending } from "./View.ts";
+import { webm_file } from "./Media.ts";
+import { HEAD, image_kind, LINES, MEDIA, media_by_ext, media_by_type, media_ext, media_name, STORED, TOKEN, type Aside, type Pending } from "./View.ts";
 import { move_over, write_whole } from "./Write.ts";
 
 export type Root = Msg & { i: number; size: number; date: string };
@@ -662,28 +663,31 @@ export namespace Memory {
       if (base_info === undefined) {
         continue;
       }
+      const qname = query === "" ? "" : media_name(new URLSearchParams(query).get("name") ?? "");
       const file = stored(base);
-      if (file === null || seen.has(file)) {
+      if (file === null) {
+        if (seen.has(base)) {
+          continue;
+        }
+        seen.add(base);
+        const name = qname || label.trim() || basename(base);
+        out.push({ path: base, name, type: base_info.type, kind: base_info.kind, missing: true });
+        continue;
+      }
+      if (seen.has(file)) {
         continue;
       }
       seen.add(file);
       let info = base_info;
       if (ext === "webm" || ext === "weba") {
-        let fd: number | null = null;
-        try {
-          fd = fs.openSync(file, "r");
-          const buf = Buffer.alloc(MEDIA_HEAD);
-          const got = webm_kind(buf.subarray(0, fs.readSync(fd, buf, 0, MEDIA_HEAD, 0)));
-          if (got !== null) {
-            info = media_by_type(got === "audio" ? "audio/webm" : "video/webm") ?? base_info;
-          }
-        } catch {} finally {
-          if (fd !== null) {
-            try { fs.closeSync(fd); } catch {}
-          }
+        const got = webm_file(file);
+        if (got === "not-webm") {
+          continue;
+        }
+        if (got !== "unreadable") {
+          info = media_by_type(got === "audio" ? "audio/webm" : "video/webm") ?? base_info;
         }
       }
-      const qname = query === "" ? "" : media_name(new URLSearchParams(query).get("name") ?? "");
       const name = qname || label.trim() || basename(file);
       out.push({ path: file, name, type: info.type, kind: info.kind });
     }

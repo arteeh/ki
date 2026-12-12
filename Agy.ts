@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import type { Subprocess } from "bun";
 import { AskAI, type Ask, type Block, type End, type Event, type Img, type Media, type Say, type Try } from "./AskAI.ts";
@@ -8,7 +7,8 @@ import { Harness } from "./Harness.ts";
 import { AGY_ITEM_MAX, Limit } from "./Limit.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Pick, type Listed, type Modality } from "./Pick.ts";
-import { agy_media, bytes_label, live_push, media_by_type, type Live } from "./View.ts";
+import { read_media_file } from "./Media.ts";
+import { agy_media, bytes_label, bytes_over, live_push, media_resolve, type Live } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_why } from "./Err.ts";
 import { get, list, rec, str, text_of } from "./Json.ts";
@@ -43,7 +43,6 @@ const HANDS = new Map<string, { route: string; hand: Hand }>();
 const PRELOADED = new Map<string, { route: string; listed: boolean }>();
 
 class Preload extends Error {}
-const MEDIA_CHUNK = 256 * 1024;
 
 // how long the tool's result waits for agy to queue that prompt, so the
 // model sees the images before it answers
@@ -246,55 +245,19 @@ export namespace Agy {
     return agy_media(Agy.modalities(model)).map((m) => m.type);
   }
 
-  export async function read_media(m: Media): Promise<{ ok: true; data: string } | { ok: false; error: string; oversized?: boolean; size?: number }> {
-    let fh: fsp.FileHandle | null = null;
-    try {
-      const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
-      fh = await fsp.open(m.path, flags);
-      const st = await fh.stat();
-      if (!st.isFile() || st.size <= 0) {
-        return { ok: false, error: m.name + ": empty or unreadable media file." };
-      }
-      if (st.size > AGY_ITEM_MAX) {
-        return { ok: false, oversized: true, size: st.size, error: m.name + " is " + bytes_label(st.size) + ", over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit." };
-      }
-      const chunks: Buffer[] = [];
-      let total = 0;
-      const buf = Buffer.allocUnsafe(MEDIA_CHUNK);
-      for (;;) {
-        const { bytesRead } = await fh.read(buf, 0, buf.length, null);
-        if (bytesRead === 0) {
-          break;
-        }
-        total += bytesRead;
-        if (total > AGY_ITEM_MAX) {
-          return { ok: false, oversized: true, error: m.name + " is over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit." };
-        }
-        chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
-      }
-      if (total === 0) {
-        return { ok: false, error: m.name + ": empty media file." };
-      }
-      const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
-      return { ok: true, data: raw.toString("base64") };
-    } catch (err) {
-      return { ok: false, error: m.name + ": " + err_why(err) };
-    } finally {
-      await fh?.close().catch(() => {});
-    }
-  }
-
   export async function encode(
     blocks: Block[],
     modalities: readonly Modality[],
     next_id: () => string,
     mode: "prompt" | "tool" | "strict" = "prompt",
+    signal?: AbortSignal,
   ): Promise<{ parts: unknown[]; imgs: Img[]; media: Media[]; notes: string[]; error?: string }> {
     const parts: unknown[] = [];
     const imgs: Img[] = [];
     const media: Media[] = [];
     const all_notes: string[] = [];
     const seen = new Set<string>();
+    const accept = agy_media(modalities).map((s) => s.type);
     const fail = (error: string) => ({ parts: [], imgs: [], media: [], notes: [], error });
     for (const b of blocks) {
       const notes: string[] = [];
@@ -306,27 +269,30 @@ export namespace Agy {
         const raw = b64_bytes(img.data);
         if (raw > AGY_ITEM_MAX) {
           if (mode === "strict") {
-            return fail("An image is " + bytes_label(raw) + ", over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit.");
+            return fail("An image is " + bytes_over(raw, AGY_ITEM_MAX) + ", over google-sub's " + bytes_label(AGY_ITEM_MAX) + " per-item limit.");
           }
-          notes.push("[An image (" + bytes_label(raw) + ") was not attached because it exceeds google-sub's " + bytes_label(AGY_ITEM_MAX) + " inline limit.]");
+          notes.push("[An image (" + bytes_over(raw, AGY_ITEM_MAX) + ") was not attached because it exceeds google-sub's " + bytes_label(AGY_ITEM_MAX) + " inline limit.]");
           continue;
         }
         imgs.push(img);
         parts.push({ type: "image", mimeType: img.type, data: img.data });
       }
       for (const m of b.media ?? []) {
-        const spec = media_by_type(m.type);
-        if (spec?.agy !== true || !modalities.includes(spec.kind) || seen.has(m.path)) {
+        if (m.missing === true || seen.has(m.path)) {
           continue;
         }
-        const got = await Agy.read_media(m);
+        const spec = media_resolve(m.type, accept);
+        if (spec === undefined) {
+          continue;
+        }
+        const got = await read_media_file(m, { max_bytes: AGY_ITEM_MAX, vendor: "google-sub", signal });
         if (!got.ok) {
           if (mode === "strict") {
             return fail(got.error);
           }
-          if (got.oversized) {
+          if (got.reason === "oversized") {
             seen.add(m.path);
-            const size = got.size === undefined ? "" : " (" + bytes_label(got.size) + ")";
+            const size = got.size === undefined ? "" : " (" + bytes_over(got.size, AGY_ITEM_MAX) + ")";
             notes.push("[" + m.name + size + " was not attached because it exceeds google-sub's " + bytes_label(AGY_ITEM_MAX) + " inline limit; use download to fetch it to a device.]");
           }
           continue;
@@ -599,10 +565,8 @@ export namespace Agy {
       stop();
     }
     const modalities = Agy.modalities(ask.model);
-    const eligible = (m: Media) => {
-      const spec = media_by_type(m.type);
-      return spec?.agy === true && modalities.includes(spec.kind);
-    };
+    const accept = agy_media(modalities).map((s) => s.type);
+    const eligible = (m: Media) => m.missing !== true && media_resolve(m.type, accept) !== undefined;
     const max = Math.max(0, blocks.length - 1);
     const img = blocks.findIndex((b) => (b.imgs?.length ?? 0) > 0 || (b.media ?? []).some(eligible));
     const split = img < 0 ? max : Math.min(img, max);
@@ -611,7 +575,7 @@ export namespace Agy {
     const system = prefix === "" ? OpenAI.system(ask) : OpenAI.system(ask) + "\n\n" + prefix;
     let media_seq = 0;
     const next_id = () => "m" + (++media_seq);
-    const init_encoded = await Agy.encode(tail, modalities, next_id, "prompt");
+    const init_encoded = await Agy.encode(tail, modalities, next_id, "prompt", signal);
     const key = crypto.randomUUID();
     let s: Session | null = null;
     try {
@@ -719,7 +683,7 @@ export namespace Agy {
               break;
             }
             t.steered_at = ask.context?.at() ?? t.step_at;
-            const enc = await Agy.encode([{ text: say.text, mark: false, imgs: say.imgs, media: say.media }], modalities, next_id, "prompt");
+            const enc = await Agy.encode([{ text: say.text, mark: false, imgs: say.imgs, media: say.media }], modalities, next_id, "prompt", signal);
             if (closed || why !== null) {
               break;
             }
@@ -773,7 +737,7 @@ export namespace Agy {
         if (imgs.length === 0 && ok_media.length === 0) {
           return null;
         }
-        const enc = await Agy.encode([{ text: "", mark: false, imgs, media: ok_media }], modalities, next_id, strict ? "strict" : "tool");
+        const enc = await Agy.encode([{ text: "", mark: false, imgs, media: ok_media }], modalities, next_id, strict ? "strict" : "tool", call_signal);
         if (enc.error !== undefined) {
           return { error: enc.error };
         }
