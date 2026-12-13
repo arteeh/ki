@@ -174,8 +174,8 @@ const BODIES     = ["say", "import", "voice"];
 
 const PAIR       = 200;
 
-const PAGE_CSP   = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-same-origin allow-popups";
-const PAGE_BASE  = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>:root { color-scheme: light dark; } body { margin: 10px 12px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color: #111111; background: #ffffff; } a { color: inherit; } @media (prefers-color-scheme: dark) { body { color: #e3e3e6; background: #171719; } }</style>\n`;
+const PAGE_CSP   = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-popups";
+const PAGE_BASE  = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>:root { color-scheme: light dark; } body { margin: 10px 12px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color: #111111; background: #ffffff; } a { color: inherit; } @media (prefers-color-scheme: dark) { body { color: #e3e3e6; background: #171719; } }</style><script>(()=>{if(parent===window)return;let h=-1;const send=()=>{const r=document.documentElement;if(!r)return;const b=r.getBoundingClientRect().height,n=Math.ceil(b===0&&innerHeight===0?r.scrollHeight:b);if(n===h)return;h=n;parent.postMessage({ki_page:true,height:n},"*")};const watch=()=>{if(typeof ResizeObserver==="function"){const o=new ResizeObserver(send);o.observe(document.documentElement);if(document.body)o.observe(document.body)}send()};document.readyState==="loading"?addEventListener("DOMContentLoaded",watch):watch();addEventListener("load",send)})()</script>\n`;
 
 const READ       = 2 ** 20;
 
@@ -3324,6 +3324,7 @@ namespace Main {
       headers["content-security-policy"] = "default-src 'none'; sandbox";
     }
     if (type === "text/html") {
+      headers["cache-control"] = "private, no-cache";
       headers["content-security-policy"] = PAGE_CSP;
       return new Response(stream_after(new TextEncoder().encode(PAGE_BASE), Bun.file(file).stream()), { headers });
     }

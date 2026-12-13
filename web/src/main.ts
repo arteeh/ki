@@ -1117,24 +1117,23 @@ function models(): void {
   });
 }
 
-const FRAMED = new WeakSet<HTMLIFrameElement>();
+const PAGE_MAX = 100_000;
 
-function frames(all = false): void {
+window.addEventListener("message", (e: MessageEvent) => {
+  if (e.origin !== "null" || e.source === null) {
+    return;
+  }
+  const d: unknown = e.data;
+  if (typeof d !== "object" || d === null || !("ki_page" in d) || d.ki_page !== true || !("height" in d) || typeof d.height !== "number" || !Number.isFinite(d.height) || d.height < 0) {
+    return;
+  }
   for (const f of document.querySelectorAll<HTMLIFrameElement>("#log iframe.page")) {
-    const fit = () => {
-      const root = f.contentDocument?.documentElement;
-      if (root !== undefined && f.contentDocument?.URL !== "about:blank") {
-        f.style.height = Math.ceil(root.getBoundingClientRect().height) + 2 + "px";
-      }
-    };
-    if (!FRAMED.has(f)) {
-      FRAMED.add(f);
-      f.addEventListener("load", fit);
-    } else if (all) {
-      fit();
+    if (f.contentWindow === e.source) {
+      f.style.height = Math.ceil(Math.min(d.height, PAGE_MAX)) + 2 + "px";
+      return;
     }
   }
-}
+});
 
 // where the reader is: the innermost block under the header's bottom
 // edge, and how far down it that edge falls, a share of its height
@@ -1165,7 +1164,6 @@ function spot(): Spot | null {
 // keeps scrollTop (#log has overflow-anchor: none), so the reader's spot
 // goes back under the header (#127); at the end, keep sticks to it
 function resized(): void {
-  frames(true);
   const at = SCROLL.at;
   const turned = innerWidth !== SCROLL.wide;
   SCROLL.wide = innerWidth;
@@ -1827,7 +1825,7 @@ function lazy_open(el: HTMLDetailsElement): void {
 }
 
 // the user's own: an opened row stays open while it is the same call's;
-// a shown page keeps the height it was given on loading (frames)
+// a shown page keeps the height it posted
 function attrs_set(was: Element, now: Element): void {
   const mine = (a: Attr) => (a.name === "open" && was.getAttribute("data-of") === now.getAttribute("data-of")) || (a.name === "style" && was.matches("iframe.page"));
   for (const a of [...was.attributes].filter((a) => !mine(a) && !now.hasAttribute(a.name))) {
@@ -1960,7 +1958,6 @@ function paint(): void {
   markup($("#log .tail"), View.view_tail(v).map(Html.row_html), spares === null ? null : []);
   Box.box_sizes($("#log .tail"));
   $("#log").classList.toggle("still", v.on !== v.agent);
-  frames();
   models();
   pick_place();
   const back = RENEW.back === null ? null : document.querySelector<HTMLElement>(`#log [data-a="${RENEW.back.a}"]`);
