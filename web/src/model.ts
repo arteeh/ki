@@ -667,12 +667,11 @@ async function load_object(src: string, signal: AbortSignal): Promise<THREE.Obje
       geo.computeVertexNormals();
     }
     const has_colors = geo.hasAttribute("color");
-    const mat = new THREE.MeshStandardMaterial({
-      color: has_colors ? 0xffffff : 0xa4acb8,
-      roughness: 0.62,
-      metalness: 0.1,
-      vertexColors: has_colors,
-    });
+    const mat = new THREE.MeshStandardMaterial(
+      has_colors
+        ? { color: 0xffffff, roughness: 0.62, metalness: 0.1, vertexColors: true }
+        : { color: 0x565e6b, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.25 },
+    );
     return new THREE.Mesh(geo, mat);
   }
   throw new Error("Unsupported 3D model format.");
