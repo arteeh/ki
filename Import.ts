@@ -20,8 +20,7 @@ type Said = { kind: Kind; text: string; date: string; id?: string };
 
 type Slot = { m: Said; echo: Said | null; open: boolean };
 
-// sizes: its pages', all of it and its result alone (Part)
-type Head = { kind: Kind; date: string; call?: string; sizes: Record<Part, number[]>; n: number };
+type Head = { kind: Kind; date: string; call?: string; n: number };
 
 export type Form = "log" | "msgs";
 
@@ -32,7 +31,7 @@ export type Done = Record<string, string>;
 
 export type Want = { off: string[]; since: string; tools: boolean };
 
-export type Plan = { sessions: Session[]; picked: Session[]; msgs: number; first: string; sizes: number[] };
+export type Plan = { sessions: Session[]; picked: Session[]; msgs: number; first: string };
 
 type Node = { bytes: number; depth: number };
 
@@ -93,8 +92,7 @@ export function import_file(path: string): boolean {
 export async function import_session(file: Blob, form: Form, app = "", where = ""): Promise<Session | null> {
   const s: Session = { app, form, where, start: "", file, heads: [] };
   for await (const m of import_read(s)) {
-    const sizes = { all: msg_pages(m, "all").map(import_size), result: m.call === undefined ? [] : msg_pages(m, "result").map(import_size) };
-    s.heads.push({ kind: m.kind, date: m.date, ...(m.call === undefined ? {} : { call: m.call }), sizes, n: s.heads.length });
+    s.heads.push({ kind: m.kind, date: m.date, ...(m.call === undefined ? {} : { call: m.call }), n: s.heads.length });
   }
   s.start = s.heads[0]?.call ?? s.heads[0]?.date ?? "";
   return s.heads.length > 0 ? s : null;
@@ -162,8 +160,8 @@ export function import_plan(sessions: Session[], want: Want, done: Done): Plan {
   const shown  = import_pick(all, want, {});
   const picked = shown.filter((s) => !want.off.includes(import_id(s)));
   const first  = all.map((s) => s.heads[0].date).sort()[0] ?? "";
-  const sizes  = picked.flatMap((s) => [import_size(import_note(s)), ...s.heads.flatMap((m) => m.sizes[import_part(m, s.last) ?? "all"])]);
-  return { sessions: shown, picked, msgs: sizes.length - picked.length, first: first.slice(0, 10), sizes };
+  const msgs   = picked.reduce((n, s) => n + s.heads.length, 0);
+  return { sessions: shown, picked, msgs, first: first.slice(0, 10) };
 }
 
 export function import_new(m: { date?: string }, last: string | undefined): boolean {
@@ -245,10 +243,6 @@ export function import_guess(a: number, sizes: number[], node: number): number[]
     nodes = Array.from({ length: Math.floor((i + nodes.length) / 2) - from }, (_, j) => node_merge(line(2 * (from + j) - i), line(2 * (from + j) + 1 - i)));
   }
   return usd;
-}
-
-function import_size(m: { kind: Kind; text: string }): number {
-  return new TextEncoder().encode(m.kind + ": " + m.text).length;
 }
 
 export function import_count(n: number, what: string): string {

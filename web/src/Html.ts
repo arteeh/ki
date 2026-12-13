@@ -696,7 +696,7 @@ function span_html(s: Md.Span, linked: boolean, glued: [boolean, boolean], cmds:
       return kind === "image" ? `<a class="media" href="${k}" target="_blank"><img src="${k}" alt="${esc(s.x)}"${title} loading="lazy"></a>`
         : kind === "video" ? `<video class="media" src="${k}"${title} controls preload="${pre}"></video>`
         : kind === "audio" ? `<audio class="media" src="${k}"${title} controls preload="${pre}"></audio>`
-        : kind === "html" ? `<iframe class="media page" src="${k}" title="${esc(s.t || s.x)}" sandbox="allow-scripts allow-popups" loading="lazy"></iframe>`
+        : kind === "html" ? `<iframe class="media page" src="${esc(s.k + (s.k.includes("?") ? "&" : "?") + "page=1")}" title="${esc(s.t || s.x)}" sandbox="allow-scripts allow-popups" loading="lazy"></iframe>`
         : kind === "model" ? model_html(s.k, s.x, s.t)
         : store !== null ? chip_html(s.k, s.x, store)
         : `<a href="${k}"${title} target="_blank" rel="noopener">${esc(s.x || s.k)}</a>`;

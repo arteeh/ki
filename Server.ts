@@ -175,7 +175,7 @@ const BODIES     = ["say", "import", "voice"];
 const PAIR       = 200;
 
 const PAGE_CSP   = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-popups";
-const PAGE_BASE  = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>:root { color-scheme: light dark; } body { margin: 10px 12px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color: #111111; background: #ffffff; } a { color: inherit; } @media (prefers-color-scheme: dark) { body { color: #e3e3e6; background: #171719; } }</style><script>(()=>{if(parent===window)return;let h=-1;const send=()=>{const r=document.documentElement;if(!r)return;const b=r.getBoundingClientRect().height,n=Math.ceil(b===0&&innerHeight===0?r.scrollHeight:b);if(n===h)return;h=n;parent.postMessage({ki_page:true,height:n},"*")};const watch=()=>{if(typeof ResizeObserver==="function"){const o=new ResizeObserver(send);o.observe(document.documentElement);if(document.body)o.observe(document.body)}send()};document.readyState==="loading"?addEventListener("DOMContentLoaded",watch):watch();addEventListener("load",send)})()</script>\n`;
+const PAGE_BASE  = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>:root { color-scheme: light dark; } body { margin: 10px 12px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color: #111111; background: #ffffff; } a { color: inherit; } @media (prefers-color-scheme: dark) { body { color: #e3e3e6; background: #171719; } }</style><script>(()=>{const w=window,p=w.parent;if(p===w)return;const post=p.postMessage.bind(p),d=document,RO=w.ResizeObserver,MO=w.MutationObserver,raf=w.requestAnimationFrame.bind(w),cs=w.getComputedStyle.bind(w),ceil=Math.ceil,max=Math.max,min=Math.min,now=Date.now,seen=new Set(),clip=/^(hidden|clip|scroll|auto)$/;let h=-1,lastW=w.innerWidth,lastAt=0,burst=0,queued=false;const reset=()=>{seen.clear();burst=0};const measure=(r)=>{const b=r.getBoundingClientRect().height,sh=r.scrollHeight,ih=w.innerHeight;if(sh>ih)return max(b,sh);if(b<sh){let mb=b;const body=d.body;if(body){const sy=w.scrollY||0,st=[];for(let c=body.firstElementChild;c;c=c.nextElementSibling)st.push(c);while(st.length){const el=st.pop(),s=cs(el);if(s.display==="none")continue;const bt=el.getBoundingClientRect().bottom+sy;if(bt>mb)mb=bt;if(!clip.test(s.overflowY)){for(let c=el.firstElementChild;c;c=c.nextElementSibling)st.push(c)}}}return min(sh,max(b,mb))}return b};const send=()=>{const r=d.documentElement;if(!r)return;const n=ceil(measure(r));if(n===h)return;const iw=w.innerWidth,t=now();if(iw!==lastW||t-lastAt>250){lastW=iw;reset()}else if(seen.has(n)||burst>=6)return;seen.add(n);burst++;lastAt=t;h=n;post({ki_page:true,height:n},"*")};const sched=()=>{if(queued)return;queued=true;raf(()=>{queued=false;send()})};const watch=()=>{const r=d.documentElement;if(typeof RO==="function"&&r){const o=new RO(send);o.observe(r);if(d.body)o.observe(d.body)}if(typeof MO==="function"&&r){new MO(sched).observe(r,{subtree:true,childList:true,attributes:true,characterData:true})}send()};for(const ev of["pointerdown","keydown","click","input","change"])w.addEventListener(ev,reset,true);w.addEventListener("transitionend",sched,true);w.addEventListener("animationend",sched,true);d.readyState==="loading"?w.addEventListener("DOMContentLoaded",watch):watch();w.addEventListener("load",send)})()</script>\n`;
 
 const READ       = 2 ** 20;
 
@@ -577,7 +577,9 @@ namespace Chat {
   // the first message the turn tells whole, at a leaf's start, so the
   // view's leaves hold none of what it tells (#252)
   export function from(chat: Chat): number {
-    return Memory.edge(chat.mem, Memory.whole(chat.mem, chat.main.wait[0].id));
+    const e = Memory.edge(chat.mem, Memory.whole(chat.mem, chat.main.wait[0].id));
+    const last = chat.main.wait.findLast((m) => m.note === undefined);
+    return last !== undefined && e >= last.end ? last.id : e;
   }
 
   export async function call(chat: Chat, take: () => Msg[]): Promise<Asked | null> {
@@ -1840,7 +1842,7 @@ namespace Chat {
   export function batch(chat: Chat, { a, b, said, spent }: Kept): Batch {
     const from = Memory.leaf_at(chat.mem, a);
     const to = Memory.leaf_at(chat.mem, b);
-    const sizes = Array.from({ length: Math.max(0, to - from) }, (_, k) => Memory.bytes(Memory.leaf_text(chat.mem, from + k)));
+    const sizes = Memory.leaf_sizes(chat.mem, from, to);
     const micros = Import.import_guess(from, sizes, config.SUMMARY_BYTES);
     const batch = { a, b, said, spent, from, micros, open: micros.map((level) => level.length), left: micros.flat().reduce((x, y) => x + y, 0), all: 0 };
     batch.all = Chat.time(batch);
@@ -2180,7 +2182,7 @@ namespace Chat {
   export function state(chat: Chat): Out {
     const batch = chat.batch;
     const why = chat.mem.hold[1];
-    const importing = batch && { done: batch.all - Chat.time(batch), total: batch.all, why, msgs: batch.b - batch.a, open: batch.open };
+    const importing = batch && { done: batch.all - Chat.time(batch), total: batch.all, why, msgs: batch.micros[0]?.length ?? 0, open: batch.open };
     const timers = chat.mem.timers.map((t) => ({ ...t, text: t.text.length > TIMER_TEXT ? t.text.slice(0, TIMER_TEXT) + "…" : t.text }));
     const off = Tools.off(chat.tools);
     const mcp = [...chat.tools.mcp.all.keys()].map((name) => ({ name, on: !off.includes(name) }));
@@ -3312,7 +3314,7 @@ namespace Main {
     }
     const type = MEDIA.get(file.split(".").pop() ?? "");
     const size = fs.statSync(file).size;
-    const headers: Record<string, string> = { "content-type": type ?? "application/octet-stream", "cache-control": "private, max-age=31536000, immutable", "accept-ranges": "bytes", "x-content-type-options": "nosniff" };
+    const headers: Record<string, string> = { "content-type": type ?? "application/octet-stream", "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" };
     if (type === undefined) {
       const named = media_name(new URL(req.url).searchParams.get("name") ?? "");
       headers["content-disposition"] = named === "" ? "attachment" : Main.disposition(named);
@@ -3329,6 +3331,7 @@ namespace Main {
       headers["content-security-policy"] = PAGE_CSP;
       return new Response(stream_after(new TextEncoder().encode(PAGE_BASE), Bun.file(file).stream()), { headers });
     }
+    headers["accept-ranges"] = "bytes";
     const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get("range") ?? "");
     if (range === null || range[1] + range[2] === "") {
       return new Response(Bun.file(file), { headers });

@@ -34,9 +34,9 @@ export type Pair = { of?: string; tool?: string; result?: number };
 
 type Part = { l: number; i: number };
 
-// a leaf of the tree (#252): an incoming message's page (single), or a
-// stretch of the agent's work from character x of message a's source on,
-// to where the next leaf starts
+// a leaf of the tree (#252): a single message page (team or legacy), or
+// a chunked stretch from character x of message a's source on to where
+// the next leaf starts
 type Leaf = { a: number; x: number; work: boolean };
 
 // a message's source in a leaf of work: its text, and each run of it up
@@ -257,8 +257,7 @@ export namespace Memory {
     }
     mem.grouped = Math.min(mem.grouped, mem.count);
     // what a stop left in no leaf (a run it cut, or a message logged
-    // just before it): its messages from outside each a leaf, the work
-    // around them laid, as the stop ended it
+    // just before it): incoming messages laid first, remaining work closed
     Memory.laid(mem, Array.from({ length: mem.count - mem.grouped }, (_, k) => mem.grouped + k));
     if (mem.grouped < mem.count) {
       Memory.lay(mem, Memory.chunks(mem, mem.grouped, mem.count), mem.count);
@@ -440,6 +439,15 @@ export namespace Memory {
       }
       return out.reverse();
     };
+    const pasted = Md.md_pasted(text);
+    const span_at = (pos: number): [number, number] | null => {
+      let [lo, hi] = [0, pasted.length];
+      while (lo < hi) {
+        const m = (lo + hi) >> 1;
+        [lo, hi] = pasted[m][1] <= pos ? [m + 1, hi] : [lo, m];
+      }
+      return lo < pasted.length && pasted[lo][0] < pos ? [pasted[lo][0], pasted[lo][1]] : null;
+    };
     const edges = at.slice(1);
     const cuts = (n: number): number[] | null => {
       const out: number[] = [];
@@ -507,7 +515,7 @@ export namespace Memory {
               break;
             }
             const at = win_start + hit;
-            if (fits(at + 2) && odd_slashes(at)) {
+            if (fits(at + 2) && odd_slashes(at) && span_at(at + 2) === null) {
               found.push(at + 2);
               break;
             }
@@ -519,7 +527,7 @@ export namespace Memory {
               break;
             }
             const at = win_start + hit;
-            if (fits(at + 2) && odd_slashes(at)) {
+            if (fits(at + 2) && odd_slashes(at) && span_at(at + 2) === null) {
               found.push(at + 2);
               break;
             }
@@ -533,13 +541,13 @@ export namespace Memory {
           }
           const found: number[] = [];
           for (let i = Math.min(p - 2, max_pos - 1); i >= min_pos - 1; i--) {
-            if (/\s/.test(text[i])) {
+            if (/\s/.test(text[i]) && span_at(i + 1) === null) {
               found.push(i + 1);
               break;
             }
           }
           for (let i = Math.max(p - 1, min_pos - 1); i <= max_pos - 1; i++) {
-            if (/\s/.test(text[i])) {
+            if (/\s/.test(text[i]) && span_at(i + 1) === null) {
               found.push(i + 1);
               break;
             }
@@ -547,7 +555,10 @@ export namespace Memory {
           return nearest(found, fits);
         };
         const hard = () => nearest([p, p - 1, p + 1], (x) => fits(x) && !(text.charCodeAt(x) >> 10 === 0x37 && text.charCodeAt(x - 1) >> 10 === 0x36));
-        const cut = nearest(edges, in_range(fl, fh)) ?? nl_cut() ?? esc_cut() ?? ws_cut() ?? hard();
+        const feasible = in_range(fl, fh);
+        const raw_cut = nearest(edges, feasible) ?? nl_cut() ?? esc_cut() ?? ws_cut() ?? hard();
+        const span = raw_cut === undefined ? null : span_at(raw_cut);
+        const cut = span === null ? raw_cut : nearest(span, fits) ?? nearest(span, feasible) ?? raw_cut;
         if (lo > hi || cut === undefined) {
           return null;
         }
@@ -572,16 +583,15 @@ export namespace Memory {
     return leaves;
   }
 
-  // a message of the agent's work as a leaf holds it: as the view would
-  // show it, a zoom by its call alone (its line, #188), a zoom's result
-  // logged apart from its call not at all; its kind and images weigh
-  // nothing. whole: as zoom gives it, another line (the welcome's) the
-  // message it stands for
+  // a message as a chunked leaf holds it: as the view would show it, a
+  // zoom by its call alone (its line, #188), a zoom's result logged apart
+  // from its call not at all; its kind and images weigh nothing. whole:
+  // as zoom gives it, another line (the welcome's) the message it stands for
   export function work(mem: Memory, q: number, whole = false): Source {
     const [a, b] = Memory.pages_of(mem, q);
     const pages = Array.from({ length: b - a }, (_, k) => Memory.at(mem, a + k));
     const m = pages[0];
-    const head = (m.imported && (m.kind === "reply" || m.kind === "tool") ? "ai" : m.kind) + ": ";
+    const head = kind_label(m) + ": ";
     if (m.line !== undefined && (m.kind === "tool" || !whole)) {
       const label = m.line.startsWith(head) ? head.length : 0;
       return { text: m.line, runs: [[label, 0], [m.line.length, m.kind === "tool" ? HALF : 1]] };
@@ -615,13 +625,18 @@ export namespace Memory {
     for (let q = a; q < end.a || (q === end.a && end.x > 0); q = Memory.pages_of(mem, q)[1]) {
       const cut = (q === a && x > 0) || (q === end.a && end.x > 0);
       const text = Memory.work(mem, q, whole && !cut).text;
-      pieces.push(text.slice(q === a ? x : 0, q === end.a ? end.x : text.length));
+      const piece = text.slice(q === a ? x : 0, q === end.a ? end.x : text.length);
+      if (piece !== "") {
+        const m = q === a && x > 0 ? Memory.at(mem, q) : null;
+        const head = m === null ? "" : kind_label(m) + ": ";
+        pieces.push(m !== null && x >= head.length ? kind_label(m) + " (cont.): " + piece : piece);
+      }
     }
-    return pieces.filter((piece) => piece !== "").join("\n");
+    return pieces.join("\n");
   }
 
-  // the message a leaf is, if it is one, whole: an incoming one's page,
-  // or one message of work
+  // the message a leaf is, if it is one, whole: a single-page leaf, or a
+  // chunked leaf covering one whole single-page message
   export function leaf_root(mem: Memory, j: number): Root | null {
     const leaf = Memory.leaf(mem, j);
     if (leaf === undefined) {
@@ -635,6 +650,53 @@ export namespace Memory {
   export function leaf_text(mem: Memory, j: number): string {
     const leaf = Memory.leaf(mem, j);
     return leaf === undefined ? "" : leaf.work ? Memory.worked(mem, j) : Memory.show(Memory.without_lead(Memory.at(mem, leaf.a)));
+  }
+
+  export function leaf_sizes(mem: Memory, from: number, to: number): number[] {
+    const out: number[] = [];
+    let held: { q: number; pb: number; text: string; head_len: number; cont_bytes: number } | null = null;
+    const load = (q: number) => {
+      if (held !== null && held.q === q) {
+        return held;
+      }
+      const [, pb] = Memory.pages_of(mem, q);
+      const label = kind_label(Memory.at(mem, q));
+      held = { q, pb, text: Memory.work(mem, q).text, head_len: label.length + 2, cont_bytes: Memory.bytes(label + " (cont.): ") };
+      return held;
+    };
+    for (let j = from; j < to; j++) {
+      const leaf = Memory.leaf(mem, j);
+      if (leaf === undefined) {
+        out.push(0);
+        continue;
+      }
+      if (!leaf.work) {
+        out.push(Memory.bytes(Memory.show(Memory.without_lead(Memory.at(mem, leaf.a)))));
+        continue;
+      }
+      const { a, x } = leaf;
+      const end = Memory.leaf_end(mem, j);
+      let bytes = 0;
+      let count = 0;
+      for (let q = a; q < end.a || (q === end.a && end.x > 0); ) {
+        const msg = load(q);
+        const lo = q === a ? Math.min(x, msg.text.length) : 0;
+        const hi = q === end.a ? Math.min(end.x, msg.text.length) : msg.text.length;
+        if (lo < hi) {
+          if (count > 0) {
+            bytes += 1;
+          }
+          if (q === a && x > 0 && x >= msg.head_len) {
+            bytes += msg.cont_bytes;
+          }
+          bytes += Memory.bytes(msg.text.slice(lo, hi));
+          count += 1;
+        }
+        q = msg.pb;
+      }
+      out.push(bytes);
+    }
+    return out;
   }
 
   // the pages [a, b) a leaf holds some of
@@ -654,44 +716,7 @@ export namespace Memory {
   }
 
   export function media_in(text: string, stored: (url: string) => string | null): Media[] {
-    const out: Media[] = [];
-    const seen = new Set<string>();
-    for (const [, , label, url] of Md.md_pasted(text)) {
-      const [base, query = ""] = url.split("?");
-      const ext = base.slice(base.lastIndexOf(".") + 1).toLowerCase();
-      const base_info = media_by_ext(ext);
-      if (base_info === undefined) {
-        continue;
-      }
-      const qname = query === "" ? "" : media_name(new URLSearchParams(query).get("name") ?? "");
-      const file = stored(base);
-      if (file === null) {
-        if (seen.has(base)) {
-          continue;
-        }
-        seen.add(base);
-        const name = qname || label.trim() || basename(base);
-        out.push({ path: base, name, type: base_info.type, kind: base_info.kind, missing: true });
-        continue;
-      }
-      if (seen.has(file)) {
-        continue;
-      }
-      seen.add(file);
-      let info = base_info;
-      if (ext === "webm" || ext === "weba") {
-        const got = webm_file(file);
-        if (got === "not-webm") {
-          continue;
-        }
-        if (got !== "unreadable") {
-          info = media_by_type(got === "audio" ? "audio/webm" : "video/webm") ?? base_info;
-        }
-      }
-      const name = qname || label.trim() || basename(file);
-      out.push({ path: file, name, type: info.type, kind: info.kind });
-    }
-    return out;
+    return media_from(Md.md_pasted(text), stored);
   }
 
   export function media(mem: Memory, id: number, stored?: (url: string) => string | null): Media[] {
@@ -708,8 +733,24 @@ export namespace Memory {
     if (leaf === undefined) {
       return [];
     }
-    const text = leaf.work ? Memory.worked(mem, j, true) : Memory.at(mem, leaf.a).text;
-    return Memory.media_in(text, stored ?? ((url) => Memory.stored(mem, url)));
+    const resolve = stored ?? ((url) => Memory.stored(mem, url));
+    if (!leaf.work) {
+      return Memory.media_in(Memory.at(mem, leaf.a).text, resolve);
+    }
+    const { a, x } = leaf;
+    const end = Memory.leaf_end(mem, j);
+    const hits: Array<[number, number, string, string]> = [];
+    for (let q = a; q < end.a || (q === end.a && end.x > 0); q = Memory.pages_of(mem, q)[1]) {
+      const full = Memory.work(mem, q, true).text;
+      const lo = q === a ? x : 0;
+      const hi = q === end.a ? end.x : full.length;
+      for (const hit of Md.md_pasted(full)) {
+        if (hit[0] < hi && hit[1] > lo) {
+          hits.push(hit);
+        }
+      }
+    }
+    return media_from(hits, resolve);
   }
 
   // the leaves that hold all before message i: those that start before it
@@ -964,7 +1005,7 @@ export namespace Memory {
 
   export function show(root: Root): string {
     const pics = (root.images ?? []).map((name) => "\n[image docs/images/" + name + "]");
-    const who  = root.imported && (root.kind === "reply" || root.kind === "tool") ? "ai" : root.kind;
+    const who  = kind_label(root);
     return who + ": " + root.text + pics.join("");
   }
 
@@ -1754,15 +1795,21 @@ export namespace Memory {
     let whole = mem.whole.get(i);
     if (whole === undefined) {
       const root = Memory.leaf_root(mem, i);
-      whole = root !== null && Memory.alone(root) && root.line === undefined && node === Memory.show(root) && !LISTED.test(node);
+      const leaf = Memory.leaf(mem, i);
+      const shown = root === null ? "" : Memory.show(leaf?.work === true ? Memory.without_lead(root) : root);
+      whole = root !== null && Memory.alone(mem, root) && root.line === undefined && node === shown && !LISTED.test(node);
       mem.whole.set(i, whole);
     }
     return whole;
   }
 
   // a message that is all there is to it: no images, not a page of one
-  export function alone(root: Root): boolean {
-    return (root.images ?? []).length === 0 && root.more !== true && root.page !== true;
+  export function alone(mem: Memory, root: Root): boolean {
+    if ((root.images ?? []).length > 0) {
+      return false;
+    }
+    const [pa, pb] = Memory.pages_of(mem, root.i);
+    return pa === root.i && pb === root.i + 1;
   }
 
   // the newest n lines of a memory, oldest first: walking back from its
@@ -1928,7 +1975,7 @@ export namespace Memory {
     if (LISTED.test(shown)) {
       return Memory.line({ l: 0, i: j }, shown, at).replace(/<\/chat>/gi, "<\\/chat>");
     }
-    const whole = Memory.alone(root) && Memory.leaf_root(mem, j)?.i === i;
+    const whole = Memory.alone(mem, root) && Memory.leaf_root(mem, j)?.i === i;
     return (whole ? String(j) : Memory.ref({ l: 0, i: j })) + at + "|" + shown.replace(/<\/chat>/gi, "<\\/chat>");
   }
 
@@ -1995,7 +2042,7 @@ export namespace Memory {
   }
 
   // a leaf whole, as it was summarized (a message a line stands for
-  // whole): an incoming page, or its work, laid or for now
+  // whole): a single-page leaf or a chunked leaf, laid or for now
   export function zoom(mem: Memory, id: number, n: number, at: number, depth = 1): string {
     const now = n === 1 && Number.isInteger(id) && Memory.leaf(mem, id) !== undefined;
     const part = Memory.part(mem, id, n) ?? (now ? { l: 0, i: id } : null);
@@ -2066,7 +2113,6 @@ export namespace Memory {
       }
       return false;
     };
-    const label_of = (m: Root): string => (m.imported && (m.kind === "reply" || m.kind === "tool") ? "ai" : m.kind);
     const footer = (oldest: number) => "\n[output capped at " + CAP + " chars; older matches exist — pass to=" + oldest + " to continue, or narrow pattern/range]";
 
     type WorkMsg = { pb: number; m: Root; body: string | null };
@@ -2191,7 +2237,7 @@ export namespace Memory {
           const m = Memory.at(mem, leaf.a);
           if (!skip(m) && want(m.kind)) {
             const text = Memory.without_lead(m).text;
-            batch.push({ id: j, date: m.date, label: label_of(m), text });
+            batch.push({ id: j, date: m.date, label: kind_label(m), text });
             batch_chars += text.length;
           }
         } else {
@@ -2201,7 +2247,7 @@ export namespace Memory {
             if (msg.body !== null) {
               const { m, body } = msg;
               const cut = (q === leaf.a && leaf.x > 0) || (q === end.a && end.x > 0);
-              const head = label_of(m) + ": ";
+              const head = kind_label(m) + ": ";
               let text: string;
               if (m.line !== undefined && (m.kind === "tool" || cut)) {
                 const label = m.line.startsWith(head) ? head.length : 0;
@@ -2214,7 +2260,7 @@ export namespace Memory {
                 text = start < stop ? body.slice(start, stop) : "";
               }
               if (text !== "" || (body.length === 0 && !cut)) {
-                batch.push({ id: j, date: m.date, label: label_of(m), text });
+                batch.push({ id: j, date: m.date, label: kind_label(m), text });
                 batch_chars += text.length;
               }
             }
@@ -2253,7 +2299,8 @@ export namespace Memory {
 
   export function span_when(mem: Memory, part: Part): string {
     const [a, b] = Memory.span_pages(mem, part);
-    return Memory.when(Memory.at(mem, a).date, a === b ? undefined : Memory.at(mem, b).date);
+    const single = a === b || Memory.pages_of(mem, a)[1] > b;
+    return Memory.when(Memory.at(mem, a).date, single ? undefined : Memory.at(mem, b).date);
   }
 
   export function leaf_date(mem: Memory, j: number): string {
@@ -2323,7 +2370,8 @@ export namespace Memory {
     }
     const [a, b] = Memory.span(part);
     const [x, y] = Memory.span_pages(mem, part);
-    const when = Memory.when(Memory.at(mem, x).date, x === y ? undefined : Memory.at(mem, y).date, true);
+    const single = x === y || Memory.pages_of(mem, x)[1] > y;
+    const when = Memory.when(Memory.at(mem, x).date, single ? undefined : Memory.at(mem, y).date, true);
     const head = [root ? "ROOT #" + i : "LVL" + l + " #" + a + (a === b ? "" : "-" + b), when, Memory.bytes(text) + " B"];
     return { h: head.join(" · "), t: text };
   }
@@ -2620,4 +2668,49 @@ function own_weight(m: Msg): number {
 function job_own(text: string): number {
   const nl = text.indexOf("\n");
   return nl >= 0 ? nl + 1 : text.length;
+}
+
+function kind_label(m: { kind: Kind; imported?: boolean }): string {
+  return m.imported && (m.kind === "reply" || m.kind === "tool") ? "ai" : m.kind;
+}
+
+function media_from(hits: Array<[number, number, string, string]>, stored: (url: string) => string | null): Media[] {
+  const out: Media[] = [];
+  const seen = new Set<string>();
+  for (const [, , label, url] of hits) {
+    const [base, query = ""] = url.split("?");
+    const ext = base.slice(base.lastIndexOf(".") + 1).toLowerCase();
+    const base_info = media_by_ext(ext);
+    if (base_info === undefined) {
+      continue;
+    }
+    const qname = query === "" ? "" : media_name(new URLSearchParams(query).get("name") ?? "");
+    const file = stored(base);
+    if (file === null) {
+      if (seen.has(base)) {
+        continue;
+      }
+      seen.add(base);
+      const name = qname || label.trim() || basename(base);
+      out.push({ path: base, name, type: base_info.type, kind: base_info.kind, missing: true });
+      continue;
+    }
+    if (seen.has(file)) {
+      continue;
+    }
+    seen.add(file);
+    let info = base_info;
+    if (ext === "webm" || ext === "weba") {
+      const got = webm_file(file);
+      if (got === "not-webm") {
+        continue;
+      }
+      if (got !== "unreadable") {
+        info = media_by_type(got === "audio" ? "audio/webm" : "video/webm") ?? base_info;
+      }
+    }
+    const name = qname || label.trim() || basename(file);
+    out.push({ path: file, name, type: info.type, kind: info.kind });
+  }
+  return out;
 }

@@ -1129,7 +1129,16 @@ window.addEventListener("message", (e: MessageEvent) => {
   }
   for (const f of document.querySelectorAll<HTMLIFrameElement>("#log iframe.page")) {
     if (f.contentWindow === e.source) {
+      const line = LOG.getBoundingClientRect().top;
+      const before = f.getBoundingClientRect();
       f.style.height = Math.ceil(Math.min(d.height, PAGE_MAX)) + 2 + "px";
+      if (!LOG.hidden && !SCROLL.end && before.bottom <= line) {
+        const delta = f.getBoundingClientRect().height - before.height;
+        if (delta !== 0) {
+          LOG.scrollTop += delta;
+          SCROLL.y = LOG.scrollTop;
+        }
+      }
       return;
     }
   }
