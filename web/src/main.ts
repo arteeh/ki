@@ -930,12 +930,16 @@ function submit(): void {
   Box.box_set("");
 }
 
-function back(sent: View.Sent, out: View.Answer): void {
+function back(agent: string, sent: View.Sent, out: View.Answer): void {
   if (out.error === undefined) {
     return;
   }
-  if (Box.box_blank()) {
-    Box.box_set(sent.text);
+  if (v.agent === agent) {
+    if (Box.box_blank()) {
+      Box.box_set(sent.text);
+    }
+  } else if ((sessionStorage.getItem(kept("draft." + agent)) ?? "") === "") {
+    sessionStorage.setItem(kept("draft." + agent), sent.text);
   }
   toast(out.error);
 }
@@ -997,11 +1001,12 @@ function upload_answer(xhr: XMLHttpRequest): { url: string } | { error: string }
 }
 
 function act(a: View.Act): void {
+  const agent = v.agent;
   const said = a.$ === "Send" ? a.text.trim() : "";
   SCROLL.end = SCROLL.end || a.$ === "Send";
   P.rows = true;
   for (const msg of View.view_act(v, a)) {
-    View.link_send(v, msg, a.$ === "Send" ? (out) => back(a, out) : undefined, said);
+    View.link_send(v, msg, a.$ === "Send" ? (out) => back(agent, a, out) : undefined, said);
   }
   draw(a.$ === "Send");
 }
@@ -1461,13 +1466,25 @@ function hear_now(msg: View.Server): void {
   P.copy = setTimeout(copy_keep, COPY_AFTER) as unknown as number;
 }
 
-// the link is shut for good: messages it holds go back to the box, before
-// what was typed since, for the user to send again after the reload
+// the link is shut for good: messages it holds go back to each chat's
+// draft, before what was typed since, for the user to send again after the reload
 function unsent_back(): void {
-  const says = UPS.size === 0 ? v.out.filter((p) => p.msg.$ === "say") : [];
+  const says = v.out.filter((p) => p.msg.$ === "say" && (p.msg.agent !== v.agent || UPS.size === 0));
   v.out = v.out.filter((p) => p.msg.$ === "voice" || p.msg.$ === "import" || (p.msg.$ === "say" && !says.includes(p)));
-  if (says.length > 0) {
-    Box.box_set([...says.map((p) => p.said), Box.box_text()].filter((t) => t.trim() !== "").join("\n\n"));
+  const by = new Map<string, string[]>();
+  for (const p of says) {
+    const list = by.get(p.msg.agent) ?? [];
+    list.push(p.said);
+    by.set(p.msg.agent, list);
+  }
+  for (const [agent, texts] of by) {
+    if (agent === v.agent) {
+      Box.box_set([...texts, Box.box_text()].filter((t) => t.trim() !== "").join("\n\n"));
+    } else {
+      const key = kept("draft." + agent);
+      const draft = sessionStorage.getItem(key) ?? "";
+      sessionStorage.setItem(key, [...texts, draft].filter((t) => t.trim() !== "").join("\n\n"));
+    }
   }
 }
 

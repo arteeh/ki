@@ -205,7 +205,7 @@ export type Client =
   | { $: "agent"; name: string; before?: number }
   | { $: "open"; agent: string };
 
-type Post = { msg: Client & { id: string }; ws: WebSocket | null; done: (a: Answer) => void; said: string };
+type Post = { msg: Client & { id: string; agent: string }; ws: WebSocket | null; done: (a: Answer) => void; said: string };
 
 export type Link = {
   open : (query: string) => WebSocket;
@@ -1077,7 +1077,7 @@ export function view_act(v: View, act: Act): Client[] {
       return [{ $: "say", sizes: images.map((b) => b.size), body: () => blob, ...(cmd === undefined ? {} : { cmd }) }];
     }
     case "Move": {
-      const from = v.out.flatMap((p) => (p.msg.$ === "pick" ? [p.msg.to] : [])).at(-1) ?? v.pick;
+      const from = v.out.flatMap((p) => (p.msg.$ === "pick" && p.msg.agent === v.agent ? [p.msg.to] : [])).at(-1) ?? v.pick;
       if (from === null) {
         return [];
       }
@@ -1122,7 +1122,7 @@ export function view_act(v: View, act: Act): Client[] {
       return known === undefined ? [{ $: "agent", name: act.name }] : [];
     }
     case "Plug": {
-      const asked = v.out.flatMap((p) => (p.msg.$ === "mcp" && p.msg.name === act.name ? [p.msg.on] : [])).at(-1);
+      const asked = v.out.flatMap((p) => (p.msg.$ === "mcp" && p.msg.agent === v.agent && p.msg.name === act.name ? [p.msg.on] : [])).at(-1);
       const on = asked ?? v.mcp.find((p) => p.name === act.name)?.on;
       if (on === undefined) {
         const names = v.mcp.map((p) => p.name).join(", ");
@@ -1281,7 +1281,7 @@ export function view_tail(v: View): Row[] {
   const thought = v.thinking === false && (v.live.some((_, k) => thinks(v.live, k)) || (v.live.length === 0 && v.busy && v.wait === "" && thought_last(v))) ? [THINKING] : [];
   const rows = [...thought, ...live_rows(v.live.filter((l) => v.thinking !== false || l.kind !== "mind"), v.busy && v.wait === "")];
   const load = v.importing !== null ? [Cap(progress_show(v.importing))] : [];
-  const said = !v.up ? v.out.flatMap((p) => waits("user", p.said, false)) : [];
+  const said = !v.up ? v.out.flatMap((p) => (p.msg.agent === v.agent ? waits("user", p.said, false) : [])) : [];
   const kept = said.length > 0 ? [...said, Cap(UNSENT)] : [];
   const queued = v.queue.flatMap((q) => waits(q.kind, q.text, true));
   const after = [...queued, ...kept, ...load];
@@ -1769,8 +1769,8 @@ function woken(v: View): boolean {
 }
 
 export function link_send(v: View, msg: Client, done = (a: Answer) => link_note(v, a), said = ""): void {
-  const to = "agent" in msg ? {} : { agent: v.agent };
-  v.out.push({ msg: { id: uuid(), ...msg, ...to }, ws: null, done, said });
+  const agent = "agent" in msg && msg.agent !== undefined && msg.agent !== "" ? msg.agent : v.agent;
+  v.out.push({ msg: { id: uuid(), ...msg, agent }, ws: null, done, said });
   v.flush();
 }
 
