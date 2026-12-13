@@ -96,7 +96,7 @@ export function names_set(team: View.Mate[], here: string, sub: string | null): 
   }
   const own = sub ?? team.find((m) => m.id === here)?.name ?? "";
   to.delete(own);
-  const names = [...new Set([...team.map((m) => m.name), ...subs.map((s) => s.name), own])].filter((n) => n !== "").sort((a, b) => b.length - a.length);
+  const names = [...new Set([...team.map((m) => m.name), ...subs.map((s) => s.name), own])].filter((n) => n !== "").sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
   const cmp = ([a]: [string, string], [b]: [string, string]) => (a < b ? -1 : a > b ? 1 : 0);
   const key = JSON.stringify([[...to].sort(cmp), names, here]);
   const row = JSON.stringify([key, team.map((m): [string, string] => [m.id, m.picture]).sort(cmp)]);

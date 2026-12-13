@@ -106,6 +106,7 @@ type Turn = {
   gist  : number;
   stopped: boolean;
   noted : boolean;
+  failed_at: number | null;
   subs       : Map<string, Sub<Msg>>;
   restarting : Map<string, Promise<void>>;
   gone       : Map<string, string>;
@@ -275,7 +276,7 @@ namespace Chat {
     const pick = Pick.load(mem.pick, config.OFFER, Pick.default_pick(config.OFFER));
     const chat: Chat = {
       id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", asked: false,
-      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, subs: new Map(), restarting: new Map(), gone: new Map(), leader: null,
+      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, failed_at: null, subs: new Map(), restarting: new Map(), gone: new Map(), leader: null,
       talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, cut: defer ? cut : null, resumed_turn: false,
     };
     const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), subs: Chat.subs_of(chat) };
@@ -533,6 +534,7 @@ namespace Chat {
     Tools.hold(chat.tools, chat.who);
     chat.leader = Chat.leader(chat);
     chat.noted = false;
+    chat.failed_at = null;
   }
 
   // Leader mode's block: the newest lines of every other active agent's
@@ -781,7 +783,7 @@ namespace Chat {
   }
 
   export function failed(chat: Chat, why: string): void {
-    Chat.note(chat, "No reply: " + why.replace(/\.$/, "") + ". Send a message to try again.");
+    Chat.note(chat, "No reply: " + why.replace(/\.$/, "") + ". Send a message to try again.", true);
   }
 
   export function limits(chat: Chat): number {
@@ -829,19 +831,22 @@ namespace Chat {
     return true;
   }
 
-  export function note(chat: Chat, text: string): void {
-    Chat.hold(chat, () => Chat.noted(chat, chat.main, text));
+  export function note(chat: Chat, text: string, fail = false): void {
+    Chat.hold(chat, () => Chat.noted(chat, chat.main, text, fail));
   }
 
   // the app's notes are for the chat page only (#223)
-  export function noted(chat: Chat, run: Talk, text: string): void {
-    Chat.behind(chat, run, () => (run === chat.main ? Chat.aside(chat, text) : Chat.sub_aside(chat, run, text, "note")), { kind: "note", text });
+  export function noted(chat: Chat, run: Talk, text: string, fail = false): void {
+    Chat.behind(chat, run, () => (run === chat.main ? Chat.aside(chat, text, "note", fail) : Chat.sub_aside(chat, run, text, "note")), { kind: "note", text });
   }
 
-  export function aside(chat: Chat, text: string, kind: "note" | "mind" = "note"): void {
+  export function aside(chat: Chat, text: string, kind: "note" | "mind" = "note", fail = false): void {
     const at = Memory.note(chat.mem, text, kind);
     if (kind === "note") {
       chat.noted = true;
+      if (fail) {
+        chat.failed_at = at;
+      }
     }
     chat.socks.forEach((sock) => Chat.noted_to(chat, sock, [at]));
   }
@@ -928,7 +933,6 @@ namespace Chat {
     }
     chat.mem.active_at = at;
     Memory.save(chat.mem);
-    Main.team_soon();
   }
 
   export function put(chat: Chat, msg: Log, sent = false): Msg {
@@ -1762,7 +1766,7 @@ namespace Chat {
     const last = Memory.message(chat.mem, k);
     const note = chat.noted ? chat.mem.notes.get(chat.mem.count)?.findLast((a) => a.kind === "note")?.text : undefined;
     if (done && note !== undefined) {
-      if (chat.mem.origin === null) {
+      if (chat.failed_at === chat.mem.count && chat.mem.origin === null) {
         Chat.active(chat);
       }
       return Chat.ring(chat, note, true);
@@ -2955,13 +2959,9 @@ namespace Main {
   }
 
   export function lead_set(chat: Chat, knobs: { leader: boolean; lines: number }): void {
-    const moved = chat.mem.leader !== knobs.leader;
-    if (moved || chat.mem.lines !== knobs.lines) {
+    if (chat.mem.leader !== knobs.leader || chat.mem.lines !== knobs.lines) {
       [chat.mem.leader, chat.mem.lines] = [knobs.leader, knobs.lines];
       Memory.save(chat.mem);
-      if (moved) {
-        Main.team_soon();
-      }
     }
   }
 

@@ -1424,7 +1424,7 @@ function hear_now(msg: View.Server): void {
     faces_sync(v.team);
     copy_keys().filter((k) => !v.team.some((m) => k.slice(COPY.length).split("/")[0] === m.id)).forEach((k) => localStorage.removeItem(k));
     start(v.team);
-    if (location.pathname === "/" && WIDE.matches && v.agent !== home()) {
+    if (location.pathname === "/" && WIDE.matches && !v.team.some((m) => m.id === v.agent && m.archived === 0)) {
       route();
     }
     if (location.pathname === "/settings") {
@@ -1775,11 +1775,15 @@ function markup(el: Element, htmls: string[], spares: Element[] | null = null): 
   }
 }
 
-// an element put in place; moved, a selection in it is too
+// an element put in place; moved, a selection or focus in it is too
 function put(el: Element, kid: Element, at: Element | null): void {
   const sel = getSelection();
   const kept = sel !== null && sel.rangeCount > 0 && kid.isConnected && sel.anchorNode !== null && sel.focusNode !== null && kid.contains(sel.anchorNode) && kid.contains(sel.focusNode) ? [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] as const : null;
+  const focused = kid.isConnected && document.activeElement instanceof HTMLElement && kid.contains(document.activeElement) ? document.activeElement : null;
   el.insertBefore(kid, at);
+  if (focused !== null && document.activeElement !== focused) {
+    focused.focus({ preventScroll: true });
+  }
   if (kept !== null) {
     sel?.setBaseAndExtent(...kept);
   }
@@ -2016,7 +2020,15 @@ function bars(): void {
   }
   const mate = v.team.find((m) => m.id === v.agent);
   BOX.dataset.placeholder = "Message " + (mate?.name ?? "");
-  markup($("#list .rows"), Html.list_html(v.team, WIDE.matches || location.pathname !== "/" ? v.agent : null, v.page?.name ?? null));
+  const list = $("#list .rows");
+  const focused = document.activeElement instanceof HTMLElement && list.contains(document.activeElement) ? document.activeElement.closest<HTMLElement>("[data-go]")?.dataset.go : undefined;
+  markup(list, Html.list_html(v.team, WIDE.matches || location.pathname !== "/" ? v.agent : null, v.page?.name ?? null));
+  if (focused !== undefined) {
+    const again = [...list.querySelectorAll<HTMLElement>("[data-go]")].find((a) => a.dataset.go === focused);
+    if (again !== undefined && document.activeElement !== again) {
+      again.focus({ preventScroll: true });
+    }
+  }
   $("header .who .name").textContent = mate?.name ?? "";
   markup($("header .who .face"), [Html.face_html(mate?.picture ?? "")]);
   const stop = View.view_stoppable(v) && Box.box_blank();
