@@ -1,2 +1,2 @@
-Compaction: compress leaf {id} into one line of at most {limit} bytes (~{words} words). Do not repeat prior <chat> lines or say what <input> answers.
+Compaction: compress leaf {id} into one line <= {limit} bytes. Do not repeat prior <chat> lines or say what <input> answers.
 <input>

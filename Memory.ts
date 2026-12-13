@@ -1535,7 +1535,7 @@ export namespace Memory {
       const node = half.l === 0 ? Memory.node(mem, half) : null;
       return node !== null && Memory.is_whole(mem, half.i, node) ? String(half.i) : Memory.ref(half);
     });
-    const vars = { a: x, b: y, id: String(a), end: String(z), limit: String(config.SUMMARY_BYTES), words: String(Math.round(config.SUMMARY_BYTES / 7.3)) };
+    const vars = { a: x, b: y, id: String(a), end: String(z), limit: String(config.SUMMARY_BYTES) };
     return Prompts.prompt(l === 0 ? "leaf" : "merge", vars) + "\n";
   }
 
