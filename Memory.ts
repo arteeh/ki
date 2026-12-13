@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import { basename } from "node:path";
 import { AskAI, type Again, type Asked, type Block, type Call, type End as Answered, type Event, type Img, type Kind, type Media, type Say } from "./AskAI.ts";
-import { call_parse, tool_name } from "./Call.ts";
+import { call_parse, report_read, tool_name } from "./Call.ts";
 import { CAP, clip_page, text_pages } from "./Clip.ts";
 import * as config from "./Config.ts";
 import { Disk } from "./Disk.ts";
@@ -140,9 +140,9 @@ type Hooks = {
 
 export type Memory = Logs & Chosen & Unlogged & Tree & Hooks;
 
-// a leaf of work's source, at most, in units: a character of the agent's
-// text or a call's input is one, of a tool's result a quarter (#252)
 const LEAF = 4000;
+const USER = 2;
+const HALF = 1 / 2;
 const RESULT = 1 / 4;
 const LEAVES = "/leaves.jsonl";
 
@@ -306,8 +306,6 @@ export namespace Memory {
     return out.reverse();
   }
 
-  // each page of a message from outside the agent's work is a leaf as it
-  // comes, after the work before it, which its coming ends (#252)
   export function laid(mem: Memory, ids: number[]): void {
     const fresh: Leaf[] = [];
     let grouped = mem.grouped;
@@ -319,13 +317,13 @@ export namespace Memory {
       if (!Memory.incoming(root)) {
         continue;
       }
-      if (is_job(root)) {
+      if (root.kind === "team") {
+        fresh.push(...Memory.chunks(mem, grouped, i), { a: i, x: 0, work: false });
+        grouped = i + 1;
+      } else {
         const [, b] = Memory.pages_of(mem, i);
         fresh.push(...Memory.chunks(mem, grouped, i), ...Memory.chunks(mem, i, b));
         grouped = b;
-      } else {
-        fresh.push(...Memory.chunks(mem, grouped, i), { a: i, x: 0, work: false });
-        grouped = i + 1;
       }
     }
     if (fresh.length > 0) {
@@ -583,18 +581,18 @@ export namespace Memory {
     const [a, b] = Memory.pages_of(mem, q);
     const pages = Array.from({ length: b - a }, (_, k) => Memory.at(mem, a + k));
     const m = pages[0];
-    const head = m.kind + ": ";
+    const head = (m.imported && (m.kind === "reply" || m.kind === "tool") ? "ai" : m.kind) + ": ";
     if (m.line !== undefined && (m.kind === "tool" || !whole)) {
       const label = m.line.startsWith(head) ? head.length : 0;
-      return { text: m.line, runs: [[label, 0], [m.line.length, 1]] };
+      return { text: m.line, runs: [[label, 0], [m.line.length, m.kind === "tool" ? HALF : 1]] };
     }
     if (m.kind === "echo" && (tool_name(m.tool ?? "") === "zoom" || tool_name(m.tool ?? "") === "search_memory")) {
       return { text: "", runs: [] };
     }
-    const body = pages.map((p) => p.text).join("");
+    const body = pages.map((p, k) => (k === 0 ? Memory.without_lead(p).text : p.text)).join("");
     const pics = pages.flatMap((p) => p.images ?? []).map((name) => "\n[image docs/images/" + name + "]").join("");
     const own = m.kind === "echo" ? 0 : m.result !== undefined ? m.result + 1 : is_job(m) ? job_own(body) : body.length;
-    return { text: head + body + pics, runs: [[head.length, 0], [head.length + own, 1], [head.length + body.length, RESULT], [head.length + body.length + pics.length, 0]] };
+    return { text: head + body + pics, runs: [[head.length, 0], [head.length + own, own_weight(m)], [head.length + body.length, RESULT], [head.length + body.length + pics.length, 0]] };
   }
 
   // where leaf j ends: where the next one starts (the work after the last
@@ -2077,19 +2075,18 @@ export namespace Memory {
       if (held.at !== null && held.at.q === q) {
         return held.at.msg;
       }
-      const m = Memory.at(mem, q);
+      const [pa, pb] = Memory.pages_of(mem, q);
+      const m = Memory.at(mem, pa);
       const need = !skip(m) && want(m.kind);
-      let pb = q + 1;
-      let prev = m;
-      const parts = need ? [m.text] : null;
-      while (pb < count && prev.more) {
-        prev = Memory.at(mem, pb);
-        if (parts !== null) {
-          parts.push(prev.text);
+      let body: string | null = null;
+      if (need) {
+        const parts = [Memory.without_lead(m).text];
+        for (let k = pa + 1; k < pb; k++) {
+          parts.push(Memory.at(mem, k).text);
         }
-        pb++;
+        body = parts.join("");
       }
-      const msg: WorkMsg = { pb, m, body: parts === null ? null : parts.join("") };
+      const msg: WorkMsg = { pb, m, body };
       if (keep) {
         held.at = { q, msg };
       }
@@ -2204,7 +2201,7 @@ export namespace Memory {
             if (msg.body !== null) {
               const { m, body } = msg;
               const cut = (q === leaf.a && leaf.x > 0) || (q === end.a && end.x > 0);
-              const head = m.kind + ": ";
+              const head = label_of(m) + ": ";
               let text: string;
               if (m.line !== undefined && (m.kind === "tool" || cut)) {
                 const label = m.line.startsWith(head) ? head.length : 0;
@@ -2212,8 +2209,7 @@ export namespace Memory {
                 const stop = q === end.a ? Math.max(label, end.x) : m.line.length;
                 text = start < stop ? m.line.slice(start, stop) : "";
               } else {
-                const lead = m.lead !== undefined && m.lead > 0 ? m.lead : 0;
-                const start = Math.max(lead, q === leaf.a ? leaf.x - head.length : 0);
+                const start = Math.max(0, q === leaf.a ? leaf.x - head.length : 0);
                 const stop = Math.min(body.length, q === end.a ? Math.max(0, end.x - head.length) : body.length);
                 text = start < stop ? body.slice(start, stop) : "";
               }
@@ -2602,7 +2598,23 @@ function stamp(iso: string): { day: string; weekday: string; time: string; secon
 }
 
 function is_job(msg: Msg): boolean {
-  return msg.kind === "work" && msg.imported !== true && msg.from === undefined && msg.text.startsWith(JOB);
+  return msg.kind === "work" && msg.from === undefined && msg.text.startsWith(JOB);
+}
+
+function own_weight(m: Msg): number {
+  if (m.kind === "user") {
+    return USER;
+  }
+  if (m.kind === "mind" || m.kind === "note") {
+    return 0;
+  }
+  if (m.kind === "tool") {
+    return HALF;
+  }
+  if (m.kind === "work" && (m.from !== undefined || (!is_job(m) && !m.text.startsWith("[Timer ") && report_read(m.text) !== null))) {
+    return HALF;
+  }
+  return 1;
 }
 
 function job_own(text: string): number {
