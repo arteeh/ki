@@ -21,6 +21,7 @@ function kernel32() {
     QueryInformationJobObject : { args: [FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
     TerminateJobObject        : { args: [FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
     CloseHandle               : { args: [FFIType.ptr], returns: FFIType.i32 },
+    FreeConsole               : { args: [], returns: FFIType.i32 },
   }).symbols;
 }
 
@@ -79,6 +80,15 @@ export namespace Win {
 
   export function close(job: WinJob): void {
     K32?.CloseHandle(job);
+  }
+
+  export function detach(): void {
+    try {
+      K32 ??= kernel32();
+    } catch {
+      return;
+    }
+    K32.FreeConsole();
   }
 
 }

@@ -271,6 +271,7 @@ export namespace Machine {
     } else {
       fs.rm(log.file, { force: true }, () => {});
     }
+    await Machine.settle(group);
     if (Machine.held(group) === "none") {
       Machine.let_go(group);
     }
@@ -376,6 +377,9 @@ export namespace Machine {
       return;
     }
     const stopped = t.stopped ?? await (t.stopping ?? false);
+    if (!stopped) {
+      await Machine.settle(t.g);
+    }
     const left = stopped ? "none" : Machine.held(t.g);
     const still = left === "ours" ? " (its shell ended, but what it started still runs: stop_job " + id + " ends it)" : left === "unknown" ? " (Ki can't verify that all its processes ended)" : "";
     const exit = Machine.exit_of(t.g.mark);
@@ -494,7 +498,12 @@ export namespace Machine {
       if (kept.job !== undefined) {
         TRACKED.set(kept.job.id, { g, job: kept.job, kept });
       } else {
-        void Machine.watch(g).then(() => Machine.held(g) === "none" && Machine.let_go(g));
+        void Machine.watch(g).then(async () => {
+          await Machine.settle(g);
+          if (Machine.held(g) === "none") {
+            Machine.let_go(g);
+          }
+        });
       }
     } else {
       Machine.release(kept.mark);
@@ -626,7 +635,7 @@ export namespace Machine {
       stdin       : "pipe",
       stdout      : "ignore",
       stderr      : "ignore",
-      detached    : !WIN,
+      detached    : true,
       windowsHide : true,
     });
   }
@@ -639,24 +648,55 @@ export namespace Machine {
   export async function relay(given: string): Promise<never> {
     const [cmd, log, exit, mark] = JSON.parse(given) as string[];
     delete process.env.KI_RELAY;
+    Win.detach();
     if (await Bun.stdin.text() !== GO) {
       process.exit(1);
     }
     const job = Win.open(mark);
     const fd = fs.openSync(log, "a");
-    const proc = Bun.spawn([SHELL, "-NoProfile", "-NonInteractive", "-Command", PWSH + cmd], { stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true });
-    await Promise.all([proc.stdout, proc.stderr].map(async (s) => {
-      for await (const chunk of s) {
-        fs.writeSync(fd, chunk);
-      }
-    }));
-    await proc.exited;
-    fs.writeFileSync(exit + ".part", String(proc.exitCode ?? 1));
+    let code = 1;
+    try {
+      const env = { ...process.env };
+      delete env.KI_RELAY;
+      const proc = Bun.spawn([SHELL, "-NoProfile", "-NonInteractive", "-Command", PWSH + cmd], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true });
+      await Promise.all([proc.stdout, proc.stderr].map(async (s) => {
+        for await (const chunk of s) {
+          fs.writeSync(fd, chunk);
+        }
+      }));
+      await proc.exited;
+      code = proc.exitCode ?? 1;
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.writeFileSync(exit + ".part", String(code));
     fs.renameSync(exit + ".part", exit);
-    while (job !== null && (Win.running(job) ?? 0) > 1) {
-      await Bun.sleep(LOOK);
+    for (let n = 0; job !== null && (Win.running(job) ?? 0) > 1; n++) {
+      await Bun.sleep(n < 10 ? TAIL : LOOK);
+    }
+    if (job !== null) {
+      Win.close(job);
     }
     process.exit(0);
+  }
+
+  export async function settle(g: Group): Promise<void> {
+    if (!WIN || g.win === null) {
+      return;
+    }
+    if (g.proc !== null) {
+      if (!Machine.ended(g.proc)) {
+        await Machine.within(g.proc.exited, LOOK);
+        if (!Machine.ended(g.proc) && Win.running(g.win) === 1) {
+          await Machine.within(g.proc.exited, GONE);
+        }
+      }
+      return;
+    }
+    const until = Date.now() + LOOK;
+    while ((Win.running(g.win) ?? 0) > 0 && Date.now() < until) {
+      await Bun.sleep(TAIL);
+    }
   }
 
   export async function within<T>(go: Promise<T>, ms: number): Promise<T | "late"> {
