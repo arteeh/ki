@@ -31,7 +31,7 @@ import * as Timer from "./Timer.ts";
 import { Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FOCUSED, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_kind, media_name, media_query_name, media_refs, media_url, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Dims, type Entry, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, FOCUSED, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_kind, media_name, media_query_name, media_refs, media_url, moved_job, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Dims, type Entry, type Live, type Part, type Pending, type Queued, type Server as Out, type Stub, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -2397,6 +2397,22 @@ namespace Chat {
         Chat.send(sock, { $: "zoom", ref, parts });
         return {};
       }
+      case "entries": {
+        const raw = Array.isArray(msg.ids) ? msg.ids : [];
+        const ids: number[] = [];
+        const seen_ids = new Set<number>();
+        for (const x of raw) {
+          if (typeof x === "number" && Number.isInteger(x) && x >= 0 && x < chat.mem.count && !seen_ids.has(x)) {
+            seen_ids.add(x);
+            ids.push(x);
+            if (ids.length >= 64) {
+              break;
+            }
+          }
+        }
+        Chat.send_entries(chat, sock, ids);
+        return {};
+      }
     }
     return null;
   }
@@ -2634,6 +2650,71 @@ namespace Chat {
     return Memory.halves(part).flatMap((half) => Chat.blocks(mem, half, [a, b]));
   }
 
+  export function full_entry(chat: Chat, a: number, b: number): Entry {
+    const pages = Array.from({ length: b - a }, (_, k) => Memory.at(chat.mem, a + k));
+    const m = pages[0];
+    const said = Memory.shown_of({ text: pages.map((p) => p.text).join(""), result: m.result, lead: Memory.lead_of(pages), cmds: m.cmds });
+    const images = pages.flatMap((p) => p.images ?? []);
+    const media = pages.flatMap((p) => p.media ?? []);
+    return { kind: m.kind, ...said, date: m.date, images, ...(media.length > 0 ? { media } : {}), of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}) };
+  }
+
+  export function stub_entry(chat: Chat, a: number, b: number): Entry {
+    const pages = Array.from({ length: b - a }, (_, k) => Memory.at(chat.mem, a + k));
+    const m = pages[0];
+    const said = Memory.shown_of({ text: pages.map((p) => p.text).join(""), result: m.result, lead: Memory.lead_of(pages), cmds: m.cmds });
+    if (m.kind === "tool") {
+      const c = call_parse(said.text);
+      const head = c.head.trim().replace(/\s*\n\s*/g, " ").slice(0, 300);
+      const has_echo = said.echo !== undefined;
+      const failed = said.echo?.startsWith("error") === true;
+      const bg = c.name === "shell" && said.echo !== undefined ? moved_job(said.echo) : undefined;
+      const stub: Stub = { ...(c.name === "" ? {} : { name: c.name }), ...(head === "" ? {} : { head }), ...(c.device === "" ? {} : { device: c.device }), ...(has_echo ? { has_echo: true } : {}), ...(failed ? { failed: true } : {}), ...(bg === undefined ? {} : { bg }) };
+      return { kind: "tool", text: "", date: m.date, of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}), stub };
+    }
+    const failed = said.text.startsWith("error");
+    const bg = m.tool !== undefined && tool_name(m.tool) === "shell" ? moved_job(said.text) : undefined;
+    const stub: Stub = { ...(failed ? { failed: true } : {}), ...(bg === undefined ? {} : { bg }) };
+    return { kind: "echo", text: "", date: m.date, of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}), stub };
+  }
+
+  export function send_entries(chat: Chat, sock: To, ids: number[]): void {
+    let whole: Record<string, Entry> = {};
+    let dims: Record<string, Dims> = {};
+    let est = 0;
+    const flush = () => {
+      if (Object.keys(whole).length === 0) {
+        return;
+      }
+      Chat.send(sock, { $: "know", whole, ...(Object.keys(dims).length > 0 ? { dims } : {}) });
+      whole = {};
+      dims = {};
+      est = 0;
+    };
+    const done = new Set<number>();
+    for (const id of ids) {
+      const [a, b] = Memory.pages_of(chat.mem, id);
+      if (done.has(a)) {
+        continue;
+      }
+      done.add(a);
+      sock.data.seen.add("whole " + a);
+      const entry = Chat.full_entry(chat, a, b);
+      const size = entry.text.length + (entry.echo?.length ?? 0) + (entry.mind?.length ?? 0) + 128;
+      if (est > 0 && est + size >= TEACH_CHUNK) {
+        flush();
+      }
+      whole[a] = entry;
+      est += size;
+      const edims = Chat.entry_dims(chat, [entry], sock.data.dims);
+      for (const [url, d] of Object.entries(edims)) {
+        dims[url] = d;
+        est += url.length + 16;
+      }
+    }
+    flush();
+  }
+
   // a page of a message split in memory goes as the whole message, under
   // its first page's id, with how many pages it has (#151)
   export function teach(chat: Chat, sock: To, parts: Part[]): void {
@@ -2665,24 +2746,23 @@ namespace Chat {
       }
       if (ref === undefined && n === 1) {
         const [a, b] = Memory.pages_of(chat.mem, id);
-        if (!sock.data.seen.has("whole " + a)) {
-          sock.data.seen.add("whole " + a);
-          const pages = Array.from({ length: b - a }, (_, k) => Memory.at(chat.mem, a + k));
-          const m = pages[0];
-          const said = Memory.shown_of({ text: pages.map((p) => p.text).join(""), result: m.result, lead: Memory.lead_of(pages), cmds: m.cmds });
-          const images = pages.flatMap((p) => p.images ?? []);
-          const media = pages.flatMap((p) => p.media ?? []);
-          const entry: Entry = { kind: m.kind, ...said, date: m.date, images, ...(media.length > 0 ? { media } : {}), of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}) };
-          const size = entry.text.length + (entry.echo?.length ?? 0) + (entry.mind?.length ?? 0) + 128;
+        if (!sock.data.seen.has("whole " + a) && !sock.data.seen.has("stub " + a)) {
+          const kind = Memory.at(chat.mem, a).kind;
+          const is_stub = kind === "tool" || kind === "echo";
+          sock.data.seen.add((is_stub ? "stub " : "whole ") + a);
+          const entry = is_stub ? Chat.stub_entry(chat, a, b) : Chat.full_entry(chat, a, b);
+          const size = entry.text.length + (entry.echo?.length ?? 0) + (entry.mind?.length ?? 0) + (entry.stub?.head?.length ?? 0) + 128;
           if (est > 0 && est + size >= TEACH_CHUNK) {
             flush();
           }
           whole[a] = entry;
           est += size;
-          const edims = Chat.entry_dims(chat, [{ ...said, images, media }], sock.data.dims);
-          for (const [url, d] of Object.entries(edims)) {
-            dims[url] = d;
-            est += url.length + 16;
+          if (!is_stub) {
+            const edims = Chat.entry_dims(chat, [entry], sock.data.dims);
+            for (const [url, d] of Object.entries(edims)) {
+              dims[url] = d;
+              est += url.length + 16;
+            }
           }
         }
         const texts = chat.mem.notes.get(a);
@@ -3056,7 +3136,7 @@ namespace Main {
     if (chat === undefined) {
       return Chat.send(sock, { $: "ack", id: text_of(msg.id), error: "No agent " + id + "." });
     }
-    if (chat !== shown && (msg.$ === "agent" || msg.$ === "zoom")) {
+    if (chat !== shown && (msg.$ === "agent" || msg.$ === "zoom" || msg.$ === "entries")) {
       return Chat.send(sock, { $: "ack", id: text_of(msg.id) });
     }
     void Chat.answer(chat, sock, msg);

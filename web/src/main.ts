@@ -845,7 +845,13 @@ function chat(): void {
     if (ev.target instanceof HTMLDetailsElement && ev.target.matches(".line")) {
       SCROLL.still = true;
       if (ev.target.open) {
-        lazy_open(ev.target);
+        if (ev.target.dataset.stub !== undefined) {
+          stub_fill(ev.target);
+        } else {
+          lazy_open(ev.target);
+        }
+      } else if (ev.target.dataset.stub !== undefined) {
+        ev.target.querySelector(":scope > .full")?.remove();
       }
       const of = ev.target.dataset.of;
       if (of !== undefined && ev.target.open) {
@@ -1493,7 +1499,10 @@ function connect(): void {
     hear : hear,
     lost : lost,
   });
-  setTimeout(() => draw(), View.GRACE + 100);
+  setTimeout(() => {
+    stub_refresh();
+    draw();
+  }, View.GRACE + 100);
 }
 
 // the agent whose chat is on screen, if one is: not the list, Settings or
@@ -1534,8 +1543,14 @@ const ME_BACKOFF = { at: 0, step: 0, in: false, gen: 0 };
 // a sign-in that ended sends to the start, with nothing of the session
 // left on screen or in the browser (#185); the link tries again meanwhile
 function lost(up: boolean): void {
+  BODY.asked.clear();
+  BODY.want.clear();
+  stub_refresh();
   draw();
-  setTimeout(() => draw(), View.GRACE + 100);
+  setTimeout(() => {
+    stub_refresh();
+    draw();
+  }, View.GRACE + 100);
   if (up) {
     ME_BACKOFF.at = 0;
     ME_BACKOFF.step = 0;
@@ -1611,8 +1626,12 @@ function hear_now(msg: View.Server): void {
   const sent = JSON.stringify(v.sent);
   const agent = v.agent;
   const page = v.page;
+  const filled = msg.$ === "know" && msg.whole !== undefined && Object.entries(msg.whole).some(([id, e]) => e.stub === undefined && v.whole.get(Number(id))?.stub !== undefined);
   for (const out of View.view_hear(v, msg)) {
     View.link_send(v, out);
+  }
+  if (msg.$ === "view") {
+    body_sync();
   }
   const switched = v.agent !== agent;
   if (switched) {
@@ -1652,7 +1671,7 @@ function hear_now(msg: View.Server): void {
   if (msg.$ === "state") {
     renew_due(msg.build);
   }
-  draw();
+  draw(!filled);
   clearTimeout(P.copy);
   P.copy = setTimeout(copy_keep, COPY_AFTER) as unknown as number;
 }
@@ -1976,7 +1995,11 @@ function markup(el: Element, htmls: string[], spares: Element[] | null = null): 
     for (const d of [kid, ...kid.querySelectorAll("details.line[data-of]")]) {
       if (d instanceof HTMLDetailsElement && d.dataset.of !== undefined && OPENED.has(d.dataset.of)) {
         d.open = true;
-        lazy_open(d);
+        if (d.dataset.stub !== undefined) {
+          stub_fill(d);
+        } else {
+          lazy_open(d);
+        }
       }
     }
   }
@@ -2041,13 +2064,121 @@ function morph(was: Element, html: string): Element {
       nodes_set(was, html_parse(html));
     }
   }
+  for (const d of [was, ...was.querySelectorAll("details.line[data-of]")]) {
+    if (d instanceof HTMLDetailsElement && d.dataset.of !== undefined && OPENED.has(d.dataset.of) && !d.open) {
+      d.open = true;
+    }
+  }
   for (const d of [was, ...was.querySelectorAll("details.line[open]")]) {
     if (d instanceof HTMLDetailsElement && d.open) {
-      lazy_open(d);
+      if (d.dataset.stub !== undefined) {
+        stub_fill(d);
+      } else {
+        lazy_open(d);
+      }
     }
   }
   MARKUP.set(was, html);
   return was;
+}
+
+const BODY = { want: new Set<number>(), asked: new Set<number>(), queued: false, agent: "" };
+
+function stub_ids_of(el: HTMLDetailsElement): number[] {
+  const raw = el.dataset.stub;
+  if (raw === undefined || raw === "") {
+    return [];
+  }
+  return raw.split(",").map(Number).filter((n) => Number.isInteger(n) && n >= 0);
+}
+
+function stub_note(el: HTMLDetailsElement, text: string): void {
+  let full = el.querySelector<HTMLElement>(":scope > .full");
+  if (full === null) {
+    full = document.createElement("div");
+    full.className = "full";
+    el.appendChild(full);
+  }
+  full.innerHTML = `<p class="cap">${Html.esc(text)}</p>`;
+}
+
+function stub_fill(el: HTMLDetailsElement): void {
+  const ids = stub_ids_of(el);
+  if (ids.length === 0) {
+    return;
+  }
+  if (!v.up && (View.view_offline(v) || v.tries > 0)) {
+    stub_note(el, "Offline — tool details load once connected.");
+    return;
+  }
+  stub_note(el, "Loading…");
+  if (v.up && v.on === v.agent) {
+    body_ask(ids);
+  }
+}
+
+function stub_refresh(): void {
+  for (const d of document.querySelectorAll<HTMLDetailsElement>("#log details.line[open][data-stub]")) {
+    stub_fill(d);
+  }
+}
+
+function body_sync(): void {
+  if (BODY.agent !== v.agent) {
+    BODY.agent = v.agent;
+    BODY.want.clear();
+    BODY.asked.clear();
+  }
+  stub_refresh();
+}
+
+function body_ask(ids: number[]): void {
+  if (BODY.agent !== v.agent) {
+    BODY.agent = v.agent;
+    BODY.want.clear();
+    BODY.asked.clear();
+  }
+  let added = false;
+  for (const id of ids) {
+    if (!BODY.asked.has(id) && v.whole.get(id)?.stub !== undefined) {
+      BODY.want.add(id);
+      added = true;
+    }
+  }
+  if (added && !BODY.queued) {
+    BODY.queued = true;
+    queueMicrotask(body_flush);
+  }
+}
+
+function body_flush(): void {
+  BODY.queued = false;
+  if (!v.up || v.on !== v.agent || BODY.want.size === 0) {
+    return;
+  }
+  const agent = v.agent;
+  const ids = [...BODY.want].filter((id) => v.whole.get(id)?.stub !== undefined);
+  BODY.want.clear();
+  if (ids.length === 0) {
+    return;
+  }
+  for (const id of ids) {
+    BODY.asked.add(id);
+  }
+  View.link_send(v, { $: "entries", ids }, (out) => {
+    if (BODY.agent === agent) {
+      for (const id of ids) {
+        BODY.asked.delete(id);
+      }
+    }
+    if (out.error !== undefined && v.agent === agent) {
+      for (const d of document.querySelectorAll<HTMLDetailsElement>("#log details.line[open][data-stub]")) {
+        if (stub_ids_of(d).some((id) => ids.includes(id))) {
+          stub_note(d, "Could not load: " + out.error);
+        }
+      }
+    }
+  });
 }
 
 function lazy_open(el: HTMLDetailsElement): void {
@@ -2569,6 +2700,9 @@ function moved(levels: number, change: () => void): void {
 }
 
 function composer_switch(from: string, to: string): void {
+  BODY.want.clear();
+  BODY.asked.clear();
+  BODY.agent = to;
   if (to !== IMPORT.agent && $("#import").matches(":popover-open")) {
     $("#import").hidePopover();
   }

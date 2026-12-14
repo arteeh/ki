@@ -16,7 +16,9 @@ export type Part = [number, number, string?];
 // (#151); echo: a tool call's result, logged in the call's message (#188);
 // mind: the reasoning that came before it (#204); cmds: skills invoked
 // anywhere in the message (#203, #238)
-export type Entry = { kind: Kind; text: string; echo?: string; date?: string; images?: string[]; media?: string[]; of?: string; tool?: string; from?: string; pages?: number; mind?: string; cmds?: string[] };
+export type Stub = { name?: string; head?: string; device?: string; has_echo?: true; failed?: true; bg?: string };
+
+export type Entry = { kind: Kind; text: string; echo?: string; date?: string; images?: string[]; media?: string[]; of?: string; tool?: string; from?: string; pages?: number; mind?: string; cmds?: string[]; stub?: Stub };
 
 export type Queued = { kind: Kind; text: string };
 
@@ -113,6 +115,10 @@ export type BgJob = { device: string; id: string };
 export const MOVED = "(moved to the background after ";
 const MOVED_AS = new RegExp("\\" + MOVED + "\\d+ s as job (\\w+), pid ", "g");
 
+export function moved_job(text: string): string | undefined {
+  return [...text.matchAll(MOVED_AS)].at(-1)?.[1];
+}
+
 // what the view holds of one agent's chat
 const CHAT = ["busy", "wait", "importing", "limit", "queue", "sent", "sums", "again", "timers", "talk", "bg", "pick", "mcp", "parts", "turn", "nodes", "whole", "firsts", "open", "kids", "live", "minds", "asides"] as const;
 type Chat = { [K in (typeof CHAT)[number]]: View[K] };
@@ -208,6 +214,7 @@ export type Client =
   | { $: "running"; jobs: Bg[] }
   | { $: "unschedule"; id: string }
   | { $: "zoom"; ref: string }
+  | { $: "entries"; ids: number[] }
   | { $: "agent"; name: string; before?: number }
   | { $: "open"; agent: string; warm?: boolean };
 
@@ -232,8 +239,8 @@ export type Act =
 
 export type Row =
   | { $: "Sum"; id: number; ref: string; level: number | null; meta: string; text: string; full: string; rows: Row[] | null }
-  | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; media?: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmds?: string[] }
-  | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase }
+  | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; media?: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmds?: string[]; stub?: Stub }
+  | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase; stub_ids?: number[]; failed?: true; bg?: string }
   | { $: "Cap"; text: string; think?: true; earlier?: true; wait?: true }
 
 // a tool call while it's written, then while it runs (#129)
@@ -902,7 +909,7 @@ function view_to(v: View, agent: string): boolean {
   v.pages.clear();
   v.page = null;
   // the open of a chat no longer wanted would take the link back to it
-  v.out = v.out.filter((p) => p.msg.$ !== "open");
+  v.out = v.out.filter((p) => p.msg.$ !== "open" && p.msg.$ !== "entries");
   return back !== null && v.synced.has(agent);
 }
 
@@ -1354,7 +1361,8 @@ function line_of(tool: Extract<Row, { $: "Msg" }>, echo: Extract<Row, { $: "Msg"
   if (echo === undefined) {
     let made = LINE_SOLO.get(tool);
     if (made === undefined) {
-      made = { $: "Line", id: tool.id, call: tool.call as Call.Call, echo: null, rows: [tool] };
+      const stub_ids = tool.stub !== undefined && tool.id !== null ? [tool.id] : undefined;
+      made = { $: "Line", id: tool.id, call: tool.call as Call.Call, echo: null, rows: [tool], ...(stub_ids === undefined ? {} : { stub_ids }) };
       LINE_SOLO.set(tool, made);
     }
     return made;
@@ -1366,7 +1374,12 @@ function line_of(tool: Extract<Row, { $: "Msg" }>, echo: Extract<Row, { $: "Msg"
   }
   let made = map.get(echo);
   if (made === undefined) {
-    made = { $: "Line", id: tool.id, call: tool.call as Call.Call, echo: echo.text, rows: [tool, echo] };
+    const ids: number[] = [];
+    if (tool.stub !== undefined && tool.id !== null) ids.push(tool.id);
+    if (echo.stub !== undefined && echo.id !== null) ids.push(echo.id);
+    const failed = echo.stub?.failed === true || echo.text.startsWith("error");
+    const bg = echo.stub?.bg;
+    made = { $: "Line", id: tool.id, call: tool.call as Call.Call, echo: echo.text, rows: [tool, echo], ...(ids.length > 0 ? { stub_ids: ids } : {}), ...(failed ? { failed: true } : {}), ...(bg === undefined ? {} : { bg }) };
     map.set(echo, made);
   }
   return made;
@@ -1375,7 +1388,10 @@ function line_of(tool: Extract<Row, { $: "Msg" }>, echo: Extract<Row, { $: "Msg"
 function echo_line(echo: Extract<Row, { $: "Msg" }>): Row {
   let made = LINE_SOLO.get(echo);
   if (made === undefined) {
-    made = { $: "Line", id: echo.id, call: { name: "", head: echo.who === "" ? "result" : echo.who, device: "", blocks: [] }, echo: echo.text, rows: [echo] };
+    const stub_ids = echo.stub !== undefined && echo.id !== null ? [echo.id] : undefined;
+    const failed = echo.stub?.failed === true || echo.text.startsWith("error");
+    const bg = echo.stub?.bg;
+    made = { $: "Line", id: echo.id, call: { name: "", head: echo.who === "" ? "result" : echo.who, device: "", blocks: [] }, echo: echo.text, rows: [echo], ...(stub_ids === undefined ? {} : { stub_ids }), ...(failed ? { failed: true } : {}), ...(bg === undefined ? {} : { bg }) };
     LINE_SOLO.set(echo, made);
   }
   return made;
@@ -1473,7 +1489,7 @@ function backgrounded(rows: Row[], bg: BgJob[]): Row[] {
       const same = next.length === r.rows.length && next.every((x, i) => x === r.rows?.[i]);
       return same ? r : { ...r, rows: next };
     }
-    const id = r.$ === "Line" && r.call.name === "shell" && r.echo !== null ? [...r.echo.matchAll(MOVED_AS)].at(-1)?.[1] : undefined;
+    const id = r.$ === "Line" && r.call.name === "shell" ? (r.bg ?? (r.echo !== null ? moved_job(r.echo) : undefined)) : undefined;
     return r.$ === "Line" && id !== undefined && bg.some((j) => j.device === r.call.device && j.id === id) ? running_row(r) : r;
   });
 }
@@ -1643,6 +1659,10 @@ function view_learn(v: View, pack: Pack): void {
 }
 
 function view_whole(v: View, id: number, entry: Entry): void {
+  const prev = v.whole.get(id);
+  if (entry.stub !== undefined && prev !== undefined && prev.stub === undefined) {
+    return;
+  }
   v.whole.set(id, entry);
   for (let k = 1; k < (entry.pages ?? 1); k++) {
     v.firsts.set(id + k, id);
@@ -1756,6 +1776,7 @@ export function link_open(v: View, link: Link): void {
   function drop(wait?: number): void {
     const up = v.up;
     v.synced.clear();
+    v.out = v.out.filter((p) => p.msg.$ !== "entries");
     close_all();
     if (up) {
       v.down = Date.now();
@@ -2125,10 +2146,28 @@ function aside_rows(v: View, at: number): Row[] {
   return aside_list_rows(v.asides.get(at), v.thinking !== false);
 }
 
+function stub_rows(id: number | null, entry: Entry, of: Of): Row[] {
+  const stub = entry.stub as Stub;
+  if (entry.kind === "tool") {
+    const call: Call.Call = { name: stub.name ?? "", head: stub.head ?? "", device: stub.device ?? "", blocks: [] };
+    const msg: Extract<Row, { $: "Msg" }> = { $: "Msg", id, kind: "tool", who: "", text: "", body: [], call, images: [], ...(entry.from === undefined ? {} : { from: entry.from }), ...(entry.of === undefined ? {} : { of: entry.of }), stub };
+    if (stub.has_echo === true) {
+      return [{ $: "Line", id, call, echo: "", rows: [msg], ...(id === null ? {} : { stub_ids: [id] }), ...(stub.failed === true ? { failed: true } : {}), ...(stub.bg === undefined ? {} : { bg: stub.bg }) }];
+    }
+    return [msg];
+  }
+  if (entry.kind === "echo") {
+    const label = of.apart ? "↳ " + (of.tool === "" ? "" : Call.tool_name(of.tool) + " ") + "result" : "result";
+    const who = of.apart ? label : "";
+    return [{ $: "Msg", id, kind: "echo", who, text: "", body: [], call: null, images: [], ...(entry.of === undefined ? {} : { of: entry.of }), stub }];
+  }
+  return [];
+}
+
 function whole_rows(id: number | null, entry: Entry, before: Entry | undefined): Row[] {
   const of = entry_of(entry, before);
   const made = of.apart ? APART : ROWS;
-  const rows = made.get(entry) ?? (entry.echo === undefined ? cmd_rows(entry, entry_rows(id, entry.kind, entry.text, entry.images, of, entry.from, entry.of, entry.media)) : pair_rows(id, entry, entry.echo));
+  const rows = made.get(entry) ?? (entry.stub !== undefined ? stub_rows(id, entry, of) : entry.echo === undefined ? cmd_rows(entry, entry_rows(id, entry.kind, entry.text, entry.images, of, entry.from, entry.of, entry.media)) : pair_rows(id, entry, entry.echo));
   made.set(entry, rows);
   return rows;
 }

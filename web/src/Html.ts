@@ -266,13 +266,16 @@ function line_html(row: Extract<View.Row, { $: "Line" }>): string {
   const at = row.id === null ? "" : ` data-a="${row.id}"`;
   const call = row.rows[0];
   const of = call.$ === "Msg" && call.of !== undefined ? ` data-of="${esc(call.of)}"` : "";
-  const fail = row.echo?.startsWith("error") === true ? `<span class="bad" title="Failed">✕</span>` : "";
+  const fail = row.failed === true || row.echo?.startsWith("error") === true ? `<span class="bad" title="Failed">✕</span>` : "";
   const arg = c.head.trim().replace(/\s*\n\s*/g, " ");
   const what = arg === "" ? "" : c.name === "view_media" || c.name === "view_image" ? `<span class="arg path"><bdi>${esc(arg)}</bdi></span>` : `<span class="arg">${esc(arg)}</span>`;
   const name = c.name === "" ? "" : `<b>${esc(c.name)}</b>`;
   const where = c.device === "" ? "" : `<span class="on">· ${esc(c.device)}</span>`;
   const head = `<summary><span class="ic">${Theme.tool_glyph(c.name)}</span>${name}${what}${fail}${where}</summary>`;
   const phase = row.phase === undefined ? "" : " " + row.phase;
+  if (row.stub_ids !== undefined && row.stub_ids.length > 0) {
+    return `<details class="msg tool line${phase}"${at}${of} data-stub="${row.stub_ids.join(",")}">${head}</details>`;
+  }
   const label = call.$ === "Msg" && call.call === null ? "" : View.media_name(c.head);
   return `<details class="msg tool line${phase}"${at}${of}>${head}<div class="full">${row.rows.map((r) => line_part(r, label)).join("")}</div></details>`;
 }
