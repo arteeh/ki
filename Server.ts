@@ -31,7 +31,7 @@ import * as Timer from "./Timer.ts";
 import { Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FOCUSED, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_kind, media_name, media_query_name, media_refs, media_url, moved_job, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Dims, type Entry, type Live, type Part, type Pending, type Queued, type Server as Out, type Stub, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, ENTRIES_MAX, FOCUSED, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_kind, media_name, media_query_name, media_refs, media_url, moved_job, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Dims, type Entry, type Live, type Part, type Pending, type Queued, type Server as Out, type Stub, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -52,17 +52,18 @@ import badge from "./web/badge.png" with { type: "file" };
 
 // agent: the chat a browser shows, by its agent's id
 type OutParts = { job: string; parts: number; got: number; chunks: Array<string | undefined> };
-type AgentCache = { seen: Set<string>; nodes: Map<string, string>; notes: Map<number, Aside[]> };
-type OpeningSeed = { who: string; agent: string; cache: AgentCache; dims: Set<string>; at: number };
+type AgentCache = { seen: Set<string>; nodes: Map<string, string>; notes: Map<number, Aside[]>; dims: Set<string> };
+type OpeningSeed = { who: string; agent: string; cache: AgentCache; at: number };
 type Sock = ServerWebSocket<{ who: string; tab: string; wire: string | null; host: string | null; scratch: string; shell: string | null; device: string | null; seen: Set<string>; nodes: Map<string, string>; notes: Map<number, Aside[]>; caches: Map<string, AgentCache>; dims: Set<string>; seed: string | null; parts: Map<string, OutParts>; active: number; focused: number; agent: string }>;
 
 // where a chat's messages go: a link, or a page being made (#185)
-type To = { data: { seen: Set<string>; nodes: Map<string, string>; notes: Map<number, Aside[]>; dims: Set<string> }; send: (text: string) => unknown };
+type To = { data: AgentCache; send: (text: string) => unknown };
 
 const SOCK_CACHE_MAX = 12;
 const OPENINGS_MAX   = 64;
 const OPENING_TTL    = 60_000;
 const TEACH_CHUNK    = Math.floor(FRAME / 2);
+const TEACH_OVERHEAD = 64;
 
 type Body = { fh: fs.promises.FileHandle; size: number };
 
@@ -1292,8 +1293,11 @@ namespace Chat {
 
   export function live(chat: Chat, run: Talk, live: Live[]): void {
     run.live = live;
-    const dims = Chat.entry_dims(chat, live);
-    Chat.all(chat, { $: "live", agent: run === chat.main ? undefined : run.name, live, ...(Object.keys(dims).length > 0 ? { dims } : {}) });
+    const agent = run === chat.main ? undefined : run.name;
+    for (const sock of chat.socks) {
+      const dims = Chat.entry_dims(chat, live, sock.data.dims);
+      Chat.send(sock, { $: "live", agent, live, ...(Object.keys(dims).length > 0 ? { dims } : {}) });
+    }
   }
 
   // subagents (#116): their runs log to their spawner's folder, their
@@ -1570,6 +1574,11 @@ namespace Chat {
     const shown = Memory.shown_of(root);
     const dims = Chat.entry_dims(chat, [{ ...shown, media: root.media }]);
     Chat.all(chat, { $: "entry", agent: run.name, id: root.i, kind, ...shown, date: root.date, ...(root.media?.length ? { media: root.media } : {}), ...(Object.keys(dims).length > 0 ? { dims } : {}), of, tool, mind, ...(sent ? { sent } : {}) });
+    for (const sock of chat.socks) {
+      for (const url of Object.keys(dims)) {
+        sock.data.dims.add(url);
+      }
+    }
     return { id: root.i, end: root.i + 1 };
   }
 
@@ -2301,7 +2310,7 @@ namespace Chat {
   export function join(chat: Chat, sock: Sock, replaced?: string, warm = false): void {
     sock.data.agent = chat.id;
     const hit = warm && replaced === undefined ? sock.data.caches.get(chat.id) : undefined;
-    const cache: AgentCache = hit ?? { seen: new Set(), nodes: new Map(), notes: new Map() };
+    const cache: AgentCache = hit ?? { seen: new Set(), nodes: new Map(), notes: new Map(), dims: new Set() };
     sock.data.caches.delete(chat.id);
     sock.data.caches.set(chat.id, cache);
     for (const old of sock.data.caches.keys()) {
@@ -2313,6 +2322,7 @@ namespace Chat {
     sock.data.seen = cache.seen;
     sock.data.nodes = cache.nodes;
     sock.data.notes = cache.notes;
+    sock.data.dims = cache.dims;
     chat.socks.add(sock);
     Chat.greet(chat, sock, replaced);
   }
@@ -2328,14 +2338,13 @@ namespace Chat {
   // a page's first messages, as its link would be sent them, so it draws
   // its chat before the link is up (#185); \u003c for <, which could end
   // the script element they are in
-  export function opening(chat: Chat): { json: string; cache: AgentCache; dims: Set<string> } {
+  export function opening(chat: Chat): { json: string; cache: AgentCache } {
     const texts: string[] = [];
-    const cache: AgentCache = { seen: new Set(), nodes: new Map(), notes: new Map() };
-    const dims = new Set<string>();
-    const to: To = { data: { ...cache, dims }, send: (text: string) => texts.push(text) };
+    const cache: AgentCache = { seen: new Set(), nodes: new Map(), notes: new Map(), dims: new Set() };
+    const to: To = { data: cache, send: (text: string) => texts.push(text) };
     Chat.send(to, { $: "team", agents: Main.mates() });
     Chat.greet(chat, to);
-    return { json: "[" + texts.join(",").replaceAll("<", "\\u003c") + "]", cache, dims };
+    return { json: "[" + texts.join(",").replaceAll("<", "\\u003c") + "]", cache };
   }
 
   export async function answer(chat: Chat, sock: Sock, msg: Record<string, unknown>): Promise<void> {
@@ -2404,10 +2413,10 @@ namespace Chat {
         for (const x of raw) {
           if (typeof x === "number" && Number.isInteger(x) && x >= 0 && x < chat.mem.count && !seen_ids.has(x)) {
             seen_ids.add(x);
-            ids.push(x);
-            if (ids.length >= 64) {
-              break;
+            if (ids.length >= ENTRIES_MAX) {
+              throw new Error("Too many entries requested (max " + ENTRIES_MAX + ").");
             }
+            ids.push(x);
           }
         }
         Chat.send_entries(chat, sock, ids);
@@ -2678,19 +2687,46 @@ namespace Chat {
     return { kind: "echo", text: "", date: m.date, of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}), stub };
   }
 
-  export function send_entries(chat: Chat, sock: To, ids: number[]): void {
-    let whole: Record<string, Entry> = {};
-    let dims: Record<string, Dims> = {};
-    let est = 0;
+  export function know_batch(sock: To) {
+    let whole: string[] = [];
+    let nodes: string[] = [];
+    let notes: string[] = [];
+    let dims: string[]  = [];
+    let bytes = TEACH_OVERHEAD;
     const flush = () => {
-      if (Object.keys(whole).length === 0) {
+      if (whole.length === 0 && nodes.length === 0 && notes.length === 0 && dims.length === 0) {
         return;
       }
-      Chat.send(sock, { $: "know", whole, ...(Object.keys(dims).length > 0 ? { dims } : {}) });
-      whole = {};
-      dims = {};
-      est = 0;
+      const parts = ['{"$":"know"'];
+      if (whole.length > 0) parts.push(',"whole":{', whole.join(","), "}");
+      if (nodes.length > 0) parts.push(',"nodes":{', nodes.join(","), "}");
+      if (notes.length > 0) parts.push(',"notes":{', notes.join(","), "}");
+      if (dims.length > 0)  parts.push(',"dims":{', dims.join(","), "}");
+      parts.push("}");
+      sock.send(parts.join(""));
+      whole = [];
+      nodes = [];
+      notes = [];
+      dims  = [];
+      bytes = TEACH_OVERHEAD;
     };
+    const put = (to: "whole" | "nodes" | "notes" | "dims", key: string, val: unknown) => {
+      const piece = JSON.stringify(key) + ":" + JSON.stringify(val);
+      const size = Buffer.byteLength(piece) + 1;
+      if (bytes > TEACH_OVERHEAD && bytes + size > TEACH_CHUNK) {
+        flush();
+      }
+      (to === "whole" ? whole : to === "nodes" ? nodes : to === "notes" ? notes : dims).push(piece);
+      bytes += size;
+      if (bytes >= TEACH_CHUNK) {
+        flush();
+      }
+    };
+    return { put, flush };
+  }
+
+  export function send_entries(chat: Chat, sock: To, ids: number[]): void {
+    const batch = Chat.know_batch(sock);
     const done = new Set<number>();
     for (const id of ids) {
       const [a, b] = Memory.pages_of(chat.mem, id);
@@ -2700,44 +2736,19 @@ namespace Chat {
       done.add(a);
       sock.data.seen.add("whole " + a);
       const entry = Chat.full_entry(chat, a, b);
-      const size = entry.text.length + (entry.echo?.length ?? 0) + (entry.mind?.length ?? 0) + 128;
-      if (est > 0 && est + size >= TEACH_CHUNK) {
-        flush();
-      }
-      whole[a] = entry;
-      est += size;
+      batch.put("whole", String(a), entry);
       const edims = Chat.entry_dims(chat, [entry], sock.data.dims);
       for (const [url, d] of Object.entries(edims)) {
-        dims[url] = d;
-        est += url.length + 16;
+        batch.put("dims", url, d);
       }
     }
-    flush();
+    batch.flush();
   }
 
   // a page of a message split in memory goes as the whole message, under
   // its first page's id, with how many pages it has (#151)
   export function teach(chat: Chat, sock: To, parts: Part[]): void {
-    let whole: Record<string, Entry> = {};
-    let nodes: Record<string, { text: string; when?: string }> = {};
-    let notes: Record<string, Aside[]> = {};
-    let dims: Record<string, Dims> = {};
-    let est = 0;
-    const flush = () => {
-      const has_w = Object.keys(whole).length > 0;
-      const has_n = Object.keys(nodes).length > 0;
-      const has_t = Object.keys(notes).length > 0;
-      const has_d = Object.keys(dims).length > 0;
-      if (!has_w && !has_n && !has_t && !has_d) {
-        return;
-      }
-      Chat.send(sock, { $: "know", ...(has_w ? { whole } : {}), ...(has_n ? { nodes } : {}), ...(has_t ? { notes } : {}), ...(has_d ? { dims } : {}) });
-      whole = {};
-      nodes = {};
-      notes = {};
-      dims = {};
-      est = 0;
-    };
+    const batch = Chat.know_batch(sock);
     const key = ([id, n, ref]: Part) => (ref === undefined ? id + "+" + n : "leaves " + ref);
     for (const [id, n, ref] of parts) {
       const pkey = key([id, n, ref]);
@@ -2751,25 +2762,18 @@ namespace Chat {
           const is_stub = kind === "tool" || kind === "echo";
           sock.data.seen.add((is_stub ? "stub " : "whole ") + a);
           const entry = is_stub ? Chat.stub_entry(chat, a, b) : Chat.full_entry(chat, a, b);
-          const size = entry.text.length + (entry.echo?.length ?? 0) + (entry.mind?.length ?? 0) + (entry.stub?.head?.length ?? 0) + 128;
-          if (est > 0 && est + size >= TEACH_CHUNK) {
-            flush();
-          }
-          whole[a] = entry;
-          est += size;
+          batch.put("whole", String(a), entry);
           if (!is_stub) {
             const edims = Chat.entry_dims(chat, [entry], sock.data.dims);
             for (const [url, d] of Object.entries(edims)) {
-              dims[url] = d;
-              est += url.length + 16;
+              batch.put("dims", url, d);
             }
           }
         }
         const texts = chat.mem.notes.get(a);
         if (texts !== undefined && texts !== sock.data.notes.get(a)) {
           sock.data.notes.set(a, texts);
-          notes[a] = texts;
-          est += 64;
+          batch.put("notes", String(a), texts);
         }
       }
       // a fold's summary, or a team copy's line under its page
@@ -2782,16 +2786,11 @@ namespace Chat {
           sock.data.nodes.set(nkey, text);
           const [x, y] = Memory.span_pages(chat.mem, part);
           const when = Memory.when(Memory.at(chat.mem, x).date, x === y ? undefined : Memory.at(chat.mem, y).date, true);
-          const size = text.length + 64;
-          if (est > 0 && est + size >= TEACH_CHUNK) {
-            flush();
-          }
-          nodes[nkey] = { text, when };
-          est += size;
+          batch.put("nodes", nkey, { text, when });
         }
       }
     }
-    flush();
+    batch.flush();
   }
 
   // the app's notes before messages the page shows whole (#223)
@@ -3364,7 +3363,7 @@ namespace Main {
   // a page the browser opens itself, not one the service worker keeps,
   // says whether it is signed in, and brings its chat's first messages
   // (#185): /a/<id>'s, the tree's, else the first agent's
-  export function opening_put(who: string, agent: string, cache: AgentCache, dims: Set<string>): string {
+  export function opening_put(who: string, agent: string, cache: AgentCache): string {
     const now = Date.now();
     for (const [k, item] of Main.openings) {
       if (now - item.at > OPENING_TTL || Main.openings.size >= OPENINGS_MAX) {
@@ -3372,7 +3371,7 @@ namespace Main {
       }
     }
     const seed = crypto.randomUUID();
-    Main.openings.set(seed, { who, agent, cache, dims, at: now });
+    Main.openings.set(seed, { who, agent, cache, at: now });
     return seed;
   }
 
@@ -3398,7 +3397,7 @@ namespace Main {
       const target = Main.chat_of(id);
       const out = Chat.opening(target);
       opening_json = out.json;
-      seed = Main.opening_put(Owner.hash(Owner.token(req)), target.id, out.cache, out.dims);
+      seed = Main.opening_put(Owner.hash(Owner.token(req)), target.id, out.cache);
     }
     const page = INDEX.replace("<html ", `<html data-first="${first}" data-signed="${signed ? "in" : "out"}"${seed === "" ? "" : ` data-seed="${seed}"`} `);
     const made = signed ? page.replace("</body>", () => `<script type="application/json" id="opening">${opening_json}</script>\n</body>`) : page;
@@ -3690,7 +3689,6 @@ namespace Main {
               ws.data.seed = null;
               if (seeded !== null) {
                 ws.data.caches.set(target.id, seeded.cache);
-                ws.data.dims = seeded.dims;
               }
               Chat.send(ws, { $: "team", agents: Main.mates() });
               Chat.join(target, ws, undefined, seeded !== null);

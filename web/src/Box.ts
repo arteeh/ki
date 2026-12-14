@@ -129,7 +129,7 @@ export function box_focus(): void {
   BOX.focus();
 }
 
-export function box_set(text: string): void {
+export function box_set(text: string, quiet = false): void {
   BOX.replaceChildren();
   let buf = "";
   text.split("\n").forEach((line, k) => {
@@ -155,7 +155,9 @@ export function box_set(text: string): void {
       sel.removeAllRanges();
     }
   }
-  HOOKS.input();
+  if (!quiet) {
+    HOOKS.input();
+  }
 }
 
 export function box_caret(): [number, number] {

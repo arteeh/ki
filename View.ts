@@ -266,6 +266,7 @@ export const IDLE     = "idle";
 export const USE_PING = 20000;
 
 export const FRAME = 2 ** 22;
+export const ENTRIES_MAX = 64;
 
 export const HINT = "Message Ki";
 
@@ -936,6 +937,9 @@ export function view_hear(v: View, msg: Server): Client[] {
     view_to(v, msg.agent);
   }
   if (msg.agent !== v.agent) {
+    if (v.on !== "") {
+      v.synced.delete(v.on);
+    }
     return [];
   }
   if (msg.agent !== v.held) {
@@ -959,6 +963,9 @@ export function view_hear(v: View, msg: Server): Client[] {
 
 function view_heard(v: View, msg: Server): Client[] {
   if (!OWN.includes(msg.$) && v.on !== v.agent) {
+    if (v.on !== "") {
+      v.synced.delete(v.on);
+    }
     return [];
   }
   switch (msg.$) {

@@ -123,6 +123,7 @@ const P = {
   copy  : 0,
   // the chat or subagent page whose rows #log holds (shown_key)
   drawn : "",
+  composer: "",
 };
 
 const SCROLL = {
@@ -130,6 +131,7 @@ const SCROLL = {
   stick : true,
   y     : 0,
   still : false,
+  fold  : null as string | null,
   away  : null as Back["away"],
   at    : null as Spot | null,
   wide  : innerWidth,
@@ -782,6 +784,9 @@ function chat(): void {
     if (ROWS_EL.offsetHeight !== SCROLL.rows_h || TAIL_EL.offsetHeight !== SCROLL.tail_h) {
       anchor_keep(false);
     }
+    if (Math.abs(LOG.scrollTop - SCROLL.y) >= 1) {
+      SCROLL.fold = null;
+    }
     if (at_end()) {
       SCROLL.end = true;
     } else if (LOG.scrollTop < SCROLL.y) {
@@ -844,12 +849,13 @@ function pick_place(): void {
 function signed(): void {
   document.body.className = "";
   BOX.dataset.placeholder = View.HINT;
+  P.composer = v.agent;
   Box.box_set(sessionStorage.getItem(kept("draft." + v.agent)) ?? "");
   renewed();
 }
 
 function typed(): void {
-  sessionStorage.setItem(kept("draft." + v.agent), Box.box_text());
+  sessionStorage.setItem(kept("draft." + (P.composer || v.agent)), Box.box_text());
   for (const [item, xhr] of UPS) {
     if (!item.isConnected) {
       UPS.delete(item);
@@ -1060,6 +1066,11 @@ function act(a: View.Act): void {
   const agent = v.agent;
   const said = a.$ === "Send" ? a.text.trim() : "";
   SCROLL.end = SCROLL.end || a.$ === "Send";
+  if (a.$ === "Open") {
+    SCROLL.fold = v.kids.has(a.ref) ? null : a.ref;
+  } else if (a.$ === "Send" || a.$ === "Shut") {
+    SCROLL.fold = null;
+  }
   P.rows = true;
   for (const msg of View.view_act(v, a)) {
     View.link_send(v, msg, a.$ === "Send" ? (out) => back(agent, a, out) : undefined, said);
@@ -1208,10 +1219,15 @@ function find_at(count: number, at: (i: number) => Element, mid: number): Elemen
   let hi = count;
   while (lo < hi) {
     const m = (lo + hi) >> 1;
-    if (at(m).getBoundingClientRect().bottom > mid) {
+    let r = m;
+    let box = at(r).getBoundingClientRect();
+    while (box.height <= 0 && ++r < hi) {
+      box = at(r).getBoundingClientRect();
+    }
+    if (r >= hi || box.bottom > mid) {
       hi = m;
     } else {
-      lo = m + 1;
+      lo = r + 1;
     }
   }
   for (let i = lo; i < count; i++) {
@@ -1337,10 +1353,11 @@ function anchor_keep(from_ro: boolean): void {
     SCROLL.at = spot(mid);
     return;
   }
-  const delta = box.top + at.offset - mid;
+  const delta = box.top + at.offset - mid + (LOG.scrollTop - SCROLL.y);
   if (Math.abs(delta) >= 0.5) {
+    const before = LOG.scrollTop;
     LOG.scrollTop += delta;
-    SCROLL.y = LOG.scrollTop;
+    SCROLL.y += LOG.scrollTop - before;
   }
 }
 
@@ -1635,7 +1652,6 @@ function hear_now(msg: View.Server): void {
   const sent = JSON.stringify(v.sent);
   const agent = v.agent;
   const page = v.page;
-  const filled = msg.$ === "know" && msg.whole !== undefined && Object.entries(msg.whole).some(([id, e]) => e.stub === undefined && v.whole.get(Number(id))?.stub !== undefined);
   for (const out of View.view_hear(v, msg)) {
     View.link_send(v, out);
   }
@@ -1644,7 +1660,7 @@ function hear_now(msg: View.Server): void {
   }
   const switched = v.agent !== agent;
   if (switched) {
-    composer_switch(agent, v.agent);
+    composer_switch(P.composer || agent, v.agent);
   }
   // a subagent the server has none of keeps no copy here
   if (msg.$ === "agent" && !msg.found) {
@@ -1680,7 +1696,18 @@ function hear_now(msg: View.Server): void {
   if (msg.$ === "state") {
     renew_due(msg.build);
   }
-  draw(!filled && msg.$ !== "zoom");
+  const active = !switched && v.on === v.agent && v.page === null;
+  let stick = true;
+  if (active) {
+    if ((msg.$ === "entry" || msg.$ === "delta") && msg.agent === undefined) {
+      SCROLL.fold = null;
+      SCROLL.stick = true;
+    } else if (msg.$ === "zoom" && v.open.has(msg.ref) && SCROLL.fold === msg.ref && document.querySelector(`#log summary[data-act="${CSS.escape(JSON.stringify({ $: "Shut", ref: msg.ref }))}"]`) !== null) {
+      SCROLL.fold = null;
+      stick = false;
+    }
+  }
+  draw(stick);
   clearTimeout(P.copy);
   P.copy = setTimeout(copy_keep, COPY_AFTER) as unknown as number;
 }
@@ -2166,28 +2193,31 @@ function body_flush(): void {
     return;
   }
   const agent = v.agent;
-  const ids = [...BODY.want].filter((id) => v.whole.get(id)?.stub !== undefined);
+  const all = [...BODY.want].filter((id) => v.whole.get(id)?.stub !== undefined);
   BODY.want.clear();
-  if (ids.length === 0) {
+  if (all.length === 0) {
     return;
   }
-  for (const id of ids) {
-    BODY.asked.add(id);
-  }
-  View.link_send(v, { $: "entries", ids }, (out) => {
-    if (BODY.agent === agent) {
-      for (const id of ids) {
-        BODY.asked.delete(id);
-      }
+  for (let i = 0; i < all.length; i += View.ENTRIES_MAX) {
+    const ids = all.slice(i, i + View.ENTRIES_MAX);
+    for (const id of ids) {
+      BODY.asked.add(id);
     }
-    if (out.error !== undefined && v.agent === agent) {
-      for (const d of document.querySelectorAll<HTMLDetailsElement>("#log details.line[open][data-stub]")) {
-        if (stub_ids_of(d).some((id) => ids.includes(id))) {
-          stub_note(d, "Could not load: " + out.error);
+    View.link_send(v, { $: "entries", ids }, (out) => {
+      if (BODY.agent === agent) {
+        for (const id of ids) {
+          BODY.asked.delete(id);
         }
       }
-    }
-  });
+      if (out.error !== undefined && v.agent === agent) {
+        for (const d of document.querySelectorAll<HTMLDetailsElement>("#log details.line[open][data-stub]")) {
+          if (stub_ids_of(d).some((id) => ids.includes(id))) {
+            stub_note(d, "Could not load: " + out.error);
+          }
+        }
+      }
+    });
+  }
 }
 
 function lazy_open(el: HTMLDetailsElement): void {
@@ -2204,7 +2234,14 @@ function lazy_open(el: HTMLDetailsElement): void {
 // the user's own: an opened row stays open while it is the same call's;
 // a shown page keeps the height it posted
 function attrs_set(was: Element, now: Element): void {
-  const mine = (a: Attr) => (a.name === "open" && was.getAttribute("data-of") === now.getAttribute("data-of")) || (a.name === "style" && was.matches("iframe.page"));
+  const was_of = was.getAttribute("data-of");
+  const now_of = now.getAttribute("data-of");
+  const promoted = was instanceof HTMLDetailsElement && was.matches("details.line") && was.open && was_of === null && now_of !== null;
+  if (promoted) {
+    OPENED.add(now_of);
+    opened_keep();
+  }
+  const mine = (a: Attr) => (a.name === "open" && (was_of === now_of || promoted)) || (a.name === "style" && was.matches("iframe.page"));
   for (const a of [...was.attributes].filter((a) => !mine(a) && !now.hasAttribute(a.name))) {
     was.removeAttribute(a.name);
   }
@@ -2287,15 +2324,20 @@ function earlier_watch(): void {
   }
 }
 
-let HOLD_GEN = 0;
+let HOLD_SEQ = 0;
+let HOLD_ID  = 0;
 
 function draw(stick = true): void {
   SCROLL.stick = SCROLL.stick && stick;
-  if (HOLD_GEN !== 0) {
+  if (HOLD_ID !== 0) {
     return;
   }
   if (P.frame === 0) {
     P.frame = requestAnimationFrame(() => {
+      P.frame = 0;
+      if (HOLD_ID !== 0) {
+        return;
+      }
       paint();
       mine_show();
     });
@@ -2483,6 +2525,7 @@ function mine_show(): void {
 }
 
 function down(): void {
+  SCROLL.fold = null;
   to_end();
   SCROLL.end = true;
   mine_show();
@@ -2520,7 +2563,13 @@ function open_early(path: string): void {
   if (P.at !== "") {
     copy_keep_soon(v.agent, v.page);
   }
-  chat_to(agent);
+  for (const msg of View.view_switch(v, agent)) {
+    View.link_send(v, msg);
+  }
+  BODY.want.clear();
+  BODY.asked.clear();
+  BODY.agent = agent;
+  P.rows = true;
 }
 
 function go(path: string): void {
@@ -2690,24 +2739,33 @@ function moved(levels: number, change: () => void): void {
     change();
     return;
   }
-  const gen = ++HOLD_GEN;
-  const clear = () => {
-    if (HOLD_GEN === gen) {
-      HOLD_GEN = 0;
+  const gen = ++HOLD_SEQ;
+  HOLD_ID = gen;
+  if (P.frame !== 0) {
+    cancelAnimationFrame(P.frame);
+    P.frame = 0;
+  }
+  let done = false;
+  const fallback = setTimeout(() => release(true), 1000);
+  const release = (redraw: boolean) => {
+    if (done) {
+      return;
+    }
+    done = true;
+    clearTimeout(fallback);
+    if (HOLD_ID === gen) {
+      HOLD_ID = 0;
+      if (redraw) {
+        draw();
+      }
     }
   };
   const move = document.startViewTransition(() => {
-    clear();
+    release(false);
     change();
   });
-  setTimeout(() => {
-    if (HOLD_GEN === gen) {
-      HOLD_GEN = 0;
-      draw();
-    }
-  }, 250);
   // a transition another one skips rejects these
-  move.ready.catch(clear);
+  move.ready.catch(() => release(true));
   move.finished.catch(() => {});
 }
 
@@ -2718,25 +2776,34 @@ function composer_switch(from: string, to: string): void {
   if (to !== IMPORT.agent && $("#import").matches(":popover-open")) {
     $("#import").hidePopover();
   }
-  sessionStorage.setItem(kept("draft." + from), Box.box_text());
+  if (from !== "") {
+    sessionStorage.setItem(kept("draft." + from), Box.box_text());
+  }
+  P.composer = to;
   mic_stop();
   P.after = null;
   SLASH.picked.clear();
-  Box.box_set(sessionStorage.getItem(kept("draft." + to)) ?? "");
+  for (const [item, xhr] of UPS) {
+    UPS.delete(item);
+    xhr.abort();
+  }
+  Box.box_set(sessionStorage.getItem(kept("draft." + to)) ?? "", true);
   SCROLL.end = true;
+  SCROLL.fold = null;
   P.rows = true;
 }
 
 // to another agent's chat: the server sends it, the box holds its draft
 function chat_to(agent: string): void {
-  if (agent === v.agent) {
-    return;
+  const from = P.composer || v.agent;
+  if (agent !== v.agent) {
+    for (const msg of View.view_switch(v, agent)) {
+      View.link_send(v, msg);
+    }
   }
-  const from = v.agent;
-  for (const msg of View.view_switch(v, agent)) {
-    View.link_send(v, msg);
+  if (P.composer !== agent) {
+    composer_switch(from, agent);
   }
-  composer_switch(from, agent);
 }
 
 function route(): void {
@@ -2868,6 +2935,7 @@ function popped(ev: PopStateEvent): void {
     lay(want, k, false);
     moved(want.length - depth(P.at).length, route);
   } else if (location.pathname + location.search + location.hash !== P.at) {
+    open_early(location.pathname + location.search);
     const levels = stack().length - depth(P.at).length;
     if (get(ev, "hasUAVisualTransition") === true) {
       route();
@@ -3429,11 +3497,17 @@ function settings_draw(page: Page): void {
     const cat = catalog();
     const on = listed("vendors");
     const parts = value.split(":");
-    if (!(VENDORS as string[]).includes(parts[0] ?? "")) {
-      const [raw_id = "", raw_effort, raw_speed] = parts;
-      remember_profiles();
-      const prof = profs.find((p) => p.id === raw_id && p.list.length > 0)
-        ?? (row(key)?.from === "env" ? profs.find((p) => p.name.trim() === raw_id.trim() && p.list.length > 0) : undefined);
+    const is_vendor = (VENDORS as string[]).includes(parts[0] ?? "");
+    const [raw_id = "", raw_effort, raw_speed] = parts;
+    remember_profiles();
+    const match_profile = () => profs.find((p) => p.id === raw_id && p.list.length > 0)
+      ?? (row(key)?.from === "env" ? profs.find((p) => p.name.trim() === raw_id.trim() && p.list.length > 0) : undefined);
+    const prof = !is_vendor || parts.length === 1
+      ? match_profile()
+      : parts.length <= 3 && Pick.model(cat, parts[0] as Vendor, parts[1] ?? "") === undefined
+        ? match_profile()
+        : undefined;
+    if (!is_vendor || prof !== undefined) {
       if (prof === undefined) {
         const label = prof_names.get(raw_id) ?? "Unavailable profile";
         return [{ ...none, text: label, small: "Profile", off: true }, "No such profile."];

@@ -682,27 +682,29 @@ function config_compactor(text: string, offer: Offer, full: Offer["catalog"], kn
     return { pick: empty, why: null };
   }
   const parts = text.split(":");
-  if (!(VENDORS as string[]).includes(parts[0])) {
-    if (parts.length <= 3) {
-      const [raw_id, raw_effort, raw_speed] = parts;
-      const by_id = known.get(raw_id);
-      const hit: [string, string] | undefined = by_id !== undefined ? [raw_id, by_id]
-        : from_env ? [...known].find(([, name]) => name === raw_id || name === raw_id.trim()) : undefined;
-      if (hit !== undefined) {
-        const [id, name] = hit;
-        const norm = [id, ...parts.slice(1)].join(":");
-        const exact = Pick.profile_read(norm, offer);
-        if (exact !== null) {
-          return { pick: exact, why: null };
-        }
-        const mended = Pick.profile(id, offer, raw_effort ?? "medium", raw_speed ?? "slow");
-        if (mended !== null) {
-          config_said("ki: config compactor " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
-          return { pick: mended, why: null };
-        }
-        return { pick: { ...empty, profile: id }, why: "Compactor profile " + JSON.stringify(name) + " has no available models: re-enable a provider or pick another in Settings" };
+  const is_vendor = (VENDORS as string[]).includes(parts[0]);
+  const maybe_profile = !is_vendor || parts.length === 1 || (parts.length <= 3 && Pick.model(full, parts[0] as Vendor, parts[1] ?? "") === undefined);
+  if (maybe_profile && parts.length <= 3) {
+    const [raw_id, raw_effort, raw_speed] = parts;
+    const by_id = known.get(raw_id);
+    const hit: [string, string] | undefined = by_id !== undefined ? [raw_id, by_id]
+      : from_env ? [...known].find(([, name]) => name === raw_id || name === raw_id.trim()) : undefined;
+    if (hit !== undefined) {
+      const [id, name] = hit;
+      const norm = [id, ...parts.slice(1)].join(":");
+      const exact = Pick.profile_read(norm, offer);
+      if (exact !== null) {
+        return { pick: exact, why: null };
       }
+      const mended = Pick.profile(id, offer, raw_effort ?? "medium", raw_speed ?? "slow");
+      if (mended !== null) {
+        config_said("ki: config compactor " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
+        return { pick: mended, why: null };
+      }
+      return { pick: { ...empty, profile: id }, why: "Compactor profile " + JSON.stringify(name) + " has no available models: re-enable a provider or pick another in Settings" };
     }
+  }
+  if (!is_vendor) {
     throw new Error("config: compactor is no vendor:model:effort:speed or profile" + (from_env ? " (ID or name)" : "") + " offered here: " + text);
   }
   const [vendor, model, effort, speed] = parts;

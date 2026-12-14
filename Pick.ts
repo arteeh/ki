@@ -385,7 +385,7 @@ export namespace Pick {
 
   export function profile_read(text: string, offer: Offer): Pick | null {
     const parts = text.split(":");
-    if (parts.length < 1 || parts.length > 3) {
+    if (parts.length > 3) {
       return null;
     }
     const [id, effort, speed] = parts;
