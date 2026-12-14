@@ -779,6 +779,9 @@ function chat(): void {
     if (LOG.hidden) {
       return;
     }
+    if (ROWS_EL.offsetHeight !== SCROLL.rows_h || TAIL_EL.offsetHeight !== SCROLL.tail_h) {
+      anchor_keep(false);
+    }
     if (at_end()) {
       SCROLL.end = true;
     } else if (LOG.scrollTop < SCROLL.y) {
@@ -796,45 +799,7 @@ function chat(): void {
   $(".down").onclick = down;
   const keep = new ResizeObserver(() => {
     pick_place();
-    if (LOG.hidden) {
-      return;
-    }
-    const rh = ROWS_EL.offsetHeight;
-    const th = TAIL_EL.offsetHeight;
-    const grew = rh !== SCROLL.rows_h || th !== SCROLL.tail_h;
-    SCROLL.rows_h = rh;
-    SCROLL.tail_h = th;
-    if (SCROLL.still) {
-      SCROLL.still = false;
-      SCROLL.at = SCROLL.end ? null : spot();
-      return;
-    }
-    if (SCROLL.end) {
-      if (!at_end()) {
-        to_end();
-      }
-      return;
-    }
-    if (!grew || innerWidth !== SCROLL.wide) {
-      return;
-    }
-    const at = SCROLL.at;
-    if (at === null || !at.el.isConnected) {
-      SCROLL.at = spot();
-      return;
-    }
-    const rect = LOG.getBoundingClientRect();
-    const mid = rect.top + rect.height / 2;
-    const box = at.el.getBoundingClientRect();
-    if (box.height <= 0) {
-      SCROLL.at = spot(mid);
-      return;
-    }
-    const delta = box.top + at.offset - mid;
-    if (Math.abs(delta) >= 0.5) {
-      LOG.scrollTop += delta;
-      SCROLL.y = LOG.scrollTop;
-    }
+    anchor_keep(true);
   });
   keep.observe(LOG);
   keep.observe(ROWS_EL);
@@ -1335,6 +1300,50 @@ function spot_track(): void {
   SCROLL.at = spot(mid);
 }
 
+function anchor_keep(from_ro: boolean): void {
+  if (LOG.hidden) {
+    return;
+  }
+  const rh = ROWS_EL.offsetHeight;
+  const th = TAIL_EL.offsetHeight;
+  const grew = rh !== SCROLL.rows_h || th !== SCROLL.tail_h;
+  SCROLL.rows_h = rh;
+  SCROLL.tail_h = th;
+  if (SCROLL.still) {
+    if (from_ro || grew) {
+      SCROLL.still = false;
+      SCROLL.at = SCROLL.end ? null : spot();
+    }
+    return;
+  }
+  if (SCROLL.end) {
+    if (from_ro && !at_end()) {
+      to_end();
+    }
+    return;
+  }
+  if (!grew || innerWidth !== SCROLL.wide) {
+    return;
+  }
+  const at = SCROLL.at;
+  if (at === null || !at.el.isConnected) {
+    SCROLL.at = spot();
+    return;
+  }
+  const rect = LOG.getBoundingClientRect();
+  const mid = rect.top + rect.height / 2;
+  const box = at.el.getBoundingClientRect();
+  if (box.height <= 0) {
+    SCROLL.at = spot(mid);
+    return;
+  }
+  const delta = box.top + at.offset - mid;
+  if (Math.abs(delta) >= 0.5) {
+    LOG.scrollTop += delta;
+    SCROLL.y = LOG.scrollTop;
+  }
+}
+
 function spot_sync(): void {
   SCROLL.rows_h = ROWS_EL.offsetHeight;
   SCROLL.tail_h = TAIL_EL.offsetHeight;
@@ -1671,7 +1680,7 @@ function hear_now(msg: View.Server): void {
   if (msg.$ === "state") {
     renew_due(msg.build);
   }
-  draw(!filled);
+  draw(!filled && msg.$ !== "zoom");
   clearTimeout(P.copy);
   P.copy = setTimeout(copy_keep, COPY_AFTER) as unknown as number;
 }
@@ -2309,6 +2318,9 @@ function paint(): void {
     SCROLL.stick = true;
     bars();
     return;
+  }
+  if (ROWS_EL.offsetHeight !== SCROLL.rows_h || TAIL_EL.offsetHeight !== SCROLL.tail_h) {
+    anchor_keep(false);
   }
   const follow = SCROLL.stick && SCROLL.end;
   const at = P.rows && !follow ? anchor() : null;

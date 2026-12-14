@@ -94,7 +94,7 @@ function dim_attrs(url: string): string {
     DIM_MISS = true;
     return "";
   }
-  return ` width="${d[0]}" height="${d[1]}" style="--w:${d[0]};--h:${d[1]}"`;
+  return ` width="${d[0]}" height="${d[1]}" style="--mw:${d[0]};--mh:${d[1]}"`;
 }
 
 // the names that link to their chat (#141): the team's, and the running

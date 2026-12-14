@@ -461,7 +461,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 
 .msg .media { display: block; width: fit-content; max-width: 100%; margin: .4em 0; }
 .msg :is(img, video):is(.media, .media > *) { display: block; max-width: 100%; max-height: 70vh; width: auto; height: auto; border-radius: 8px; }
-.msg :is(img, video):is(.media, .media > *)[style*="--w:"] { width: min(calc(var(--w) * 1px), calc(70vh * var(--w) / var(--h))); aspect-ratio: var(--w) / var(--h); height: auto; }
+.msg :is(img, video):is(.media, .media > *)[style*="--mw:"] { width: min(calc(var(--mw) * 1px), calc(70vh * var(--mw) / var(--mh))); aspect-ratio: var(--mw) / var(--mh); height: auto; }
 .msg audio.media { width: min(100%, 480px); }
 .msg a.file { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; margin: .2em 0; padding: 6px 12px; border: 1px solid var(--frame); border-radius: 10px; background: var(--lift); color: var(--ink); font: 14px/1.4 var(--sans); font-style: normal; text-decoration: none; vertical-align: middle; }
 @media (hover: hover) { .msg a.file:hover { background: var(--hover); } } @media (hover: none) { .msg a.file:active { background: var(--hover); } }
@@ -492,7 +492,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 
 .pics { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .pics img { display: block; height: 120px; max-width: 100%; object-fit: cover; border-radius: 8px; border: 1px solid var(--hair); }
-.pics img[style*="--w:"] { width: auto; aspect-ratio: var(--w) / var(--h); }
+.pics img[style*="--mw:"] { width: auto; aspect-ratio: var(--mw) / var(--mh); }
 :is(.pics, .msg a.media) img, .field .item:has(> img) { cursor: zoom-in; }
 
 #viewer { --ink: #e3e3e6; --mid: #a6a6ad; --hover: #37373d; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; flex-direction: column; color: var(--ink); background: #171719; overflow: hidden; overscroll-behavior: contain; touch-action: none; user-select: none; -webkit-user-select: none; text-wrap: wrap; contain: strict; }
