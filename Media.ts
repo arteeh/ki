@@ -368,14 +368,22 @@ function jpeg_dims(peek: Peek, file_size: number): Dims | null {
     let m = hdr[1];
     let p = pos + 2;
     while (m === 0xff && p < file_size) {
-      const next = peek(p, 1);
-      if (next === null) {
+      const fill = peek(p, Math.min(4096, file_size - p));
+      if (fill === null) {
         return dims_ok(orient >= 5 && orient <= 8 ? h : w, orient >= 5 && orient <= 8 ? w : h);
       }
-      m = next[0];
-      p += 1;
+      let k = 0;
+      while (k < fill.length && fill[k] === 0xff) {
+        k += 1;
+      }
+      if (k < fill.length) {
+        m = fill[k];
+        p += k + 1;
+        break;
+      }
+      p += fill.length;
     }
-    if (m === 0xd9 || m === 0xda) {
+    if (m === 0xff || m === 0xd9 || m === 0xda) {
       break;
     }
     if (m === 0x00 || m === 0x01 || (m >= 0xd0 && m <= 0xd8)) {
@@ -396,10 +404,12 @@ function jpeg_dims(peek: Peek, file_size: number): Dims | null {
         orient = exif_orientation(app1);
       }
     } else if ((m >= 0xc0 && m <= 0xc3) || (m >= 0xc5 && m <= 0xc7) || (m >= 0xc9 && m <= 0xcb) || (m >= 0xcd && m <= 0xcf)) {
-      const sof = peek(p + 2, 7);
-      if (sof !== null && sof.length >= 7) {
-        h = u16be(sof, 1);
-        w = u16be(sof, 3);
+      if (seg_len >= 9) {
+        const sof = peek(p + 2, 7);
+        if (sof !== null && sof.length >= 7) {
+          h = u16be(sof, 1);
+          w = u16be(sof, 3);
+        }
       }
     }
     if (w > 0 && h > 0 && orient !== 0) {
@@ -526,6 +536,9 @@ function mp4_mdia_video(peek: Peek, mdia: Box): boolean {
       break;
     }
     if (box.type === "hdlr") {
+      if (box.end - box.data < 12) {
+        return false;
+      }
       const h = peek(box.data, 12);
       return h !== null && h.length >= 12 && fourcc(h, 8) === "vide";
     }
@@ -654,7 +667,8 @@ function webm_dims(peek: Peek, file_size: number): Dims | null {
         return null;
       }
       const raw = peek(data_pos, tracks_len);
-      return raw === null ? null : ebml_tracks_dims(raw, 0, raw.length);
+      const d = raw === null ? null : ebml_tracks_dims(raw, 0, raw.length);
+      return d === null ? null : dims_ok(d[0], d[1]);
     }
     if (id.value === EBML_CLUSTER || size.unknown) {
       return null;
