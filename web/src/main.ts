@@ -661,7 +661,7 @@ function keyboard(): boolean {
 function chat(): void {
   const file = $("input[type=file]", HTMLInputElement);
   Box.box_new(BOX, { input: typed, files: attach, caret: slash_draw });
-  BOX.addEventListener("blur", () => draw(false));
+  BOX.addEventListener("blur", () => draw());
   // never the Enter that ends a composition (Japanese, Chinese: Safari
   // ends it first, so only its keyCode, 229, says so)
   BOX.onkeydown = (ev) => {
@@ -739,7 +739,7 @@ function chat(): void {
       Box.box_reveal();
     }
     pick_place();
-    draw(true);
+    draw();
   };
   const vv = must(visualViewport, "visualViewport");
   vv.onresize = fit;
@@ -799,8 +799,8 @@ function chat(): void {
   }, true);
   addEventListener("resize", resized);
   // a subagent's row says how long it has been at its tool
-  setInterval(() => v.team.some((m) => (m.subs ?? []).length > 0) && draw(false), 30e3);
-  draw(true);
+  setInterval(() => v.team.some((m) => (m.subs ?? []).length > 0) && draw(), 30e3);
+  draw();
 }
 
 // an open menu goes with its knob, as the keyboard or a turn moves it
@@ -828,7 +828,7 @@ function typed(): void {
     }
   }
   slash_draw();
-  draw(true);
+  draw();
 }
 
 // the / list over the composer (#203, #238): at, the entry the arrow keys
@@ -1013,7 +1013,7 @@ function act(a: View.Act): void {
   for (const msg of View.view_act(v, a)) {
     View.link_send(v, msg, a.$ === "Send" ? (out) => back(agent, a, out) : undefined, said);
   }
-  draw(a.$ === "Send");
+  draw(a.$ !== "Open" && a.$ !== "Shut");
 }
 
 function click(ev: MouseEvent): void {
@@ -1215,7 +1215,7 @@ function mic_stop(): void {
 async function mic(): Promise<void> {
   if (P.rec !== null) {
     mic_stop();
-    draw(false);
+    draw();
     return;
   }
   if (P.asking) {
@@ -1255,7 +1255,7 @@ async function mic(): Promise<void> {
     return;
   }
   P.rec = { rec, agent };
-  draw(false);
+  draw();
   meter(stream, rec);
 }
 
@@ -1297,11 +1297,11 @@ function meter(stream: MediaStream, rec: MediaRecorder): void {
 function words(audio: Blob, agent: string): void {
   const act: View.Client = { $: "voice", type: audio.type, body: () => audio, agent };
   View.link_send(v, act, (out) => heard(agent, out));
-  draw(false);
+  draw();
 }
 
 function heard(agent: string, out: View.Answer): void {
-  draw(false);
+  draw();
   const text = out.text?.trim() ?? "";
   if (text === "") {
     toast(out.error ?? "No words heard.");
@@ -1335,7 +1335,7 @@ function connect(): void {
     hear : hear,
     lost : lost,
   });
-  setTimeout(() => draw(false), View.GRACE + 100);
+  setTimeout(() => draw(), View.GRACE + 100);
 }
 
 // the agent whose chat is on screen, if one is: not the list, Settings or
@@ -1376,8 +1376,8 @@ const ME_BACKOFF = { at: 0, step: 0, in: false, gen: 0 };
 // a sign-in that ended sends to the start, with nothing of the session
 // left on screen or in the browser (#185); the link tries again meanwhile
 function lost(up: boolean): void {
-  draw(true);
-  setTimeout(() => draw(false), View.GRACE + 100);
+  draw();
+  setTimeout(() => draw(), View.GRACE + 100);
   if (up) {
     ME_BACKOFF.at = 0;
     ME_BACKOFF.step = 0;
@@ -1424,7 +1424,7 @@ function hear_now(msg: View.Server): void {
         location.reload();
       }] : undefined);
     }
-    draw(false);
+    draw();
     return;
   }
   if (msg.$ === "view") {
@@ -1494,7 +1494,7 @@ function hear_now(msg: View.Server): void {
   if (msg.$ === "state") {
     renew_due(msg.build);
   }
-  draw(true);
+  draw();
   clearTimeout(P.copy);
   P.copy = setTimeout(copy_keep, COPY_AFTER) as unknown as number;
 }
@@ -1951,7 +1951,7 @@ const EARLIER = new IntersectionObserver((seen) => {
   if (seen.some((e) => e.isIntersecting)) {
     View.view_earlier(v).forEach((out) => View.link_send(v, out));
     P.rows = true;
-    draw(false);
+    draw();
   }
 }, { root: LOG, rootMargin: "100% 0px 0px 0px" });
 
@@ -1969,7 +1969,7 @@ function earlier_watch(): void {
   }
 }
 
-function draw(stick: boolean): void {
+function draw(stick = true): void {
   SCROLL.stick = SCROLL.stick && stick;
   if (P.frame === 0) {
     P.frame = requestAnimationFrame(() => {
@@ -1979,12 +1979,12 @@ function draw(stick: boolean): void {
   }
 }
 
-function paint_now(stick: boolean): void {
+function paint_now(): void {
   if (P.frame !== 0) {
     cancelAnimationFrame(P.frame);
     P.frame = 0;
   }
-  SCROLL.stick = SCROLL.stick && stick;
+  SCROLL.stick = true;
   paint();
   mine_show();
 }
@@ -2479,7 +2479,7 @@ function route(): void {
   }
   in_use();
   notes_close();
-  paint_now(chat && SCROLL.end);
+  paint_now();
 }
 
 function popped(ev: PopStateEvent): void {
@@ -2503,7 +2503,7 @@ function popped(ev: PopStateEvent): void {
     }
   }
   Viewer.viewer_sync();
-  draw(true);
+  draw();
 }
 
 const PAGE_WAIT = 10000;
@@ -3588,7 +3588,7 @@ function renew_due(build: string | undefined): void {
     return;
   }
   RENEW.due = true;
-  draw(false);
+  draw();
 }
 
 function build_same(build: string): boolean {
