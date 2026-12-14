@@ -493,20 +493,24 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .pics img { display: block; height: 120px; max-width: 100%; object-fit: cover; border-radius: 8px; border: 1px solid var(--hair); }
 :is(.pics, .msg a.media) img, .field .item:has(> img) { cursor: zoom-in; }
 
-#viewer { --ink: #e3e3e6; --mid: #a6a6ad; --hover: #37373d; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; flex-direction: column; color: var(--ink); background: #171719; overflow: hidden; overscroll-behavior: contain; touch-action: none; user-select: none; -webkit-user-select: none; text-wrap: wrap; }
-#viewer[open] { display: flex; }
+#viewer { --ink: #e3e3e6; --mid: #a6a6ad; --hover: #37373d; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; flex-direction: column; color: var(--ink); background: #171719; overflow: hidden; overscroll-behavior: contain; touch-action: none; user-select: none; -webkit-user-select: none; text-wrap: wrap; contain: strict; }
+#viewer[open] { display: flex; will-change: transform; }
 #viewer::backdrop { background: #171719; }
-#viewer .bar { flex: none; display: flex; align-items: center; gap: 4px; min-height: 52px; padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left)); }
+#viewer .bar { flex: none; display: flex; align-items: center; gap: 4px; min-height: 52px; padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left)); contain: layout style paint; }
 #viewer .name { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14.5px; }
-#viewer .zoom { flex: none; margin-right: 6px; font: 12px var(--mono); color: var(--mid); }
+#viewer .zoom { flex: none; margin-right: 6px; width: 5ch; height: 16px; text-align: right; font: 12px/16px var(--mono); color: var(--mid); font-variant-numeric: tabular-nums; contain: strict; }
 #viewer :is(.get, .shut) { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; color: var(--ink); }
 @media (hover: hover) { #viewer :is(.get, .shut):hover { background: var(--hover); } } @media (hover: none) { #viewer :is(.get, .shut):active { background: var(--hover); } }
 #viewer :is(.get, .shut) svg { width: 22px; height: 22px; stroke-width: 1.8; }
-#viewer .stage { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: zoom-in; }
+#viewer .stage { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: zoom-in; contain: strict; }
 #viewer.big .stage { cursor: grab; }
 #viewer.big .stage:active { cursor: grabbing; }
+#viewer[open] .stage :is(img, canvas) { will-change: transform; }
+#viewer .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#viewer .stage canvas[hidden] { display: none; }
 #viewer .stage img { position: absolute; left: 0; top: 0; max-width: none; max-height: none; transform-origin: 0 0; -webkit-user-drag: none; }
-#viewer .stage img.wait { visibility: hidden; }
+#viewer .stage img[hidden] { display: none; }
+#viewer .stage :is(img, canvas).wait { visibility: hidden; }
 #viewer.ease .stage img { transition: transform .2s ease-out; }
 #viewer .why { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--mid); font-size: 14.5px; }
 #viewer :is(.prev, .next) { position: absolute; top: 50%; translate: 0 -50%; display: grid; place-items: center; width: 44px; height: 64px; border-radius: 10px; color: var(--ink); background: rgb(0 0 0 / .4); }
