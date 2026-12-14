@@ -31,7 +31,7 @@ import * as Timer from "./Timer.ts";
 import { Tools, type Seat, type Subs } from "./Tools.ts";
 import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, FOCUSED, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_kind, media_name, media_query_name, media_refs, media_url, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Dims, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, FOCUSED, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_kind, media_name, media_query_name, media_refs, media_url, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Dims, type Entry, type Live, type Part, type Pending, type Queued, type Server as Out, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -52,10 +52,17 @@ import badge from "./web/badge.png" with { type: "file" };
 
 // agent: the chat a browser shows, by its agent's id
 type OutParts = { job: string; parts: number; got: number; chunks: Array<string | undefined> };
-type Sock = ServerWebSocket<{ who: string; tab: string; wire: string | null; host: string | null; scratch: string; shell: string | null; device: string | null; seen: Set<string>; notes: Map<number, Aside[]>; dims: Set<string>; parts: Map<string, OutParts>; active: number; focused: number; agent: string }>;
+type AgentCache = { seen: Set<string>; nodes: Map<string, string>; notes: Map<number, Aside[]> };
+type OpeningSeed = { who: string; agent: string; cache: AgentCache; dims: Set<string>; at: number };
+type Sock = ServerWebSocket<{ who: string; tab: string; wire: string | null; host: string | null; scratch: string; shell: string | null; device: string | null; seen: Set<string>; nodes: Map<string, string>; notes: Map<number, Aside[]>; caches: Map<string, AgentCache>; dims: Set<string>; seed: string | null; parts: Map<string, OutParts>; active: number; focused: number; agent: string }>;
 
 // where a chat's messages go: a link, or a page being made (#185)
-type To = { data: { seen: Set<string>; notes: Map<number, Aside[]>; dims: Set<string> }; send: (text: string) => unknown };
+type To = { data: { seen: Set<string>; nodes: Map<string, string>; notes: Map<number, Aside[]>; dims: Set<string> }; send: (text: string) => unknown };
+
+const SOCK_CACHE_MAX = 12;
+const OPENINGS_MAX   = 64;
+const OPENING_TTL    = 60_000;
+const TEACH_CHUNK    = Math.floor(FRAME / 2);
 
 type Body = { fh: fs.promises.FileHandle; size: number };
 
@@ -957,6 +964,15 @@ namespace Chat {
     const images = roots.flatMap((r) => r.images ?? []);
     const dims = Chat.entry_dims(chat, [{ ...said, images, media }]);
     Chat.all(chat, { $: "entry", id: i, kind, ...said, date, images, ...(media.length > 0 ? { media } : {}), ...(Object.keys(dims).length > 0 ? { dims } : {}), of, tool, from, mind, ...pages, ...queued });
+    for (const sock of chat.socks) {
+      sock.data.seen.add("whole " + i);
+      for (let k = 0; k < roots.length; k++) {
+        sock.data.seen.add((i + k) + "+1");
+      }
+      for (const url of Object.keys(dims)) {
+        sock.data.dims.add(url);
+      }
+    }
     if (first && Chat.real(roots[0])) {
       chat.gist = roots[0].i;
     }
@@ -2282,10 +2298,21 @@ namespace Chat {
     return -1;
   }
 
-  export function join(chat: Chat, sock: Sock, replaced?: string): void {
+  export function join(chat: Chat, sock: Sock, replaced?: string, warm = false): void {
     sock.data.agent = chat.id;
-    sock.data.seen = new Set();
-    sock.data.notes = new Map();
+    const hit = warm && replaced === undefined ? sock.data.caches.get(chat.id) : undefined;
+    const cache: AgentCache = hit ?? { seen: new Set(), nodes: new Map(), notes: new Map() };
+    sock.data.caches.delete(chat.id);
+    sock.data.caches.set(chat.id, cache);
+    for (const old of sock.data.caches.keys()) {
+      if (sock.data.caches.size <= SOCK_CACHE_MAX) {
+        break;
+      }
+      sock.data.caches.delete(old);
+    }
+    sock.data.seen = cache.seen;
+    sock.data.nodes = cache.nodes;
+    sock.data.notes = cache.notes;
     chat.socks.add(sock);
     Chat.greet(chat, sock, replaced);
   }
@@ -2301,12 +2328,14 @@ namespace Chat {
   // a page's first messages, as its link would be sent them, so it draws
   // its chat before the link is up (#185); \u003c for <, which could end
   // the script element they are in
-  export function opening(chat: Chat): string {
+  export function opening(chat: Chat): { json: string; cache: AgentCache; dims: Set<string> } {
     const texts: string[] = [];
-    const to = { data: { seen: new Set<string>(), notes: new Map<number, Aside[]>(), dims: new Set<string>() }, send: (text: string) => texts.push(text) };
+    const cache: AgentCache = { seen: new Set(), nodes: new Map(), notes: new Map() };
+    const dims = new Set<string>();
+    const to: To = { data: { ...cache, dims }, send: (text: string) => texts.push(text) };
     Chat.send(to, { $: "team", agents: Main.mates() });
     Chat.greet(chat, to);
-    return "[" + texts.join(",").replaceAll("<", "\\u003c") + "]";
+    return { json: "[" + texts.join(",").replaceAll("<", "\\u003c") + "]", cache, dims };
   }
 
   export async function answer(chat: Chat, sock: Sock, msg: Record<string, unknown>): Promise<void> {
@@ -2608,32 +2637,81 @@ namespace Chat {
   // a page of a message split in memory goes as the whole message, under
   // its first page's id, with how many pages it has (#151)
   export function teach(chat: Chat, sock: To, parts: Part[]): void {
-    const starts: number[] = [];
+    let whole: Record<string, Entry> = {};
+    let nodes: Record<string, { text: string; when?: string }> = {};
+    let notes: Record<string, Aside[]> = {};
+    let dims: Record<string, Dims> = {};
+    let est = 0;
+    const flush = () => {
+      const has_w = Object.keys(whole).length > 0;
+      const has_n = Object.keys(nodes).length > 0;
+      const has_t = Object.keys(notes).length > 0;
+      const has_d = Object.keys(dims).length > 0;
+      if (!has_w && !has_n && !has_t && !has_d) {
+        return;
+      }
+      Chat.send(sock, { $: "know", ...(has_w ? { whole } : {}), ...(has_n ? { nodes } : {}), ...(has_t ? { notes } : {}), ...(has_d ? { dims } : {}) });
+      whole = {};
+      nodes = {};
+      notes = {};
+      dims = {};
+      est = 0;
+    };
     const key = ([id, n, ref]: Part) => (ref === undefined ? id + "+" + n : "leaves " + ref);
-    for (const [id, n, ref] of parts.filter((part) => !sock.data.seen.has(key(part)))) {
-      sock.data.seen.add(key([id, n, ref]));
+    for (const [id, n, ref] of parts) {
+      const pkey = key([id, n, ref]);
+      if (!sock.data.seen.has(pkey)) {
+        sock.data.seen.add(pkey);
+      }
       if (ref === undefined && n === 1) {
         const [a, b] = Memory.pages_of(chat.mem, id);
         if (!sock.data.seen.has("whole " + a)) {
           sock.data.seen.add("whole " + a);
-          starts.push(a);
           const pages = Array.from({ length: b - a }, (_, k) => Memory.at(chat.mem, a + k));
           const m = pages[0];
           const said = Memory.shown_of({ text: pages.map((p) => p.text).join(""), result: m.result, lead: Memory.lead_of(pages), cmds: m.cmds });
           const images = pages.flatMap((p) => p.images ?? []);
           const media = pages.flatMap((p) => p.media ?? []);
-          const dims = Chat.entry_dims(chat, [{ ...said, images, media }], sock.data.dims);
-          Chat.send(sock, { $: "know", whole: { [a]: { kind: m.kind, ...said, date: m.date, images, ...(media.length > 0 ? { media } : {}), of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}) } }, ...(Object.keys(dims).length > 0 ? { dims } : {}) });
+          const entry: Entry = { kind: m.kind, ...said, date: m.date, images, ...(media.length > 0 ? { media } : {}), of: m.of, tool: m.tool, from: m.from, mind: m.mind, ...(b - a > 1 ? { pages: b - a } : {}) };
+          const size = entry.text.length + (entry.echo?.length ?? 0) + (entry.mind?.length ?? 0) + 128;
+          if (est > 0 && est + size >= TEACH_CHUNK) {
+            flush();
+          }
+          whole[a] = entry;
+          est += size;
+          const edims = Chat.entry_dims(chat, [{ ...said, images, media }], sock.data.dims);
+          for (const [url, d] of Object.entries(edims)) {
+            dims[url] = d;
+            est += url.length + 16;
+          }
+        }
+        const texts = chat.mem.notes.get(a);
+        if (texts !== undefined && texts !== sock.data.notes.get(a)) {
+          sock.data.notes.set(a, texts);
+          notes[a] = texts;
+          est += 64;
         }
       }
       // a fold's summary, or a team copy's line under its page
       const team = ref === undefined && Memory.message(chat.mem, id)?.kind === "team" ? { l: 0, i: Memory.leaf_of(chat.mem, id) } : null;
       const part = ref === undefined ? team : Memory.part_of_ref(chat.mem, ref);
       if (part !== null) {
-        Chat.know(chat, sock, part, ref ?? id + "+" + n);
+        const nkey = ref ?? id + "+" + n;
+        const text = Memory.node(chat.mem, part);
+        if (text !== null && sock.data.nodes.get(nkey) !== text) {
+          sock.data.nodes.set(nkey, text);
+          const [x, y] = Memory.span_pages(chat.mem, part);
+          const when = Memory.when(Memory.at(chat.mem, x).date, x === y ? undefined : Memory.at(chat.mem, y).date, true);
+          const size = text.length + 64;
+          if (est > 0 && est + size >= TEACH_CHUNK) {
+            flush();
+          }
+          nodes[nkey] = { text, when };
+          est += size;
+        }
       }
     }
-    Chat.noted_to(chat, sock, starts);
+    flush();
   }
 
   // the app's notes before messages the page shows whole (#223)
@@ -2695,6 +2773,7 @@ namespace Chat {
   export function know(chat: Chat, sock: To, part: { l: number; i: number }, key = Memory.ref(part)): void {
     const text = Memory.node(chat.mem, part);
     if (text !== null) {
+      sock.data.nodes.set(key, text);
       const [x, y] = Memory.span_pages(chat.mem, part);
       const when = Memory.when(Memory.at(chat.mem, x).date, x === y ? undefined : Memory.at(chat.mem, y).date, true);
       Chat.send(sock, { $: "know", nodes: { [key]: { text, when } } });
@@ -2707,6 +2786,7 @@ namespace Main {
 
   export const chats = new Map<string, Chat>();
   export const socks = new Set<Sock>();
+  export const openings = new Map<string, OpeningSeed>();
   export let tools: Tools;
   export let server: Bun.Server<Sock["data"]>;
   export let resuming: Promise<void> | null = null;
@@ -2965,7 +3045,7 @@ namespace Main {
     const shown = Main.chats.get(sock.data.agent);
     if (msg.$ === "open") {
       shown?.socks.delete(sock);
-      Chat.join(Main.chat_of(text_of(msg.agent)), sock);
+      Chat.join(Main.chat_of(text_of(msg.agent)), sock, undefined, msg.warm === true);
       sock.data.active = 0;
       return Chat.send(sock, { $: "ack", id: text_of(msg.id) });
     }
@@ -3204,12 +3284,44 @@ namespace Main {
   // a page the browser opens itself, not one the service worker keeps,
   // says whether it is signed in, and brings its chat's first messages
   // (#185): /a/<id>'s, the tree's, else the first agent's
+  export function opening_put(who: string, agent: string, cache: AgentCache, dims: Set<string>): string {
+    const now = Date.now();
+    for (const [k, item] of Main.openings) {
+      if (now - item.at > OPENING_TTL || Main.openings.size >= OPENINGS_MAX) {
+        Main.openings.delete(k);
+      }
+    }
+    const seed = crypto.randomUUID();
+    Main.openings.set(seed, { who, agent, cache, dims, at: now });
+    return seed;
+  }
+
+  export function opening_take(seed: string | null, who: string, agent: string): OpeningSeed | null {
+    if (seed === null || seed === "") {
+      return null;
+    }
+    const item = Main.openings.get(seed);
+    Main.openings.delete(seed);
+    if (item === undefined || item.who !== who || item.agent !== agent || Date.now() - item.at > OPENING_TTL) {
+      return null;
+    }
+    return item;
+  }
+
   export function navigated(req: Request, first: string): Response {
     const url = new URL(req.url);
     const signed = Owner.is(req);
     const id = /^\/a\/([a-z0-9]{1,16})/.exec(url.pathname)?.[1] ?? (url.pathname === "/tree" ? url.searchParams.get("a") : null);
-    const page = INDEX.replace("<html ", `<html data-first="${first}" data-signed="${signed ? "in" : "out"}" `);
-    const made = signed ? page.replace("</body>", () => `<script type="application/json" id="opening">${Chat.opening(Main.chat_of(id))}</script>\n</body>`) : page;
+    let seed = "";
+    let opening_json = "";
+    if (signed) {
+      const target = Main.chat_of(id);
+      const out = Chat.opening(target);
+      opening_json = out.json;
+      seed = Main.opening_put(Owner.hash(Owner.token(req)), target.id, out.cache, out.dims);
+    }
+    const page = INDEX.replace("<html ", `<html data-first="${first}" data-signed="${signed ? "in" : "out"}"${seed === "" ? "" : ` data-seed="${seed}"`} `);
+    const made = signed ? page.replace("</body>", () => `<script type="application/json" id="opening">${opening_json}</script>\n</body>`) : page;
     return new Response(made, { headers: { "content-type": "text/html;charset=utf-8", "cache-control": "no-store" } });
   }
 
@@ -3416,7 +3528,7 @@ namespace Main {
       if (p === "/ws") {
         const q    = new URL(req.url).searchParams;
         const who  = Owner.hash(Owner.token(req));
-        const data = { who, tab: q.get("tab") ?? "", wire: q.get("wire"), host: q.get("device"), scratch: q.get("scratch") ?? "~/.ki/scratch", shell: q.get("shell") === "PowerShell" ? "PowerShell" : null, device: null, seen: new Set<string>(), notes: new Map<number, Aside[]>(), dims: new Set<string>(), parts: new Map<string, OutParts>(), active: 0, focused: 0, agent: Main.chat_of(q.get("agent")).id };
+        const data = { who, tab: q.get("tab") ?? "", wire: q.get("wire"), host: q.get("device"), scratch: q.get("scratch") ?? "~/.ki/scratch", shell: q.get("shell") === "PowerShell" ? "PowerShell" : null, device: null, seen: new Set<string>(), nodes: new Map<string, string>(), notes: new Map<number, Aside[]>(), caches: new Map<string, AgentCache>(), dims: new Set<string>(), seed: q.get("seed"), parts: new Map<string, OutParts>(), active: 0, focused: 0, agent: Main.chat_of(q.get("agent")).id };
         return server.upgrade(req, { data }) ? undefined : new Response("upgrade failed", { status: 400 });
       }
       return await Main.page(p, req);
@@ -3493,8 +3605,15 @@ namespace Main {
             }
             Main.socks.add(ws);
             if (ws.data.host === null) {
+              const target = Main.chat_of(ws.data.agent);
+              const seeded = Main.opening_take(ws.data.seed, ws.data.who, target.id);
+              ws.data.seed = null;
+              if (seeded !== null) {
+                ws.data.caches.set(target.id, seeded.cache);
+                ws.data.dims = seeded.dims;
+              }
               Chat.send(ws, { $: "team", agents: Main.mates() });
-              Chat.join(Main.chat_of(ws.data.agent), ws);
+              Chat.join(target, ws, undefined, seeded !== null);
             } else {
               Main.attach(ws);
             }

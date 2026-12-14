@@ -73,10 +73,11 @@ export function list_html(team: View.Mate[], here: string | null, sub: string | 
   });
 }
 
-const MADE = new WeakMap<View.Row, { html: string; row: string; dims: number }>();
+const MADE = new WeakMap<View.Row, { html: string; row: string; dims: number; miss: boolean }>();
 
 let DIMS: ReadonlyMap<string, View.Dims> = new Map();
 let DIMS_GEN = 0;
+let DIM_MISS = false;
 
 export function dims_set(dims: ReadonlyMap<string, View.Dims>, gen: number): boolean {
   if (gen === DIMS_GEN) {
@@ -89,7 +90,11 @@ export function dims_set(dims: ReadonlyMap<string, View.Dims>, gen: number): boo
 
 function dim_attrs(url: string): string {
   const d = DIMS.get(url);
-  return d === undefined ? "" : ` width="${d[0]}" height="${d[1]}" style="--w:${d[0]};--h:${d[1]}"`;
+  if (d === undefined) {
+    DIM_MISS = true;
+    return "";
+  }
+  return ` width="${d[0]}" height="${d[1]}" style="--w:${d[0]};--h:${d[1]}"`;
 }
 
 // the names that link to their chat (#141): the team's, and the running
@@ -153,7 +158,7 @@ function parts_keep(html: string, shell: string, kids: string[]): string {
 
 // a block's markup made once: a reply being written keeps its blocks before
 // the last, the same objects (Md.md_parse)
-const BLOCKS = new WeakMap<Md.Block, { html: string; names: string; dims: number }>();
+const BLOCKS = new WeakMap<Md.Block, { html: string; names: string; dims: number; miss: boolean }>();
 
 // one entry of the composer's / list (#203): its name, its argument-hint
 // dimmed, what it does cut to a line
@@ -175,21 +180,35 @@ function cmd_blocks(blocks: Md.Block[], cmds: string[]): string[] {
 
 function block_kept(b: Md.Block): string {
   const made = BLOCKS.get(b);
-  if (made !== undefined && made.names === NAMES.key && made.dims === DIMS_GEN) {
+  if (made !== undefined && made.names === NAMES.key && (!made.miss || made.dims === DIMS_GEN)) {
+    if (made.miss) {
+      DIM_MISS = true;
+    }
     return made.html;
   }
+  const prev = DIM_MISS;
+  DIM_MISS = false;
   const html = block_html(b);
-  BLOCKS.set(b, { html, names: NAMES.key, dims: DIMS_GEN });
+  const miss = DIM_MISS;
+  DIM_MISS = prev || miss;
+  BLOCKS.set(b, { html, names: NAMES.key, dims: DIMS_GEN, miss });
   return html;
 }
 
 export function row_html(row: View.Row): string {
   const made = MADE.get(row);
-  if (made !== undefined && made.row === NAMES.row && made.dims === DIMS_GEN) {
+  if (made !== undefined && made.row === NAMES.row && (!made.miss || made.dims === DIMS_GEN)) {
+    if (made.miss) {
+      DIM_MISS = true;
+    }
     return made.html;
   }
+  const prev = DIM_MISS;
+  DIM_MISS = false;
   const html = row_make(row);
-  MADE.set(row, { html, row: NAMES.row, dims: DIMS_GEN });
+  const miss = DIM_MISS;
+  DIM_MISS = prev || miss;
+  MADE.set(row, { html, row: NAMES.row, dims: DIMS_GEN, miss });
   return html;
 }
 
@@ -263,8 +282,8 @@ function line_part(row: View.Row, label: string): string {
   if (row.$ !== "Msg") {
     return row_html(row);
   }
-  const input = row.call === null ? "" : `<p class="call">${esc(row.call.head)}</p>` + row.call.blocks.map((b) => block_html(b)).join("");
-  const out = row.call === null ? row.body.map((b) => block_html(b)).join("") : "";
+  const input = row.call === null ? "" : `<p class="call">${esc(row.call.head)}</p>` + row.call.blocks.map(block_kept).join("");
+  const out = row.call === null ? row.body.map(block_kept).join("") : "";
   const media = row.call === null ? view_media_html(row.media, label) : "";
   return input + out + images_html(row.images) + media;
 }
@@ -280,7 +299,7 @@ function view_media_html(urls: string[] | undefined, label: string): string {
 function call_html(c: Call.Call): string {
   const where = c.device === "" ? "" : `<span class="on">· ${esc(c.device)}</span>`;
   const verb  = c.name === "" ? "" : `<b>${esc(c.name)}</b> `;
-  return `<p class="call">${where}<span class="ic">${Theme.tool_glyph(c.name)}</span>${verb}${esc(c.head)}</p>` + c.blocks.map((b) => block_html(b)).join("");
+  return `<p class="call">${where}<span class="ic">${Theme.tool_glyph(c.name)}</span>${verb}${esc(c.head)}</p>` + c.blocks.map(block_kept).join("");
 }
 
 function images_html(names: string[]): string {

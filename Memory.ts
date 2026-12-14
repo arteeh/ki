@@ -77,9 +77,15 @@ type Recs = { main: Root; tree: { text: string } };
 
 // notes: the app's notes, by the message they came before, for the chat
 // page only: no summary, view or size holds them (#223)
+type ReadCache = { map: Map<string, { rec: Rec; bytes: number }>; bytes: number };
+
+const READ_CACHE_MAX   = 4096;
+const READ_CACHE_BYTES = 16 * 1024 * 1024;
+
 type Logs = {
   dir    : string;
   fds    : Map<string, number>;
+  reads  : ReadCache;
   count  : number;
   open   : number;
   ends   : Record<Stream, End>;
@@ -185,7 +191,7 @@ export namespace Memory {
   export function load(dir: string, share: Memory["share"], acted: Memory["acted"] = () => {}): Memory {
     fs.mkdirSync(dir, { recursive: true });
     const mem: Memory = {
-      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, active_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
+      dir, fds: new Map(), reads: { map: new Map(), bytes: 0 }, count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, active_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: config.MEMORY_CONTEXT }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
       leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null,
     };
@@ -894,17 +900,50 @@ export namespace Memory {
     buf.writeDoubleLE(at, 0);
     buf.writeUInt32LE(day, 8);
     buf.writeUInt32LE(length, 12);
-    fs.writeSync(fd, buf, 0, SLOT, (stream === "main" ? rec.i : Memory.slot(rec.l ?? 0, rec.i)) * SLOT);
+    const slot = stream === "main" ? rec.i : Memory.slot(rec.l ?? 0, rec.i);
+    fs.writeSync(fd, buf, 0, SLOT, slot * SLOT);
+    Memory.cache_put(mem, stream + ":" + slot, rec, length);
+  }
+
+  export function cache_put(mem: Memory, key: string, rec: Rec, bytes: number): void {
+    const c = mem.reads;
+    const prev = c.map.get(key);
+    if (prev !== undefined) {
+      c.bytes -= prev.bytes;
+      c.map.delete(key);
+    }
+    if (bytes > READ_CACHE_BYTES / 4) {
+      return;
+    }
+    c.map.set(key, { rec, bytes });
+    c.bytes += bytes;
+    for (const [old, item] of c.map) {
+      if (c.map.size <= READ_CACHE_MAX && c.bytes <= READ_CACHE_BYTES) {
+        break;
+      }
+      c.bytes -= item.bytes;
+      c.map.delete(old);
+    }
   }
 
   export function read<S extends Stream>(mem: Memory, stream: S, slot: number): Recs[S] | null {
+    const key = stream + ":" + slot;
+    const c = mem.reads;
+    const hit = c.map.get(key);
+    if (hit !== undefined) {
+      c.map.delete(key);
+      c.map.set(key, hit);
+      return hit.rec as Recs[S];
+    }
     const rec = Memory.pread(Memory.fd(mem, mem.dir + "/" + stream + ".index"), slot * SLOT, SLOT);
     const day = rec.length < SLOT ? 0 : rec.readUInt32LE(8);
     if (day === 0) {
       return null;
     }
     const line = Memory.pread(Memory.fd(mem, Memory.path(mem, stream, day)), rec.readDoubleLE(0), rec.readUInt32LE(12));
-    return JSON.parse(line.toString("utf8")) as Recs[S];
+    const parsed = JSON.parse(line.toString("utf8")) as Recs[S];
+    Memory.cache_put(mem, key, parsed, line.length);
+    return parsed;
   }
 
   export function fd(mem: Memory, file: string): number {
@@ -1474,6 +1513,8 @@ export namespace Memory {
     mem.calls.forEach((_, call) => call.stop());
     mem.fds.forEach((fd) => fs.closeSync(fd));
     mem.fds.clear();
+    mem.reads.map.clear();
+    mem.reads.bytes = 0;
   }
 
   export async function build(mem: Memory, l: number, i: number, text: string): Promise<void> {

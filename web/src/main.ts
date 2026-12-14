@@ -305,6 +305,9 @@ function copy_draw(): void {
   const opening = parsed(document.getElementById("opening")?.textContent ?? "null");
   const team = copy_read(TEAM_COPY);
   View.view_adopt(v, Array.isArray(opening) ? (opening as View.Server[]) : []);
+  if (v.held === v.agent) {
+    v.seed = document.documentElement.dataset.seed ?? "";
+  }
   if (v.team.length === 0 && get(team, "wire") === View.WIRE && Array.isArray(get(team, "team"))) {
     v.team = get(team, "team") as View.Mate[];
   }
@@ -342,7 +345,7 @@ function parsed(text: string): unknown {
 // first row (on screen, its rows drawn; all of it when that is its
 // first), else its last COPY_PARTS; its first rows go while it is too big.
 // The team is kept whether the chat has a copy or not
-function copy_keep(): void {
+function copy_save_chat(agent: string, page: View.View["page"], measure: boolean): void {
   if (localStorage.getItem(SIGNED) === null) {
     return;
   }
@@ -350,20 +353,20 @@ function copy_keep(): void {
     const team = JSON.stringify({ wire: View.WIRE, team: v.team });
     copy_put(TEAM_COPY, team, () => team);
   }
-  const page = v.page;
-  const ids = page === null ? (v.held === v.agent ? v.parts.map(([id]) => id) : []) : (page.log ?? []).flatMap((e) => (e.id === undefined ? [] : [e.id]));
+  const ids = page === null ? View.view_copy_ids(v, agent) : (page.log ?? []).flatMap((e) => (e.id === undefined ? [] : [e.id]));
   if (ids.length === 0) {
     return;
   }
-  const rows = $("#log").hidden || P.drawn !== shown_key() ? [] : [...document.querySelectorAll<HTMLElement>("#log .rows > [data-a]")];
+  const shown = agent + (page === null ? "" : "/s/" + page.name);
+  const rows = !measure || $("#log").hidden || P.drawn !== shown ? [] : [...document.querySelectorAll<HTMLElement>("#log .rows > [data-a]")];
   const end = rows.at(-1)?.getBoundingClientRect().bottom ?? 0;
   const top = rows.findLast((r) => r.getBoundingClientRect().top <= end - LOG.clientHeight) ?? rows.at(0);
   let from = top === undefined ? ids.at(-COPY_PARTS) ?? ids[0] : top === rows[0] ? ids[0] : Number(top.dataset.a);
-  const key = COPY + shown_key();
+  const key = COPY + shown;
   let msgs: View.Server[] = [];
   let said = "";
   for (;;) {
-    msgs = page === null ? View.view_copy(v, from) : View.view_page_copy(page, from, v.thinking !== false, v.dims, v.agent);
+    msgs = page === null ? View.view_copy(v, from, agent) : View.view_page_copy(page, from, v.thinking !== false, v.dims, agent);
     said = JSON.stringify(msgs);
     const next = ids.find((id) => id > from);
     if (said.length <= COPY_MOST || next === undefined) {
@@ -376,6 +379,20 @@ function copy_keep(): void {
     return;
   }
   copy_put(key, said, () => JSON.stringify({ wire: View.WIRE, at: Date.now(), msgs }));
+}
+
+function copy_keep(): void {
+  copy_save_chat(v.agent, v.page, true);
+}
+
+function copy_keep_soon(agent: string, page: View.View["page"]): void {
+  const run = () => copy_save_chat(agent, page, false);
+  const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number };
+  if (typeof win.requestIdleCallback === "function") {
+    win.requestIdleCallback(run, { timeout: 500 });
+  } else {
+    setTimeout(run, 0);
+  }
 }
 
 // what this page last kept under each key, but for when
@@ -880,16 +897,33 @@ const SLASH: { at: number; key: string; shut: string; picked: Set<string> } = { 
 
 function slash_now(): { text: string; caret: [number, number]; key: string } {
   const text = Box.box_text();
+  if (!text.includes("/")) {
+    return { text, caret: [0, 0], key: text };
+  }
   const caret = Box.box_caret();
   return { text, caret, key: text + "\0" + caret[0] + ":" + caret[1] };
 }
 
 function slash_items(): View.Slash[] {
   const { text, caret, key } = slash_now();
-  return key === SLASH.shut ? [] : View.view_slash(v, text, caret);
+  return !text.includes("/") || key === SLASH.shut ? [] : View.view_slash(v, text, caret);
 }
 
 function slash_draw(): void {
+  const el = $("#slash");
+  const raw = Box.box_text();
+  if (!raw.includes("/")) {
+    if (SLASH.key !== raw) {
+      [SLASH.at, SLASH.key, SLASH.shut] = [0, raw, ""];
+    }
+    SLASH.picked.clear();
+    if (!el.hidden) {
+      el.hidden = true;
+      markup(el, []);
+      BOX.removeAttribute("aria-activedescendant");
+    }
+    return;
+  }
   const { text, key } = slash_now();
   if (key !== SLASH.key) {
     [SLASH.at, SLASH.key, SLASH.shut] = [0, key, ""];
@@ -904,7 +938,6 @@ function slash_draw(): void {
   }
   const items = slash_items();
   SLASH.at = Math.min(SLASH.at, Math.max(0, items.length - 1));
-  const el = $("#slash");
   el.hidden = items.length === 0;
   markup(el, items.map((s, k) => Html.slash_html(s, k, k === SLASH.at)));
   if (items.length === 0) {
@@ -1948,9 +1981,25 @@ function markup(el: Element, htmls: string[], spares: Element[] | null = null): 
     }
   }
   let at = el.firstElementChild;
-  for (const kid of kids) {
+  for (let i = 0; i < kids.length; i++) {
+    const kid = kids[i];
     if (kid === at) {
       at = at.nextElementSibling;
+    } else if (!kid.isConnected) {
+      let j = i + 1;
+      while (j < kids.length && !kids[j].isConnected) {
+        j++;
+      }
+      if (j - i > 1) {
+        const frag = document.createDocumentFragment();
+        for (let k = i; k < j; k++) {
+          frag.appendChild(kids[k]);
+        }
+        el.insertBefore(frag, at);
+        i = j - 1;
+      } else {
+        el.insertBefore(kid, at);
+      }
     } else {
       put(el, kid, at);
     }
@@ -1959,9 +2008,13 @@ function markup(el: Element, htmls: string[], spares: Element[] | null = null): 
 
 // an element put in place; moved, a selection or focus in it is too
 function put(el: Element, kid: Element, at: Element | null): void {
+  if (!kid.isConnected) {
+    el.insertBefore(kid, at);
+    return;
+  }
   const sel = getSelection();
-  const kept = sel !== null && sel.rangeCount > 0 && kid.isConnected && sel.anchorNode !== null && sel.focusNode !== null && kid.contains(sel.anchorNode) && kid.contains(sel.focusNode) ? [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] as const : null;
-  const focused = kid.isConnected && document.activeElement instanceof HTMLElement && kid.contains(document.activeElement) ? document.activeElement : null;
+  const kept = sel !== null && sel.rangeCount > 0 && sel.anchorNode !== null && sel.focusNode !== null && kid.contains(sel.anchorNode) && kid.contains(sel.focusNode) ? [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] as const : null;
+  const focused = document.activeElement instanceof HTMLElement && kid.contains(document.activeElement) ? document.activeElement : null;
   el.insertBefore(kid, at);
   if (focused !== null && document.activeElement !== focused) {
     focused.focus({ preventScroll: true });
@@ -2094,8 +2147,13 @@ function earlier_watch(): void {
   }
 }
 
+let HOLD_GEN = 0;
+
 function draw(stick = true): void {
   SCROLL.stick = SCROLL.stick && stick;
+  if (HOLD_GEN !== 0) {
+    return;
+  }
   if (P.frame === 0) {
     P.frame = requestAnimationFrame(() => {
       paint();
@@ -2306,15 +2364,35 @@ function start(team: View.Mate[]): void {
 // screen, the history goes back to where the two part (popped), then
 // pushes the rest, which drops the screens forward of there; the history
 // changes at once, only the drawing waits for the slide
+function open_early(path: string): void {
+  const p = new URL(path, location.origin).pathname;
+  if (FORM.test(p) || PAGES.includes(p) || p === TREE) {
+    return;
+  }
+  const sub = SUB.exec(p);
+  const agent = AGENT.exec(p)?.[1] ?? sub?.[1] ?? (p === "/" && WIDE.matches ? home() : null);
+  if (agent === null || agent === v.agent) {
+    return;
+  }
+  if (P.at !== "") {
+    copy_keep_soon(v.agent, v.page);
+  }
+  chat_to(agent);
+}
+
 function go(path: string): void {
   const want = depth(path);
+  open_early(path);
   if (LAY !== null) {
     LAY = want;
     return;
   }
   const now = stack();
   const k = shared(now, want);
-  if (now.length > k) {
+  if (now.length > k && k === now.length - 1 && want.length >= now.length) {
+    lay(want, k, true);
+    moved(want.length - now.length, route);
+  } else if (now.length > k) {
     LAY = want;
     travel(k - now.length);
   } else if (k < want.length) {
@@ -2469,9 +2547,24 @@ function moved(levels: number, change: () => void): void {
     change();
     return;
   }
-  const move = document.startViewTransition(change);
+  const gen = ++HOLD_GEN;
+  const clear = () => {
+    if (HOLD_GEN === gen) {
+      HOLD_GEN = 0;
+    }
+  };
+  const move = document.startViewTransition(() => {
+    clear();
+    change();
+  });
+  setTimeout(() => {
+    if (HOLD_GEN === gen) {
+      HOLD_GEN = 0;
+      draw();
+    }
+  }, 250);
   // a transition another one skips rejects these
-  move.ready.catch(() => {});
+  move.ready.catch(clear);
   move.finished.catch(() => {});
 }
 
@@ -2520,7 +2613,7 @@ function route(): void {
   // the chat or subagent page left, none at the start, is kept as it was
   // last seen
   if (P.at !== "" && (agent !== v.agent || (sub?.[2] ?? null) !== (v.page?.name ?? null))) {
-    copy_keep();
+    copy_keep_soon(v.agent, v.page);
   }
   chat_to(agent);
   if (!chat || sub !== null) {

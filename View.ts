@@ -16,7 +16,7 @@ export type Part = [number, number, string?];
 // (#151); echo: a tool call's result, logged in the call's message (#188);
 // mind: the reasoning that came before it (#204); cmds: skills invoked
 // anywhere in the message (#203, #238)
-type Entry = { kind: Kind; text: string; echo?: string; date?: string; images?: string[]; media?: string[]; of?: string; tool?: string; from?: string; pages?: number; mind?: string; cmds?: string[] };
+export type Entry = { kind: Kind; text: string; echo?: string; date?: string; images?: string[]; media?: string[]; of?: string; tool?: string; from?: string; pages?: number; mind?: string; cmds?: string[] };
 
 export type Queued = { kind: Kind; text: string };
 
@@ -125,7 +125,9 @@ export type View = State & {
   agent : string;
   on    : string;
   held  : string;
-  kept  : { agent: string; chat: Chat } | null;
+  kept  : Map<string, Chat>;
+  synced: Set<string>;
+  seed  : string;
   pages : Map<string, Page>;
   page  : Page | null;
   team  : Mate[];
@@ -207,7 +209,7 @@ export type Client =
   | { $: "unschedule"; id: string }
   | { $: "zoom"; ref: string }
   | { $: "agent"; name: string; before?: number }
-  | { $: "open"; agent: string };
+  | { $: "open"; agent: string; warm?: boolean };
 
 type Post = { msg: Client & { id: string; agent: string }; ws: WebSocket | null; done: (a: Answer) => void; said: string };
 
@@ -826,7 +828,9 @@ export function view_new(agent: string): View {
     talk      : null,
     bg        : [],
     held      : "",
-    kept      : null,
+    kept      : new Map(),
+    synced    : new Set(),
+    seed      : "",
     pages     : new Map(),
     page      : null,
     parts     : [],
@@ -862,22 +866,35 @@ export function view_new(agent: string): View {
 // once (#178), kept for a switch back, and the server is asked for it: by
 // a link that's up; a link on its way up opens again for it, and one down
 // opens for it when it next tries
+const KEPT_MAX = 12;
+
 export function view_switch(v: View, agent: string): Client[] {
   if (v.agent === agent) {
     return [];
   }
-  view_to(v, agent);
+  const warm = view_to(v, agent);
   if (v.up) {
-    return [{ $: "open", agent }];
+    return [warm ? { $: "open", agent, warm: true } : { $: "open", agent }];
   }
   v.reopen();
   return [];
 }
 
-function view_to(v: View, agent: string): void {
-  const back = v.kept?.agent === agent ? v.kept.chat : null;
+function view_to(v: View, agent: string): boolean {
+  const back = v.kept.get(agent) ?? null;
+  if (back !== null) {
+    v.kept.delete(agent);
+  }
   if (v.held !== "") {
-    v.kept = { agent: v.held, chat: Object.fromEntries(CHAT.map((k) => [k, v[k]])) as Chat };
+    v.kept.delete(v.held);
+    v.kept.set(v.held, Object.fromEntries(CHAT.map((k) => [k, v[k]])) as Chat);
+    for (const old of v.kept.keys()) {
+      if (v.kept.size <= KEPT_MAX) {
+        break;
+      }
+      v.kept.delete(old);
+      v.synced.delete(old);
+    }
   }
   view_chat(v);
   Object.assign(v, back ?? {});
@@ -886,6 +903,7 @@ function view_to(v: View, agent: string): void {
   v.page = null;
   // the open of a chat no longer wanted would take the link back to it
   v.out = v.out.filter((p) => p.msg.$ !== "open");
+  return back !== null && v.synced.has(agent);
 }
 
 function view_chat(v: View): void {
@@ -939,6 +957,13 @@ function view_heard(v: View, msg: Server): Client[] {
   switch (msg.$) {
     case "team": {
       v.team = msg.agents;
+      const alive = new Set(msg.agents.map((m) => m.id));
+      for (const id of [...v.kept.keys()]) {
+        if (!alive.has(id)) {
+          v.kept.delete(id);
+          v.synced.delete(id);
+        }
+      }
       return [];
     }
     case "know": {
@@ -962,6 +987,9 @@ function view_heard(v: View, msg: Server): Client[] {
     case "view": {
       v.parts = msg.parts;
       v.turn  = msg.turn;
+      if (v.up && v.on === v.agent) {
+        v.synced.add(v.agent);
+      }
       return [];
     }
     case "agent": {
@@ -1068,37 +1096,47 @@ function view_heard(v: View, msg: Server): Client[] {
 // a copy of the chat the view holds, as the messages a link sends for it,
 // its parts from the one at from on, the entry before them, and what
 // streams in (#185)
-export function view_copy(v: View, from: number): Server[] {
-  const parts = v.parts.filter(([id, n]) => id + n > from);
+export function view_copy(v: View, from: number, agent = v.agent): Server[] {
+  const c: Chat | undefined = agent === v.agent ? v : v.kept.get(agent);
+  if (c === undefined) {
+    return [];
+  }
+  const parts = c.parts.filter(([id, n]) => id + n > from);
   const nodes: Record<string, Node> = {};
   const whole: Record<string, Entry> = {};
   const before = parts.length === 0 ? undefined : parts[0][0] - 1;
-  for (const at of [...(before === undefined ? [] : [v.firsts.get(before) ?? before]), ...parts.flatMap(([id, n, ref]) => (ref === undefined && n === 1 ? [v.firsts.get(id) ?? id] : []))]) {
-    const entry = v.whole.get(at);
+  for (const at of [...(before === undefined ? [] : [c.firsts.get(before) ?? before]), ...parts.flatMap(([id, n, ref]) => (ref === undefined && n === 1 ? [c.firsts.get(id) ?? id] : []))]) {
+    const entry = c.whole.get(at);
     if (entry !== undefined) {
       whole[at] = v.thinking === false ? unminded(entry) : entry;
     }
   }
   for (const [id, n, ref] of parts) {
     const key = ref ?? id + "+" + n;
-    const node = v.nodes.get(key);
+    const node = c.nodes.get(key);
     if (node !== undefined) {
       nodes[key] = node;
     }
   }
   const last = parts.at(-1);
   const end = last === undefined ? 0 : last[0] + last[1];
-  const notes = Object.fromEntries([...v.asides].flatMap(([at, items]) => {
+  const notes = Object.fromEntries([...c.asides].flatMap(([at, items]) => {
     if (at !== end && !Object.hasOwn(whole, at)) {
       return [];
     }
     const kept = v.thinking === false ? items.filter((a) => a.kind !== "mind") : items;
     return kept.length > 0 ? [[at, kept]] : [];
   }));
-  const dims = copy_dims(v.dims, v.agent, Object.values(whole), v.live);
-  const { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, voice, skills } = v;
+  const dims = copy_dims(v.dims, agent, Object.values(whole), c.live);
+  const { busy, wait, sums, again, importing, limit, queue, sent, pick, timers, mcp, talk, bg } = c;
+  const { vendors, models, profiles, catalog, efforts, thinking, voice, skills } = v;
   const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, voice, skills };
-  return [{ $: "state", agent: v.agent, ...state }, { $: "know", nodes, whole, notes, ...(Object.keys(dims).length > 0 ? { dims } : {}) }, { $: "view", parts, turn: v.turn }, { $: "live", live: copy_live(v.live, thinking !== false) }];
+  return [{ $: "state", agent, ...state }, { $: "know", nodes, whole, notes, ...(Object.keys(dims).length > 0 ? { dims } : {}) }, { $: "view", parts, turn: c.turn }, { $: "live", live: copy_live(c.live, thinking !== false) }];
+}
+
+export function view_copy_ids(v: View, agent: string): number[] {
+  const c: Chat | undefined = agent === v.agent ? (v.held === agent ? v : undefined) : v.kept.get(agent);
+  return c === undefined ? [] : c.parts.map(([id]) => id);
 }
 
 // a copy of the open subagent page, as the messages a link sends for it,
@@ -1308,22 +1346,82 @@ function page_rows(page: Page, minds: boolean, sub: SubRow | undefined): Row[] {
 
 // each tool call and its result are one line that opens in place (#121);
 // a result whose call is in a fold is one line of its own
+const LINE_SOLO = new WeakMap<Row, Row>();
+const LINE_PAIR = new WeakMap<Row, WeakMap<Row, Row>>();
+const RUNNING   = new WeakMap<Row, Row>();
+
+function line_of(tool: Extract<Row, { $: "Msg" }>, echo: Extract<Row, { $: "Msg" }> | undefined): Row {
+  if (echo === undefined) {
+    let made = LINE_SOLO.get(tool);
+    if (made === undefined) {
+      made = { $: "Line", id: tool.id, call: tool.call as Call.Call, echo: null, rows: [tool] };
+      LINE_SOLO.set(tool, made);
+    }
+    return made;
+  }
+  let map = LINE_PAIR.get(tool);
+  if (map === undefined) {
+    map = new WeakMap();
+    LINE_PAIR.set(tool, map);
+  }
+  let made = map.get(echo);
+  if (made === undefined) {
+    made = { $: "Line", id: tool.id, call: tool.call as Call.Call, echo: echo.text, rows: [tool, echo] };
+    map.set(echo, made);
+  }
+  return made;
+}
+
+function echo_line(echo: Extract<Row, { $: "Msg" }>): Row {
+  let made = LINE_SOLO.get(echo);
+  if (made === undefined) {
+    made = { $: "Line", id: echo.id, call: { name: "", head: echo.who === "" ? "result" : echo.who, device: "", blocks: [] }, echo: echo.text, rows: [echo] };
+    LINE_SOLO.set(echo, made);
+  }
+  return made;
+}
+
+function running_row(r: Extract<Row, { $: "Line" }>): Row {
+  let made = RUNNING.get(r);
+  if (made === undefined) {
+    made = { ...r, phase: "running" };
+    RUNNING.set(r, made);
+  }
+  return made;
+}
+
 function view_lines(rows: Row[]): Row[] {
+  const echos = new Map<string, Array<{ row: Extract<Row, { $: "Msg" }>; idx: number }>>();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.$ === "Msg" && r.kind === "echo" && r.of !== undefined) {
+      let list = echos.get(r.of);
+      if (list === undefined) {
+        list = [];
+        echos.set(r.of, list);
+      }
+      list.push({ row: r, idx: i });
+    }
+  }
   const paired = new Set<string>();
   const out: Row[] = [];
-  for (const [k, r] of rows.entries()) {
+  for (let k = 0; k < rows.length; k++) {
+    const r = rows[k];
     if (r.$ === "Sum" && r.rows !== null) {
-      out.push({ ...r, rows: view_lines(r.rows) });
+      const next = view_lines(r.rows);
+      const same = next.length === r.rows.length && next.every((x, i) => x === r.rows?.[i]);
+      out.push(same ? r : { ...r, rows: next });
     } else if (r.$ === "Msg" && r.kind === "tool" && r.call !== null) {
-      const echo = r.of === undefined ? undefined : rows.slice(k + 1).find((x) => x.$ === "Msg" && x.kind === "echo" && x.of === r.of);
+      const list = r.of === undefined ? undefined : echos.get(r.of);
+      const echo = list?.find((x) => x.idx > k)?.row;
       if (echo !== undefined && r.of !== undefined) {
         paired.add(r.of);
       }
-      out.push({ $: "Line", id: r.id, call: r.call, echo: echo?.$ === "Msg" ? echo.text : null, rows: echo === undefined ? [r] : [r, echo] });
+      out.push(line_of(r, echo));
     } else if (r.$ === "Msg" && r.kind === "echo" && r.of !== undefined && paired.has(r.of)) {
       continue;
     } else if (r.$ === "Msg" && r.kind === "echo") {
-      out.push({ $: "Line", id: r.id, call: { name: "", head: r.who === "" ? "result" : r.who, device: "", blocks: [] }, echo: r.text, rows: [r] });
+      out.push(echo_line(r));
     } else {
       out.push(r);
     }
@@ -1360,7 +1458,7 @@ function live_rows(live: Live[], writing: boolean): Row[] {
 
 // a tool call of the turn going on with no result yet runs
 function running(rows: Row[], from: number): Row[] {
-  return rows.map((r) => (r.$ === "Line" && r.echo === null && r.id !== null && r.id >= from ? { ...r, phase: "running" } : r));
+  return rows.map((r) => (r.$ === "Line" && r.echo === null && r.id !== null && r.id >= from ? running_row(r) : r));
 }
 
 // a shell call whose command still runs in the background runs too, the
@@ -1371,10 +1469,12 @@ function backgrounded(rows: Row[], bg: BgJob[]): Row[] {
   }
   return rows.map((r) => {
     if (r.$ === "Sum" && r.rows !== null) {
-      return { ...r, rows: backgrounded(r.rows, bg) };
+      const next = backgrounded(r.rows, bg);
+      const same = next.length === r.rows.length && next.every((x, i) => x === r.rows?.[i]);
+      return same ? r : { ...r, rows: next };
     }
     const id = r.$ === "Line" && r.call.name === "shell" && r.echo !== null ? [...r.echo.matchAll(MOVED_AS)].at(-1)?.[1] : undefined;
-    return r.$ === "Line" && id !== undefined && bg.some((j) => j.device === r.call.device && j.id === id) ? { ...r, phase: "running" } : r;
+    return r.$ === "Line" && id !== undefined && bg.some((j) => j.device === r.call.device && j.id === id) ? running_row(r) : r;
   });
 }
 
@@ -1655,6 +1755,7 @@ export function link_open(v: View, link: Link): void {
 
   function drop(wait?: number): void {
     const up = v.up;
+    v.synced.clear();
     close_all();
     if (up) {
       v.down = Date.now();
@@ -1714,7 +1815,9 @@ export function link_open(v: View, link: Link): void {
     }
     // the link opens for the wanted chat: an open sent before is spent
     v.out = v.out.filter((p) => p.msg.$ !== "open");
-    const ws = link.open("?tab=" + v.tab + "&wire=" + WIRE + "&agent=" + v.agent);
+    const seed = v.seed !== "" && v.held === v.agent ? "&seed=" + encodeURIComponent(v.seed) : "";
+    v.seed = "";
+    const ws = link.open("?tab=" + v.tab + "&wire=" + WIRE + "&agent=" + v.agent + seed);
     const t: Try = { ws, at: Date.now(), fast, race: null, give: null };
     opening.push(t);
     v.ws = opening[0].ws;
