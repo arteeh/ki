@@ -139,6 +139,8 @@ export type View = State & {
   live  : Live[];
   minds : Map<number, string[]>;
   asides: Map<number, Aside[]>;
+  dims  : Map<string, Dims>;
+  dims_gen: number;
   notes : string[];
   refused : { text: string; old: boolean } | null;
   tab   : string;
@@ -157,20 +159,22 @@ export type View = State & {
 
 // an app note or unclaimed thinking stored beside the tree by the message it
 // came before (#223, #277)
+export type Dims = [number, number];
+
 export type Aside = { kind: "note" | "mind"; text: string };
 
 // notes: side records (app notes and unclaimed thinking), by the message they
 // came before (#223, #277)
-type Pack = { nodes?: Record<string, Node>; whole?: Record<string, Entry>; notes?: Record<string, Aside[]> };
+type Pack = { nodes?: Record<string, Node>; whole?: Record<string, Entry>; notes?: Record<string, Aside[]>; dims?: Record<string, Dims> };
 
 export type Server =
   | ({ $: "know"; agent?: string } & Pack)
   | { $: "view"; parts: Part[]; turn: number }
   | { $: "zoom"; ref: string; parts: Part[] }
-  | ({ $: "entry"; agent?: string; id?: number; sent?: boolean } & Entry)
+  | ({ $: "entry"; agent?: string; id?: number; sent?: boolean; dims?: Record<string, Dims> } & Entry)
   | { $: "delta"; agent?: string; kind: Kind; text: string; fresh?: boolean; at?: At }
-  | { $: "live"; agent?: string; live: Live[] }
-  | { $: "agent"; name: string; found: boolean; from: number; before?: number; entries: Logged[]; notes?: Record<string, Aside[]>; done: boolean; end?: boolean; how?: How | null }
+  | { $: "live"; agent?: string; live: Live[]; dims?: Record<string, Dims> }
+  | { $: "agent"; name: string; found: boolean; from: number; before?: number; entries: Logged[]; notes?: Record<string, Aside[]>; dims?: Record<string, Dims>; done: boolean; end?: boolean; how?: How | null }
   | ({ $: "state"; replaced?: string } & State)
   | { $: "note"; text: string }
   | { $: "team"; agents: Mate[] }
@@ -239,7 +243,7 @@ export type Choice = { text: string; to: string; move: Move; here: boolean; vend
 
 export const TURN = "the main turn";
 
-export const WIRE = 14;
+export const WIRE = 15;
 
 export const PING  = 10000;
 export const RETRY = 1000;
@@ -354,6 +358,12 @@ export const EBML_SEGMENT     = 0x18538067;
 export const EBML_TRACKS      = 0x1654ae6b;
 const        EBML_TRACK_ENTRY = 0xae;
 const        EBML_TRACK_TYPE  = 0x83;
+const        EBML_VIDEO       = 0xe0;
+const        EBML_PIX_W       = 0xb0;
+const        EBML_PIX_H       = 0xba;
+const        EBML_DISP_W      = 0x54b0;
+const        EBML_DISP_H      = 0x54ba;
+const        EBML_DISP_UNIT   = 0x54b2;
 export const EBML_CLUSTER     = 0x1f43b675;
 export const WEBM_MAX_STEPS   = 64;
 export const WEBM_MAX_READ    = 64 * 1024;
@@ -474,6 +484,74 @@ export function ebml_tracks_kind(buf: Uint8Array, start: number, end: number, co
     tpos = entry_end;
   }
   return has_video ? "video" : has_audio && complete ? "audio" : "unknown";
+}
+
+function ebml_uint(buf: Uint8Array, pos: number, len: number): number {
+  let n = 0;
+  for (let k = 0; k < len; k++) {
+    n = n * 256 + buf[pos + k];
+  }
+  return n;
+}
+
+export function ebml_tracks_dims(buf: Uint8Array, pos: number, end: number): Dims | null {
+  let tpos = pos;
+  while (tpos < end) {
+    const tid = ebml_vint(buf, tpos, end, true);
+    const tsize = tid === null ? null : ebml_vint(buf, tid.next, end, false);
+    if (tid === null || tsize === null || tsize.unknown) {
+      break;
+    }
+    const entry_end = Math.min(end, tsize.next + tsize.value);
+    if (tid.value === EBML_TRACK_ENTRY) {
+      let epos = tsize.next;
+      let track_type = 0;
+      let dims: Dims | null = null;
+      while (epos < entry_end) {
+        const fid = ebml_vint(buf, epos, entry_end, true);
+        const fsize = fid === null ? null : ebml_vint(buf, fid.next, entry_end, false);
+        if (fid === null || fsize === null || fsize.unknown || fsize.next + fsize.value > entry_end) {
+          break;
+        }
+        if (fid.value === EBML_TRACK_TYPE && fsize.value >= 1 && fsize.value <= 4) {
+          track_type = ebml_uint(buf, fsize.next, fsize.value);
+        } else if (fid.value === EBML_VIDEO) {
+          let vpos = fsize.next;
+          const vend = fsize.next + fsize.value;
+          let pw = 0, ph = 0, dw = 0, dh = 0, unit = 0;
+          while (vpos < vend) {
+            const vid = ebml_vint(buf, vpos, vend, true);
+            const vsize = vid === null ? null : ebml_vint(buf, vid.next, vend, false);
+            if (vid === null || vsize === null || vsize.unknown || vsize.next + vsize.value > vend) {
+              break;
+            }
+            if (vsize.value >= 1 && vsize.value <= 4) {
+              const val = ebml_uint(buf, vsize.next, vsize.value);
+              if (vid.value === EBML_PIX_W) pw = val;
+              else if (vid.value === EBML_PIX_H) ph = val;
+              else if (vid.value === EBML_DISP_W) dw = val;
+              else if (vid.value === EBML_DISP_H) dh = val;
+              else if (vid.value === EBML_DISP_UNIT) unit = val;
+            }
+            vpos = vsize.next + vsize.value;
+          }
+          if (unit === 0 && dw > 0 && dh > 0) {
+            dims = [dw, dh];
+          } else if (unit === 3 && dw > 0 && dh > 0 && pw > 0 && ph > 0) {
+            dims = [Math.round(ph * dw / dh), ph];
+          } else if (pw > 0 && ph > 0) {
+            dims = [pw, ph];
+          }
+        }
+        epos = fsize.next + fsize.value;
+      }
+      if (dims !== null && (track_type === 1 || track_type === 0)) {
+        return dims;
+      }
+    }
+    tpos = entry_end;
+  }
+  return null;
 }
 
 function webm_classify(buf: Uint8Array): WebmResult {
@@ -609,9 +687,22 @@ const MEDIA_AS = Md.MEDIA_AS;
 
 export const STORED = /^[0-9a-f]{16}\.([a-z0-9]{1,10})$/;
 
+const MEDIA_REF = /\/(?:media|image)\/(?:[a-z0-9]{1,16}\/)?[0-9a-f]{16}\.[a-z0-9]{1,10}/g;
+
 export function media_kind(url: string): string | null {
   const m = /^\/(?:media|image)\/(?:[a-z0-9]{1,16}\/)?[0-9a-f]{16}\.([a-z0-9]{1,10})$/.exec(url);
   return m === null ? null : ext_kind(m[1]);
+}
+
+export function media_refs(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(MEDIA_REF)) {
+    const kind = media_kind(m[0]);
+    if (kind === "image" || kind === "video") {
+      out.push(m[0]);
+    }
+  }
+  return out;
 }
 
 export function ext_kind(ext: string): string | null {
@@ -748,6 +839,8 @@ export function view_new(agent: string): View {
     live      : [],
     minds     : new Map(),
     asides    : new Map(),
+    dims      : new Map(),
+    dims_gen  : 0,
     notes     : [],
     refused   : null,
     tab       : uuid(),
@@ -872,6 +965,7 @@ function view_heard(v: View, msg: Server): Client[] {
       return [];
     }
     case "agent": {
+      view_dims(v, msg.dims);
       const page = v.pages.get(msg.name);
       if (page === undefined) {
         return [];
@@ -909,8 +1003,9 @@ function view_heard(v: View, msg: Server): Client[] {
       return [];
     }
     case "entry": {
+      view_dims(v, msg.dims);
       if (msg.agent !== undefined) {
-        const { $, agent, id, sent, ...entry } = msg;
+        const { $, agent, id, sent, dims, ...entry } = msg;
         const log = v.pages.get(agent)?.log;
         // the reasoning that came live before it is its own or no one's
         // (#204)
@@ -931,6 +1026,7 @@ function view_heard(v: View, msg: Server): Client[] {
       return [];
     }
     case "live": {
+      view_dims(v, msg.dims);
       const live = msg.agent === undefined ? v.live : v.pages.get(msg.agent)?.live;
       if (live !== undefined) {
         live_set(live, msg.live);
@@ -999,14 +1095,15 @@ export function view_copy(v: View, from: number): Server[] {
     const kept = v.thinking === false ? items.filter((a) => a.kind !== "mind") : items;
     return kept.length > 0 ? [[at, kept]] : [];
   }));
+  const dims = copy_dims(v.dims, v.agent, Object.values(whole), v.live);
   const { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, voice, skills } = v;
   const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, voice, skills };
-  return [{ $: "state", agent: v.agent, ...state }, { $: "know", nodes, whole, notes }, { $: "view", parts, turn: v.turn }, { $: "live", live: copy_live(v.live, thinking !== false) }];
+  return [{ $: "state", agent: v.agent, ...state }, { $: "know", nodes, whole, notes, ...(Object.keys(dims).length > 0 ? { dims } : {}) }, { $: "view", parts, turn: v.turn }, { $: "live", live: copy_live(v.live, thinking !== false) }];
 }
 
 // a copy of the open subagent page, as the messages a link sends for it,
 // its entries from the one with id from on (#185)
-export function view_page_copy(page: Page, from: number, minds: boolean): Server[] {
+export function view_page_copy(page: Page, from: number, minds: boolean, all_dims?: ReadonlyMap<string, Dims>, agent = ""): Server[] {
   const log = page.log ?? [];
   const k = Math.max(0, log.findIndex((e) => (e.id ?? Infinity) >= from));
   const start = page.from + k;
@@ -1018,7 +1115,35 @@ export function view_page_copy(page: Page, from: number, minds: boolean): Server
     const kept = minds ? items : items.filter((a) => a.kind !== "mind");
     return kept.length > 0 ? [[at, kept]] : [];
   }));
-  return [{ $: "agent", name: page.name, found: true, from: start, entries, ...(Object.keys(notes).length > 0 ? { notes } : {}), done: page.done, how: page.how }, { $: "live", agent: page.name, live: copy_live(page.live, minds) }];
+  const dims = all_dims === undefined ? {} : copy_dims(all_dims, agent, entries, page.live);
+  return [{ $: "agent", name: page.name, found: true, from: start, entries, ...(Object.keys(notes).length > 0 ? { notes } : {}), ...(Object.keys(dims).length > 0 ? { dims } : {}), done: page.done, how: page.how }, { $: "live", agent: page.name, live: copy_live(page.live, minds) }];
+}
+
+function copy_dims(all: ReadonlyMap<string, Dims>, agent: string, entries: Entry[], live: Live[]): Record<string, Dims> {
+  if (all.size === 0) {
+    return {};
+  }
+  const out: Record<string, Dims> = {};
+  const take = (url: string) => {
+    const d = all.get(url);
+    if (d !== undefined) {
+      out[url] = d;
+    }
+  };
+  for (const e of entries) {
+    media_refs(e.text).forEach(take);
+    if (e.echo !== undefined) {
+      media_refs(e.echo).forEach(take);
+    }
+    e.media?.forEach(take);
+    if (agent !== "") {
+      e.images?.forEach((name) => take("/image/" + agent + "/" + name));
+    }
+  }
+  for (const l of live) {
+    media_refs(l.text).forEach(take);
+  }
+  return out;
 }
 
 function copy_live(live: Live[], minds: boolean): Live[] {
@@ -1042,6 +1167,9 @@ export function view_page_adopt(v: View, copy: Server[]): void {
   made.on = v.agent;
   made.pages.set(page.name, { ...page, asides: new Map(page.asides) });
   copy.forEach((msg) => view_heard(made, msg));
+  for (const [url, d] of made.dims) {
+    view_dim(v, url, d[0], d[1]);
+  }
   Object.assign(page, made.pages.get(page.name));
 }
 
@@ -1052,6 +1180,9 @@ export function view_adopt(v: View, copy: Server[]): void {
   const made = view_new(v.agent);
   copy.forEach((msg) => view_hear(made, msg));
   v.team = v.team.length === 0 ? made.team : v.team;
+  for (const [url, d] of made.dims) {
+    view_dim(v, url, d[0], d[1]);
+  }
   if (v.held !== "" || made.held !== v.agent) {
     return;
   }
@@ -1371,7 +1502,31 @@ function view_choices(pick: Pick, move: Move, v: View): Choice[] {
   });
 }
 
+export function view_dim(v: View, url: string, w: number, h: number): void {
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1) {
+    return;
+  }
+  const prev = v.dims.get(url);
+  if (prev !== undefined && prev[0] === w && prev[1] === h) {
+    return;
+  }
+  v.dims.set(url, [w, h]);
+  v.dims_gen++;
+}
+
+function view_dims(v: View, dims: Record<string, Dims> | undefined): void {
+  if (dims === undefined) {
+    return;
+  }
+  for (const [url, d] of Object.entries(dims)) {
+    if (Array.isArray(d) && d.length === 2) {
+      view_dim(v, url, d[0], d[1]);
+    }
+  }
+}
+
 function view_learn(v: View, pack: Pack): void {
+  view_dims(v, pack.dims);
   for (const [key, node] of Object.entries(pack.nodes ?? {})) {
     v.nodes.set(key, node);
   }
@@ -1395,7 +1550,7 @@ function view_whole(v: View, id: number, entry: Entry): void {
 }
 
 function view_entry(v: View, msg: Server & { $: "entry" }): void {
-  const { $, id, sent, ...entry } = msg;
+  const { $, id, sent, dims, ...entry } = msg;
   if (sent === true && id !== undefined) {
     v.sent = [...v.sent, id];
   }

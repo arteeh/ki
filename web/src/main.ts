@@ -98,6 +98,8 @@ const TREE = "/tree";
 const v = View.view_new(AGENT.exec(location.pathname)?.[1] ?? SUB.exec(location.pathname)?.[1] ?? (location.pathname === TREE ? new URLSearchParams(location.search).get("a") : null) ?? localStorage.getItem(LAST) ?? FIRST);
 
 const LOG = $("#log");
+const ROWS_EL = $("#log .rows");
+const TAIL_EL = $("#log .tail");
 
 const BOX = $(".composer .field", HTMLElement);
 
@@ -131,6 +133,8 @@ const SCROLL = {
   away  : null as Back["away"],
   at    : null as Spot | null,
   wide  : innerWidth,
+  rows_h: 0,
+  tail_h: 0,
 };
 
 const RENEW = {
@@ -359,7 +363,7 @@ function copy_keep(): void {
   let msgs: View.Server[] = [];
   let said = "";
   for (;;) {
-    msgs = page === null ? View.view_copy(v, from) : View.view_page_copy(page, from, v.thinking !== false);
+    msgs = page === null ? View.view_copy(v, from) : View.view_page_copy(page, from, v.thinking !== false, v.dims, v.agent);
     said = JSON.stringify(msgs);
     const next = ids.find((id) => id > from);
     if (said.length <= COPY_MOST || next === undefined) {
@@ -764,22 +768,60 @@ function chat(): void {
       SCROLL.end = false;
     }
     SCROLL.y = LOG.scrollTop;
-    SCROLL.at = SCROLL.end ? null : spot();
+    if (SCROLL.end) {
+      SCROLL.at = null;
+    } else {
+      spot_track();
+    }
     mine_show();
   };
   $(".mine").onclick = mine;
   $(".down").onclick = down;
   const keep = new ResizeObserver(() => {
     pick_place();
+    if (LOG.hidden) {
+      return;
+    }
+    const rh = ROWS_EL.offsetHeight;
+    const th = TAIL_EL.offsetHeight;
+    const grew = rh !== SCROLL.rows_h || th !== SCROLL.tail_h;
+    SCROLL.rows_h = rh;
+    SCROLL.tail_h = th;
     if (SCROLL.still) {
       SCROLL.still = false;
-    } else if (SCROLL.end && !LOG.hidden && !at_end()) {
-      to_end();
+      SCROLL.at = SCROLL.end ? null : spot();
+      return;
+    }
+    if (SCROLL.end) {
+      if (!at_end()) {
+        to_end();
+      }
+      return;
+    }
+    if (!grew || innerWidth !== SCROLL.wide) {
+      return;
+    }
+    const at = SCROLL.at;
+    if (at === null || !at.el.isConnected) {
+      SCROLL.at = spot();
+      return;
+    }
+    const rect = LOG.getBoundingClientRect();
+    const mid = rect.top + rect.height / 2;
+    const box = at.el.getBoundingClientRect();
+    if (box.height <= 0) {
+      SCROLL.at = spot(mid);
+      return;
+    }
+    const delta = box.top + at.offset - mid;
+    if (Math.abs(delta) >= 0.5) {
+      LOG.scrollTop += delta;
+      SCROLL.y = LOG.scrollTop;
     }
   });
   keep.observe(LOG);
-  keep.observe($("#log .rows"));
-  keep.observe($("#log .tail"));
+  keep.observe(ROWS_EL);
+  keep.observe(TAIL_EL);
   keep.observe($("footer"), { box: "border-box" });
   // a tool line opened at the chat's end grows down, its line staying put
   $("#log").addEventListener("toggle", (ev) => {
@@ -976,6 +1018,9 @@ function upload(item: HTMLElement, file: File): void {
     }
     UPS.delete(item);
     if ("url" in out) {
+      if (out.w !== undefined && out.h !== undefined) {
+        View.view_dim(v, out.url, out.w, out.h);
+      }
       Box.item_state(item, "ok", "", out.url);
     } else {
       Box.item_state(item, "bad", "Failed");
@@ -993,13 +1038,15 @@ function upload(item: HTMLElement, file: File): void {
   xhr.send(file);
 }
 
-function upload_answer(xhr: XMLHttpRequest): { url: string } | { error: string } {
+function upload_answer(xhr: XMLHttpRequest): { url: string; w?: number; h?: number } | { error: string } {
   let out: unknown = null;
   try {
     out = JSON.parse(xhr.responseText);
   } catch {}
   if (typeof out === "object" && out !== null && "url" in out && typeof out.url === "string") {
-    return { url: out.url };
+    const w = "w" in out && typeof out.w === "number" ? out.w : undefined;
+    const h = "h" in out && typeof out.h === "number" ? out.h : undefined;
+    return { url: out.url, ...(w !== undefined && h !== undefined ? { w, h } : {}) };
   }
   const why = typeof out === "object" && out !== null && "error" in out && typeof out.error === "string" ? out.error : xhr.status === 0 ? "Can't reach Ki." : "HTTP " + xhr.status;
   return { error: "Could not upload: " + why };
@@ -1139,49 +1186,125 @@ window.addEventListener("message", (e: MessageEvent) => {
   }
   for (const f of document.querySelectorAll<HTMLIFrameElement>("#log iframe.page")) {
     if (f.contentWindow === e.source) {
-      const line = LOG.getBoundingClientRect().top;
-      const before = f.getBoundingClientRect();
       f.style.height = Math.ceil(Math.min(d.height, PAGE_MAX)) + 2 + "px";
-      if (!LOG.hidden && !SCROLL.end && before.bottom <= line) {
-        const delta = f.getBoundingClientRect().height - before.height;
-        if (delta !== 0) {
-          LOG.scrollTop += delta;
-          SCROLL.y = LOG.scrollTop;
-        }
-      }
       return;
     }
   }
 });
 
-// where the reader is: the innermost block under the header's bottom
-// edge, and how far down it that edge falls, a share of its height
-type Spot = { el: Element; share: number };
+// where the reader is: the innermost block at the viewport's vertical center,
+// its px offset from that center, and the share of its height (#127, #317)
+type Spot = { el: Element; offset: number; share: number };
 
-function spot(): Spot | null {
-  const line = LOG.getBoundingClientRect().top;
-  const under = (el: Element): boolean => {
-    const box = el.getBoundingClientRect();
-    return box.height > 0 && box.bottom > line;
-  };
-  let el = [...LOG.querySelectorAll(".rows > *, .tail > *")].find(under);
-  if (el === undefined) {
+const BLOCK_TAGS = new Set(["DIV", "P", "DETAILS", "SUMMARY", "BLOCKQUOTE", "UL", "OL", "LI", "PRE", "H1", "H2", "H3", "H4", "H5", "H6", "TABLE", "IFRAME", "VIDEO"]);
+const LEAF_BLOCKS = new Set(["PRE", "TABLE", "IFRAME", "VIDEO"]);
+
+function find_at(count: number, at: (i: number) => Element, mid: number): Element | null {
+  let lo = 0;
+  let hi = count;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (at(m).getBoundingClientRect().bottom > mid) {
+      hi = m;
+    } else {
+      lo = m + 1;
+    }
+  }
+  for (let i = lo; i < count; i++) {
+    const el = at(i);
+    if (el.getBoundingClientRect().height > 0) {
+      return el;
+    }
+  }
+  for (let i = Math.min(lo, count) - 1; i >= 0; i--) {
+    const el = at(i);
+    if (el.getBoundingClientRect().height > 0) {
+      return el;
+    }
+  }
+  return null;
+}
+
+function spot(mid?: number): Spot | null {
+  const rect = LOG.getBoundingClientRect();
+  const line = mid ?? rect.top + rect.height / 2;
+  const rc = ROWS_EL.children;
+  const tc = TAIL_EL.children;
+  const n = rc.length + tc.length;
+  if (n === 0) {
+    return null;
+  }
+  let el: Element | null = find_at(n, (i) => (i < rc.length ? rc[i] : tc[i - rc.length]), line);
+  if (el === null) {
     return null;
   }
   for (;;) {
-    const kid: Element | undefined = [...el.children].find((k) => getComputedStyle(k).display !== "inline" && under(k));
-    if (kid === undefined) {
+    if (LEAF_BLOCKS.has(el.tagName) || el.classList.contains("pics") || el.classList.contains("media")) {
+      break;
+    }
+    const kids: HTMLCollection = el.children;
+    if (kids.length === 0) {
+      break;
+    }
+    let kid: Element | null = null;
+    if (kids.length > 8) {
+      const cand = find_at(kids.length, (i) => kids[i], line);
+      if (cand !== null && (BLOCK_TAGS.has(cand.tagName) || cand.classList.contains("media"))) {
+        const b = cand.getBoundingClientRect();
+        if (b.bottom > line) {
+          kid = cand;
+        }
+      }
+    } else {
+      for (let i = 0; i < kids.length; i++) {
+        const k = kids[i];
+        if (!BLOCK_TAGS.has(k.tagName) && !k.classList.contains("media")) {
+          continue;
+        }
+        const b = k.getBoundingClientRect();
+        if (b.height > 0 && b.bottom > line) {
+          kid = k;
+          break;
+        }
+      }
+    }
+    if (kid === null) {
       break;
     }
     el = kid;
   }
   const box = el.getBoundingClientRect();
-  return { el, share: Math.max(0, line - box.top) / box.height };
+  if (box.height <= 0) {
+    return null;
+  }
+  const offset = line - box.top;
+  return { el, offset, share: Math.max(0, Math.min(1, offset / box.height)) };
+}
+
+function spot_track(): void {
+  const rect = LOG.getBoundingClientRect();
+  const mid = rect.top + rect.height / 2;
+  const at = SCROLL.at;
+  if (at !== null && at.el.isConnected) {
+    const box = at.el.getBoundingClientRect();
+    if (box.height > 0 && box.top <= mid && box.bottom > mid) {
+      at.offset = mid - box.top;
+      at.share = Math.max(0, Math.min(1, at.offset / box.height));
+      return;
+    }
+  }
+  SCROLL.at = spot(mid);
+}
+
+function spot_sync(): void {
+  SCROLL.rows_h = ROWS_EL.offsetHeight;
+  SCROLL.tail_h = TAIL_EL.offsetHeight;
+  SCROLL.at = SCROLL.end || LOG.hidden ? null : spot();
 }
 
 // a narrower window wraps the text above into more lines, and the chat
 // keeps scrollTop (#log has overflow-anchor: none), so the reader's spot
-// goes back under the header (#127); at the end, keep sticks to it
+// shifts (#127); at the end, keep sticks to it
 function resized(): void {
   const at = SCROLL.at;
   const turned = innerWidth !== SCROLL.wide;
@@ -1192,10 +1315,12 @@ function resized(): void {
   // route() sets body.wide only on WIDE.onchange, after this; until then
   // a .wide body that isn't wide has the list in the flow above the chat
   document.body.classList.toggle("wide", WIDE.matches);
-  const line = LOG.getBoundingClientRect().top;
+  const rect = LOG.getBoundingClientRect();
+  const mid = rect.top + rect.height / 2;
   const box = at.el.getBoundingClientRect();
-  LOG.scrollTop += box.top + at.share * box.height - line;
+  LOG.scrollTop += box.top + at.share * box.height - mid;
   SCROLL.y = LOG.scrollTop;
+  spot_sync();
 }
 
 function copied(button: HTMLElement): void {
@@ -2002,53 +2127,59 @@ function paint(): void {
   P.frame = 0;
   SCROLL.stick = true;
   bars();
-  if (Html.names_set(v.team, v.agent, v.page?.name ?? null)) {
+  const names_changed = Html.names_set(v.team, v.agent, v.page?.name ?? null);
+  const dims_changed = Html.dims_set(v.dims, v.dims_gen);
+  if (names_changed || dims_changed) {
     P.rows = true;
   }
   // another chat's or page's rows are no row of this one's
-  const spares = P.drawn === shown ? [...$("#log .tail").children] : null;
+  const spares = P.drawn === shown ? [...TAIL_EL.children] : null;
   if (P.rows) {
-    markup($("#log .rows"), View.view_body(v).map(Html.row_html), spares);
-    Box.box_sizes($("#log .rows"));
+    markup(ROWS_EL, View.view_body(v).map(Html.row_html), spares);
+    Box.box_sizes(ROWS_EL);
     P.rows = false;
     P.drawn = shown_key();
     earlier_watch();
   }
-  markup($("#log .tail"), View.view_tail(v).map(Html.row_html), spares === null ? null : []);
-  Box.box_sizes($("#log .tail"));
+  markup(TAIL_EL, View.view_tail(v).map(Html.row_html), spares === null ? null : []);
+  Box.box_sizes(TAIL_EL);
   $("#log").classList.toggle("still", v.on !== v.agent);
   models();
   pick_place();
-  const back = RENEW.back === null ? null : document.querySelector<HTMLElement>(`#log [data-a="${RENEW.back.a}"]`);
-  if (back !== null && RENEW.back !== null) {
-    P.shown = shown;
-    LOG.scrollTop += back.getBoundingClientRect().top - RENEW.back.top;
-    SCROLL.y = LOG.scrollTop;
-    RENEW.back = null;
-    SCROLL.end = at_end();
-    return;
-  }
-  if (shown !== P.shown) {
-    P.shown = shown;
-    SCROLL.end = true;
-    to_end();
-    return;
-  }
-  if (follow) {
-    to_end();
-    return;
-  }
-  if (at === null) {
-    return;
-  }
-  // the row read stays put, or, gone, the fold that held it, which closed
-  const [held, top] = at.held.find(([el]) => el.isConnected) ?? [undefined, at.top];
-  const rows = [...document.querySelectorAll<HTMLElement>("#log [data-a]")];
-  const el = held ?? rows.filter((r) => Number(r.dataset.a) <= at.a).pop();
-  if (el !== undefined) {
-    LOG.scrollTop += el.getBoundingClientRect().top - top;
-    SCROLL.y = LOG.scrollTop;
-    SCROLL.end = at_end();
+  try {
+    const back = RENEW.back === null ? null : document.querySelector<HTMLElement>(`#log [data-a="${RENEW.back.a}"]`);
+    if (back !== null && RENEW.back !== null) {
+      P.shown = shown;
+      LOG.scrollTop += back.getBoundingClientRect().top - RENEW.back.top;
+      SCROLL.y = LOG.scrollTop;
+      RENEW.back = null;
+      SCROLL.end = at_end();
+      return;
+    }
+    if (shown !== P.shown) {
+      P.shown = shown;
+      SCROLL.end = true;
+      to_end();
+      return;
+    }
+    if (follow) {
+      to_end();
+      return;
+    }
+    if (at === null) {
+      return;
+    }
+    // the row read stays put, or, gone, the fold that held it, which closed
+    const [held, top] = at.held.find(([el]) => el.isConnected) ?? [undefined, at.top];
+    const rows = [...document.querySelectorAll<HTMLElement>("#log [data-a]")];
+    const el = held ?? rows.filter((r) => Number(r.dataset.a) <= at.a).pop();
+    if (el !== undefined) {
+      LOG.scrollTop += el.getBoundingClientRect().top - top;
+      SCROLL.y = LOG.scrollTop;
+      SCROLL.end = at_end();
+    }
+  } finally {
+    spot_sync();
   }
 }
 
@@ -2138,6 +2269,8 @@ function mine(): void {
   if (el !== undefined) {
     SCROLL.end = false;
     el.scrollIntoView();
+    SCROLL.y = LOG.scrollTop;
+    spot_sync();
   }
   mine_show();
 }
@@ -2454,6 +2587,7 @@ function route(): void {
     }
     SCROLL.y = LOG.scrollTop;
     SCROLL.away = null;
+    spot_sync();
   }
   const edit = FORM.exec(p)?.[2];
   const face = sub === null ? "" : name_face(sub[2]);

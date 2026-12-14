@@ -73,7 +73,24 @@ export function list_html(team: View.Mate[], here: string | null, sub: string | 
   });
 }
 
-const MADE = new WeakMap<View.Row, { html: string; row: string }>();
+const MADE = new WeakMap<View.Row, { html: string; row: string; dims: number }>();
+
+let DIMS: ReadonlyMap<string, View.Dims> = new Map();
+let DIMS_GEN = 0;
+
+export function dims_set(dims: ReadonlyMap<string, View.Dims>, gen: number): boolean {
+  if (gen === DIMS_GEN) {
+    return false;
+  }
+  DIMS = dims;
+  DIMS_GEN = gen;
+  return true;
+}
+
+function dim_attrs(url: string): string {
+  const d = DIMS.get(url);
+  return d === undefined ? "" : ` width="${d[0]}" height="${d[1]}" style="--w:${d[0]};--h:${d[1]}"`;
+}
 
 // the names that link to their chat (#141): the team's, and the running
 // subagents' of the chat shown, but not its own. Every name is matched, so
@@ -136,7 +153,7 @@ function parts_keep(html: string, shell: string, kids: string[]): string {
 
 // a block's markup made once: a reply being written keeps its blocks before
 // the last, the same objects (Md.md_parse)
-const BLOCKS = new WeakMap<Md.Block, { html: string; names: string }>();
+const BLOCKS = new WeakMap<Md.Block, { html: string; names: string; dims: number }>();
 
 // one entry of the composer's / list (#203): its name, its argument-hint
 // dimmed, what it does cut to a line
@@ -158,21 +175,21 @@ function cmd_blocks(blocks: Md.Block[], cmds: string[]): string[] {
 
 function block_kept(b: Md.Block): string {
   const made = BLOCKS.get(b);
-  if (made !== undefined && made.names === NAMES.key) {
+  if (made !== undefined && made.names === NAMES.key && made.dims === DIMS_GEN) {
     return made.html;
   }
   const html = block_html(b);
-  BLOCKS.set(b, { html, names: NAMES.key });
+  BLOCKS.set(b, { html, names: NAMES.key, dims: DIMS_GEN });
   return html;
 }
 
 export function row_html(row: View.Row): string {
   const made = MADE.get(row);
-  if (made !== undefined && made.row === NAMES.row) {
+  if (made !== undefined && made.row === NAMES.row && made.dims === DIMS_GEN) {
     return made.html;
   }
   const html = row_make(row);
-  MADE.set(row, { html, row: NAMES.row });
+  MADE.set(row, { html, row: NAMES.row, dims: DIMS_GEN });
   return html;
 }
 
@@ -268,8 +285,9 @@ function call_html(c: Call.Call): string {
 
 function images_html(names: string[]): string {
   const pics = names.map((name) => {
+    const raw = "/image/" + NAMES.here + "/" + name;
     const url = "/image/" + esc(NAMES.here) + "/" + esc(name);
-    return `<a href="${url}" target="_blank"><img src="${url}" alt="${esc(name)}" loading="lazy"></a>`;
+    return `<a href="${url}" target="_blank"><img src="${url}" alt="${esc(name)}"${dim_attrs(raw)} loading="lazy"></a>`;
   });
   return names.length === 0 ? "" : `<div class="pics">${pics.join("")}</div>`;
 }
@@ -717,8 +735,9 @@ function span_html(s: Md.Span, linked: boolean, glued: [boolean, boolean], cmds:
       const [k, title, kind] = [esc(s.k), s.t === "" ? "" : ` title="${esc(s.t)}"`, View.media_kind(s.k)];
       const store = kind === null ? View.store_file(s.k) : null;
       const pre = lazy ? "none" : "metadata";
-      return kind === "image" ? `<a class="media" href="${k}" target="_blank"><img src="${k}" alt="${esc(s.x)}"${title} loading="lazy"></a>`
-        : kind === "video" ? `<video class="media" src="${k}"${title} controls preload="${pre}"></video>`
+      const dims = kind === "image" || kind === "video" ? dim_attrs(s.k) : "";
+      return kind === "image" ? `<a class="media" href="${k}" target="_blank"><img src="${k}" alt="${esc(s.x)}"${title}${dims} loading="lazy"></a>`
+        : kind === "video" ? `<video class="media" src="${k}"${title}${dims} controls preload="${pre}"></video>`
         : kind === "audio" ? `<audio class="media" src="${k}"${title} controls preload="${pre}"></audio>`
         : kind === "html" ? `<iframe class="media page" src="${esc(s.k + (s.k.includes("?") ? "&" : "?") + "page=1")}" title="${esc(s.t || s.x)}" sandbox="allow-scripts allow-popups" loading="lazy"></iframe>`
         : kind === "model" ? model_html(s.k, s.x, s.t)
