@@ -1,2 +1,2 @@
-Compaction: merge lines {a} and {b}, covering {id}..{end}, into one line <= {limit} bytes; pull details only from {id}..{end} in <chat>.
+Compaction: merge lines {a} and {b}, covering {id}..{end} ({scope}), into one line <= {limit} bytes, distilled to the right granularity for this span; pull details only from {id}..{end} in <chat>.
 <input>

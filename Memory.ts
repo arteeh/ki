@@ -1567,6 +1567,41 @@ export namespace Memory {
     return call.done.finally(() => mem.calls.delete(call));
   }
 
+  export function span_duration(mem: Memory, part: Part): string | null {
+    const [first, last] = Memory.span_pages(mem, part);
+    const a = Date.parse(Memory.message(mem, first)?.date ?? "");
+    const b = Date.parse(Memory.message(mem, last)?.date ?? "");
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) {
+      return null;
+    }
+    const ms = b - a;
+    if (ms < 60e3) {
+      return "<1 min";
+    }
+    const mins = Math.round(ms / 60e3);
+    if (mins < 60) {
+      return mins + " min";
+    }
+    const hours = Math.round(mins / 60);
+    if (hours < 24) {
+      return hours + (hours === 1 ? " hour" : " hours");
+    }
+    const days = Math.round(hours / 24);
+    if (days < 14) {
+      return days + (days === 1 ? " day" : " days");
+    }
+    const weeks = Math.round(days / 7);
+    if (days < 60) {
+      return weeks + (weeks === 1 ? " week" : " weeks");
+    }
+    const months = Math.round(days / 30);
+    if (days < 365) {
+      return months + (months === 1 ? " month" : " months");
+    }
+    const years = Math.round(days / 365);
+    return years + (years === 1 ? " year" : " years");
+  }
+
   // the lines merged named as <chat> shows them
   export function task(mem: Memory, l: number, i: number): string {
     const [a, z] = Memory.span({ l, i });
@@ -1574,7 +1609,9 @@ export namespace Memory {
       const node = half.l === 0 ? Memory.node(mem, half) : null;
       return node !== null && Memory.is_whole(mem, half.i, node) ? String(half.i) : Memory.ref(half);
     });
-    const vars = { a: x, b: y, id: String(a), end: String(z), limit: String(config.SUMMARY_BYTES) };
+    const dur = l > 0 ? Memory.span_duration(mem, { l, i }) : null;
+    const scope = String(2 ** l) + " leaves" + (dur === null ? "" : ", " + dur);
+    const vars = { a: x, b: y, id: String(a), end: String(z), scope, limit: String(config.SUMMARY_BYTES) };
     return Prompts.prompt(l === 0 ? "leaf" : "merge", vars) + "\n";
   }
 
