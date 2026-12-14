@@ -67,7 +67,7 @@ const LIST = 60;
 // ran (win: null if Windows gave none). pid: its group's (on Windows its
 // relay's); proc: while this device runs it, null for one a restarted
 // device took up again (#228)
-type Group = { pid: number; proc: Bun.Subprocess | null; mark: string; win: WinJob | null; keep_log?: boolean };
+type Group = { pid: number; proc: Bun.Subprocess | null; mark: string; win: WinJob | null; keep_log?: boolean; busy?: boolean };
 
 // ours: a process of it runs; none: none does; unknown: what runs can't
 // be told to be its own
@@ -197,7 +197,7 @@ export namespace Machine {
       return { text: "The call's output can't be written to " + jobs + " (" + err_why(err) + "): nothing was run.", fail: true };
     }
     const proc = Machine.spawn_in_group_marked(cwd, command, mark, log.file, exit, scoped);
-    const group: Group = { pid: proc.pid, proc, mark, win: WIN ? Win.job(proc.pid, mark) : null };
+    const group: Group = { pid: proc.pid, proc, mark, win: WIN ? Win.job(proc.pid, mark) : null, busy: true };
     let kept: Kept = { mark, agent, command, pid: proc.pid, began: Date.now(), win: group.win !== null };
     try {
       Machine.keep(kept);
@@ -243,50 +243,56 @@ export namespace Machine {
       const t: Tracked = { g: group, job, kept };
       JOBS.running.set(job.id, job);
       TRACKED.set(job.id, t);
+      group.busy = false;
       JOBS.changed();
       void read.then(() => Machine.job_end(t, out));
       return { text: Machine.shown(out) + MOVED + Math.round(took()) + " s as job " + job.id + ", pid " + proc.pid + ", " + where + "; it reports back when it ends)", fail: false };
     }
-    if (!WIN) {
-      await proc.exited;
-    }
-    if (scoped && !signal.aborted && proc.signalCode === null && proc.exitCode !== 0 && !fs.existsSync(exit) && !fs.existsSync(exit + ".part") && out.text() === "") {
-      fs.rmSync(log.file, { force: true });
-      Machine.let_go(group);
-      SCOPED = null;
-      console.error("ki: systemd-run failed (exit " + String(proc.exitCode) + "), retrying shell directly");
-      return Machine.shell_run(cwd, command, ms, signal, start, false);
-    }
-    const code = signal.aborted ? "stopped" : Machine.exit(exit, proc) ?? "ended";
-    let saved: string | null = null;
-    if (out.cut()) {
-      const kept_log = path.join(jobs, "out-" + mark + ".log");
-      try {
-        fs.renameSync(log.file, kept_log);
-        saved = kept_log;
-      } catch {
-        saved = log.file;
-        group.keep_log = true;
+    try {
+      if (!WIN) {
+        await proc.exited;
       }
-    } else {
-      fs.rm(log.file, { force: true }, () => {});
+      if (scoped && !signal.aborted && proc.signalCode === null && proc.exitCode !== 0 && !fs.existsSync(exit) && !fs.existsSync(exit + ".part") && out.text() === "") {
+        fs.rmSync(log.file, { force: true });
+        group.busy = false;
+        Machine.let_go(group);
+        SCOPED = null;
+        console.error("ki: systemd-run failed (exit " + String(proc.exitCode) + "), retrying shell directly");
+        return await Machine.shell_run(cwd, command, ms, signal, start, false);
+      }
+      const code = signal.aborted ? "stopped" : Machine.exit(exit, proc) ?? "ended";
+      let saved: string | null = null;
+      if (out.cut()) {
+        const kept_log = path.join(jobs, "out-" + mark + ".log");
+        try {
+          fs.renameSync(log.file, kept_log);
+          saved = kept_log;
+        } catch {
+          saved = log.file;
+          group.keep_log = true;
+        }
+      } else {
+        fs.rm(log.file, { force: true }, () => {});
+      }
+      await Machine.settle(group);
+      return { text: Machine.shown(out) + "(" + code + " in " + took().toFixed(1) + " s" + (saved === null ? "" : "; full output in " + saved) + ")", fail: code !== "exit 0" };
+    } finally {
+      group.busy = false;
+      if (SHELLS.has(group) && (Machine.held(group) === "none" || (WIN && group.win === null && Machine.gone(group)))) {
+        Machine.let_go(group);
+      }
     }
-    await Machine.settle(group);
-    if (Machine.held(group) === "none") {
-      Machine.let_go(group);
-    }
-    return { text: Machine.shown(out) + "(" + code + " in " + took().toFixed(1) + " s" + (saved === null ? "" : "; full output in " + saved) + ")", fail: code !== "exit 0" };
   }
 
   // the shells nothing of runs any more, and the jobs among them, let go
   export function tidy(): void {
     for (const [id, t] of TRACKED) {
-      if (!JOBS.running.has(id) && t.stopping === undefined && Machine.gone(t.g)) {
+      if (!JOBS.running.has(id) && t.stopping === undefined && t.g.busy !== true && Machine.gone(t.g)) {
         Machine.untrack(id);
       }
     }
     for (const g of SHELLS.keys()) {
-      if (Machine.gone(g) && ![...TRACKED.values()].some((t) => t.g === g)) {
+      if (g.busy !== true && Machine.gone(g) && ![...TRACKED.values()].some((t) => t.g === g)) {
         Machine.let_go(g);
       }
     }
@@ -298,6 +304,7 @@ export namespace Machine {
     SHELLS.delete(g);
     if (g.win !== null) {
       Win.close(g.win);
+      g.win = null;
     }
     Machine.release(g.mark, g.keep_log === true);
   }
@@ -370,36 +377,59 @@ export namespace Machine {
   // record till the server has it (reported)
   export async function job_end(t: Tracked, out: { text: () => string }): Promise<void> {
     const id = t.job.id;
-    if (KILLED.delete(id)) {
+    t.g.busy = true;
+    const drop_killed = () => {
       JOBS.running.delete(id);
       JOBS.changed();
       Machine.untrack(id);
-      return;
-    }
-    const stopped = t.stopped ?? await (t.stopping ?? false);
-    if (!stopped) {
-      await Machine.settle(t.g);
-    }
-    const left = stopped ? "none" : Machine.held(t.g);
-    const still = left === "ours" ? " (its shell ended, but what it started still runs: stop_job " + id + " ends it)" : left === "unknown" ? " (Ki can't verify that all its processes ended)" : "";
-    const exit = Machine.exit_of(t.g.mark);
-    const code = stopped ? "stopped by stop_job" : Machine.exit(exit, t.g.proc) ?? "ended with no exit code (ended from outside its shell)";
-    // (its exit file was written as its command ended, maybe while no device ran)
-    const end = stopped ? Date.now() : fs.statSync(exit, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
-    const text = code + " in " + Math.round(Math.max(0, end - t.kept.began) / 1000) + " s" + still + ", output in " + Machine.log_of(t.kept) + Machine.fenced(Machine.shown(out));
-    const report = { id: crypto.randomUUID(), text };
-    t.kept = { ...t.kept, report };
+      Machine.let_go(t.g);
+    };
     try {
-      Machine.keep(t.kept);
-    } catch (err) {
-      console.error("ki: job " + id + "'s report can't be kept (" + err_why(err) + "): a restart of this device before the server has it loses it");
+      if (KILLED.delete(id)) {
+        drop_killed();
+        return;
+      }
+      let stopped = t.stopped === true || await (t.stopping ?? false);
+      if (KILLED.delete(id)) {
+        drop_killed();
+        return;
+      }
+      if (!stopped) {
+        await Machine.settle(t.g);
+        if (KILLED.delete(id)) {
+          drop_killed();
+          return;
+        }
+        stopped = t.stopped === true || await (t.stopping ?? false);
+        if (KILLED.delete(id)) {
+          drop_killed();
+          return;
+        }
+      }
+      const left = stopped ? "none" : Machine.held(t.g);
+      const still = left === "ours" ? " (its shell ended, but what it started still runs: stop_job " + id + " ends it)" : left === "unknown" ? " (Ki can't verify that all its processes ended)" : "";
+      const exit = Machine.exit_of(t.g.mark);
+      const code = stopped ? "stopped by stop_job" : Machine.exit(exit, t.g.proc) ?? "ended with no exit code (ended from outside its shell)";
+      // (its exit file was written as its command ended, maybe while no device ran)
+      const end = stopped ? Date.now() : fs.statSync(exit, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
+      const text = code + " in " + Math.round(Math.max(0, end - t.kept.began) / 1000) + " s" + still + ", output in " + Machine.log_of(t.kept) + Machine.fenced(Machine.shown(out));
+      const report = { id: crypto.randomUUID(), text };
+      t.kept = { ...t.kept, report };
+      try {
+        Machine.keep(t.kept);
+      } catch (err) {
+        console.error("ki: job " + id + "'s report can't be kept (" + err_why(err) + "): a restart of this device before the server has it loses it");
+      }
+      JOBS.running.delete(id);
+      if (left === "none" || (WIN && t.g.win === null)) {
+        Machine.untrack(id, left === "none");
+        Machine.let_go(t.g);
+      }
+      JOBS.ended(t.job, text, report.id, t.g.mark);
+      JOBS.changed();
+    } finally {
+      t.g.busy = false;
     }
-    if (left === "none" || (WIN && t.g.win === null)) {
-      Machine.untrack(id, left === "none");
-    }
-    JOBS.ended(t.job, text, report.id, t.g.mark);
-    JOBS.running.delete(id);
-    JOBS.changed();
   }
 
   // the server has a job's report: its record goes, its log stays; while
@@ -498,10 +528,15 @@ export namespace Machine {
       if (kept.job !== undefined) {
         TRACKED.set(kept.job.id, { g, job: kept.job, kept });
       } else {
+        g.busy = true;
         void Machine.watch(g).then(async () => {
-          await Machine.settle(g);
-          if (Machine.held(g) === "none") {
-            Machine.let_go(g);
+          try {
+            await Machine.settle(g);
+          } finally {
+            g.busy = false;
+            if (Machine.held(g) === "none" || (WIN && g.win === null && Machine.gone(g))) {
+              Machine.let_go(g);
+            }
           }
         });
       }
@@ -648,7 +683,6 @@ export namespace Machine {
   export async function relay(given: string): Promise<never> {
     const [cmd, log, exit, mark] = JSON.parse(given) as string[];
     delete process.env.KI_RELAY;
-    Win.detach();
     if (await Bun.stdin.text() !== GO) {
       process.exit(1);
     }
@@ -815,7 +849,7 @@ export namespace Machine {
   // nothing of it runs, as far as is known without listing processes
   export function gone(g: Group): boolean {
     if (WIN) {
-      return g.win !== null ? Win.running(g.win) === 0 : g.proc !== null && Machine.ended(g.proc);
+      return g.win !== null ? Win.running(g.win) === 0 : g.proc !== null ? Machine.ended(g.proc) : fs.existsSync(Machine.exit_of(g.mark));
     }
     return (g.proc === null || Machine.ended(g.proc)) && !Machine.alive(-g.pid);
   }
@@ -850,7 +884,7 @@ export namespace Machine {
     }
     TRACKED.delete(id);
     if (!JOBS.running.has(id)) {
-      Machine.release(t.g.mark);
+      Machine.let_go(t.g);
     }
     if (finished) {
       FINISHED.set(id, t.job.agent);
