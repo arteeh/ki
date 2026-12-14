@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as config from "./Config.ts";
 import type { Vendor } from "./AskAI.ts";
-import { Pick, type Lists } from "./Pick.ts";
+import { Pick, VENDORS, type Lists } from "./Pick.ts";
 import { write_whole } from "./Write.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, rec } from "./Json.ts";
@@ -270,7 +270,7 @@ export namespace Settings {
       if (changed.has("compactor")) {
         const text = config.config_value(file, "compactor");
         const [vendor, model, effort, speed] = text.split(":");
-        if (text !== "" && Pick.first(text, offer) === undefined && Pick.read({ vendor, model, effort, speed }, offer) === null) {
+        if (text !== "" && Pick.profile_read(text, offer) === null && Pick.read({ vendor, model, effort, speed }, offer) === null) {
           throw new Error("config: compactor is not offered as it is");
         }
       }
@@ -279,7 +279,10 @@ export namespace Settings {
       const key = text.startsWith("profile") ? "profiles" : config.SETTINGS.find((s) => text.startsWith(s.key + " "))?.key;
       const comp = key === "compactor";
       const comp_val = config.config_value(file, "compactor");
-      const comp_label = Settings.shown(config.config_profiles_set(file)).find((p) => p.id === comp_val)?.name ?? config.PROFILE_NAMES.get(comp_val) ?? comp_val;
+      const comp_first = comp_val.split(":")[0];
+      const comp_label = !(VENDORS as string[]).includes(comp_first)
+        ? Settings.shown(config.config_profiles_set(file)).find((p) => p.id === comp_first || p.name === comp_first.trim())?.name ?? config.PROFILE_NAMES.get(comp_first) ?? comp_first
+        : comp_val;
       const error = comp && process.env.KI_COMPACTOR !== undefined ? "KI_COMPACTOR names " + comp_label + ", which this leaves out: change KI_COMPACTOR on the server first."
         : comp ? comp_label + " isn't offered by the vendors and models checked: pick another." : key === "vendors" ? "There is no vendor " + text.replace(/^vendors can't offer /, "") + "." : text + ".";
       return { error, key };

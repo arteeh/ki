@@ -3,7 +3,7 @@ import * as Import from "../../Import.ts";
 import { name_face } from "../../Names.ts";
 import { get, text_of } from "../../Json.ts";
 import type { Vendor } from "../../AskAI.ts";
-import { Pick, type Company } from "../../Pick.ts";
+import { Pick, VENDORS, type Company } from "../../Pick.ts";
 import type { Page } from "../../Settings.ts";
 import { theme_css } from "../../Theme.ts";
 import * as View from "../../View.ts";
@@ -3041,7 +3041,7 @@ function settings_draw(page: Page): void {
   const avail_profiles = () => {
     const cat = catalog();
     const on = listed("vendors");
-    return profs.filter((p) => p.id !== "" && p.name.trim() !== "" && p.list.some((m) => entry_why(m, cat, on) === undefined)).map((p) => ({ id: p.id, name: p.name.trim() }));
+    return profs.filter((p) => p.id !== "" && p.name.trim() !== "" && p.list.some((m) => entry_why(m, cat, on) === undefined)).map((p) => ({ id: p.id, name: p.name.trim(), list: p.list }));
   };
   // a one-model setting as its value is now: what it shows, what's wrong
   const one_of = (key: string, value: string): [Html.One | null, string] => {
@@ -3055,19 +3055,28 @@ function settings_draw(page: Page): void {
     }
     const cat = catalog();
     const on = listed("vendors");
-    if (!value.includes(":")) {
+    const parts = value.split(":");
+    if (!(VENDORS as string[]).includes(parts[0] ?? "")) {
+      const [raw_id = "", raw_effort, raw_speed] = parts;
       remember_profiles();
-      const prof = profs.find((p) => p.id === value && p.list.length > 0)
-        ?? (row(key)?.from === "env" ? profs.find((p) => p.name.trim() === value.trim() && p.list.length > 0) : undefined);
+      const prof = profs.find((p) => p.id === raw_id && p.list.length > 0)
+        ?? (row(key)?.from === "env" ? profs.find((p) => p.name.trim() === raw_id.trim() && p.list.length > 0) : undefined);
       if (prof === undefined) {
-        const label = prof_names.get(value) ?? "Unavailable profile";
+        const label = prof_names.get(raw_id) ?? "Unavailable profile";
         return [{ ...none, text: label, small: "Profile", off: true }, "No such profile."];
       }
-      const off = prof.list.every((m) => entry_why(m, cat, on) !== undefined);
+      const hit = Html.profile_first(prof.list, cat);
       const label = prof.name.trim() || prof_names.get(prof.id) || "Unavailable profile";
-      return [{ ...none, text: label, small: "Profile", off }, off ? "No available models in profile." : ""];
+      if (hit === undefined) {
+        return [{ ...none, text: label, small: "Profile", off: true }, "No available models in profile."];
+      }
+      const m = hit.model;
+      const effort = hit.effort ?? (m.efforts.length === 0 ? "" : Pick.closest(m, raw_effort !== undefined ? raw_effort : "medium"));
+      const speed = hit.speed ?? (raw_speed !== undefined && m.speeds.includes(raw_speed) ? raw_speed : m.speeds[0] ?? "slow");
+      const why = hit.vendor === "openrouter-api" && no_key() ? "No OpenRouter key set." : "";
+      return [{ text: label, small: "Profile", off: false, efforts: m.efforts, effort, speeds: m.speeds, speed, effort_locked: hit.effort !== undefined, speed_locked: hit.speed !== undefined }, why];
     }
-    const [vendor = "", label = "", effort = "", speed = ""] = value.split(":");
+    const [vendor = "", label = "", effort = "", speed = ""] = parts;
     const m = Pick.model(cat, vendor as Vendor, label);
     const why = m === undefined ? (entry_why(value, cat, on) ?? "Not available.") : vendor === "openrouter-api" && no_key() ? "No OpenRouter key set." : "";
     return [{ text: label, small: vendor, off: m === undefined, efforts: m?.efforts ?? [], effort, speeds: m?.speeds ?? [], speed }, why];
@@ -3344,8 +3353,15 @@ function settings_draw(page: Page): void {
       const [key = "", part] = input.name.split(".");
       const value = must(field(key), "pick");
       const parts = value.value.split(":");
-      parts[part === "effort" ? 2 : 3] = input.value;
-      value.value = Html.pick_mend(parts, catalog(), listed("models"), avail_profiles().map((p) => p.id));
+      if ((VENDORS as string[]).includes(parts[0] ?? "")) {
+        parts[part === "effort" ? 2 : 3] = input.value;
+      } else {
+        const [cur] = one_of(key, value.value);
+        const effort = part === "effort" ? input.value : cur?.effort ?? "";
+        const speed = part === "speed" ? input.value : cur?.speed ?? "slow";
+        parts.splice(1, parts.length - 1, effort, speed);
+      }
+      value.value = Html.pick_mend(parts, catalog(), listed("models"), avail_profiles());
       save(key, value.value);
       ones_draw();
       return;
@@ -3469,13 +3485,17 @@ function settings_draw(page: Page): void {
   };
   const choose_one = (key: string) => {
     const input = must(field(key), "one");
-    const now = input.value.split(":").slice(0, 2).join(":");
+    const cur = input.value.split(":");
+    const now = key === "voice" ? input.value : (VENDORS as string[]).includes(cur[0] ?? "") ? cur.slice(0, 2).join(":") : cur[0] ?? "";
+    const prof_list = avail_profiles();
     const items: Item[] = key === "voice"
       ? (page.lists.stt ?? []).filter((m) => !voice_zdr() || m.zdr === true).map((m) => ({ value: m.id, text: m.id }))
-      : [...avail_profiles().map((p) => ({ value: p.id, text: p.name, small: "Profile" })), ...Html.offered(catalog(), listed("vendors"), listed("models")).map(item)];
+      : [...prof_list.map((p) => ({ value: p.id, text: p.name, small: "Profile" })), ...Html.offered(catalog(), listed("vendors"), listed("models")).map(item)];
     modal("Choose model · " + (Html.ONE_FOR[key] ?? key), items.map((m) => ({ ...m, taken: m.value === now ? "Chosen" : "" })), key === "voice" && voice_zdr() ? NO_ZDR : NONE, (value) => {
-      const [, , effort = "", speed = ""] = input.value.split(":");
-      input.value = key === "voice" || !value.includes(":") ? value : Html.pick_mend([...value.split(":"), effort, speed], catalog(), listed("models"), avail_profiles().map((p) => p.id));
+      const [cur_one] = one_of(key, input.value);
+      const effort = cur_one?.effort ?? "";
+      const speed = cur_one?.speed ?? "";
+      input.value = key === "voice" ? value : Html.pick_mend([...value.split(":"), effort, speed], catalog(), listed("models"), avail_profiles());
       save(key, input.value, input.closest<HTMLElement>(".set") ?? undefined);
       ones_draw();
       form.querySelector<HTMLElement>(`.one-pick[data-one="${key}"]`)?.focus();

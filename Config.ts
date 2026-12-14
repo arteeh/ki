@@ -681,30 +681,30 @@ function config_compactor(text: string, offer: Offer, full: Offer["catalog"], kn
   if (text === "") {
     return { pick: empty, why: null };
   }
-  const profile = Pick.profile(text, offer, "medium", "slow");
-  if (profile !== null) {
-    return { pick: profile, why: null };
-  }
-  if (!text.includes(":")) {
-    const by_id = known.get(text);
-    if (by_id !== undefined) {
-      return { pick: { ...empty, profile: text }, why: "Compactor profile " + JSON.stringify(by_id) + " has no available models: re-enable a provider or pick another in Settings" };
-    }
-    if (from_env) {
-      const trimmed = text.trim();
-      const hit = [...known].find(([, name]) => name === text || name === trimmed);
+  const parts = text.split(":");
+  if (!(VENDORS as string[]).includes(parts[0])) {
+    if (parts.length <= 3) {
+      const [raw_id, raw_effort, raw_speed] = parts;
+      const by_id = known.get(raw_id);
+      const hit: [string, string] | undefined = by_id !== undefined ? [raw_id, by_id]
+        : from_env ? [...known].find(([, name]) => name === raw_id || name === raw_id.trim()) : undefined;
       if (hit !== undefined) {
         const [id, name] = hit;
-        const resolved = Pick.profile(id, offer, "medium", "slow");
-        if (resolved !== null) {
-          return { pick: resolved, why: null };
+        const norm = [id, ...parts.slice(1)].join(":");
+        const exact = Pick.profile_read(norm, offer);
+        if (exact !== null) {
+          return { pick: exact, why: null };
+        }
+        const mended = Pick.profile(id, offer, raw_effort ?? "medium", raw_speed ?? "slow");
+        if (mended !== null) {
+          config_said("ki: config compactor " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
+          return { pick: mended, why: null };
         }
         return { pick: { ...empty, profile: id }, why: "Compactor profile " + JSON.stringify(name) + " has no available models: re-enable a provider or pick another in Settings" };
       }
     }
     throw new Error("config: compactor is no vendor:model:effort:speed or profile" + (from_env ? " (ID or name)" : "") + " offered here: " + text);
   }
-  const parts = text.split(":");
   const [vendor, model, effort, speed] = parts;
   const pick = Pick.read({ vendor, model, effort, speed }, offer);
   if (pick !== null) {
@@ -1008,8 +1008,10 @@ export function config_repair(file: Record<string, unknown>): Record<string, unk
   }
   const set = config_profiles_set(next);
   const ids = new Set(Array.isArray(set) ? set.flatMap((p) => (rec(p) && typeof p.id === "string" && PROFILE_ID.test(p.id) ? [p.id] : [])) : []);
-  const text = config_str(next.compactor) ?? "";
-  if (text.trim() !== "" && !(text.includes(":") ? has(text.trim()) : ids.has(text))) {
+  const text = (config_str(next.compactor) ?? "").trim();
+  const first = text.split(":")[0];
+  const ok = (VENDORS as string[]).includes(first) ? has(text) : ids.has(first);
+  if (text !== "" && !ok) {
     delete next.compactor;
   }
   return next;

@@ -444,15 +444,15 @@ function one_html(r: Row): string {
 }
 
 // what a one-model setting shows: null when it's unset
-export type One = { text: string; small: string; off: boolean; efforts: string[]; effort: string; speeds: string[]; speed: string };
+export type One = { text: string; small: string; off: boolean; efforts: string[]; effort: string; speeds: string[]; speed: string; effort_locked?: boolean; speed_locked?: boolean };
 
 export function one_field_html(key: string, o: One | null, locked: boolean): string {
   const name = ONE_FOR[key] ?? key;
   const shown = o === null ? `<span class="none">Not set</span>` : `<span${o.off ? ` class="off"` : ""}>${esc(o.text)}${o.small === "" ? "" : ` <small>${esc(o.small)}</small>`}</span>`;
   const said = name + " model: " + (o === null ? "Not set" : o.text + (o.small === "" ? "" : " " + o.small));
   const field = `<button type="button" class="one-pick" data-one="${esc(key)}" aria-label="${esc(said)}"${locked ? " disabled" : ""}>${shown}<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>`;
-  const seg = (part: string, all: string[], on: string) => (all.length < 2 ? "" : `<div class="seg" role="radiogroup" aria-label="${esc(name + " " + part.toLowerCase())}">${all.map((x) => `<label><input type="radio" name="${esc(key)}.${part.toLowerCase()}" value="${esc(x)}"${x === on ? " checked" : ""}${locked ? " disabled" : ""}><span>${esc(x)}</span></label>`).join("")}</div>`);
-  return field + (o === null ? "" : seg("Effort", o.efforts, o.effort) + seg("Speed", o.speeds, o.speed));
+  const seg = (part: string, all: string[], on: string, off: boolean) => (all.length < 2 ? "" : `<div class="seg" role="radiogroup" aria-label="${esc(name + " " + part.toLowerCase())}">${all.map((x) => `<label><input type="radio" name="${esc(key)}.${part.toLowerCase()}" value="${esc(x)}"${x === on ? " checked" : ""}${off ? " disabled" : ""}><span>${esc(x)}</span></label>`).join("")}</div>`);
+  return field + (o === null ? "" : seg("Effort", o.efforts, o.effort, locked || o.effort_locked === true) + seg("Speed", o.speeds, o.speed, locked || o.speed_locked === true));
 }
 
 function company_html(b: (typeof COMPANIES)[number], page: Page, all: Map<string, Row>): string {
@@ -520,11 +520,35 @@ export function key_from(k: Key): string {
   return `<p class="from meta">${from}${reset}</p>`;
 }
 
-export function pick_mend(parts: string[], catalog: Catalog, models: string[], profiles: string[]): string {
-  const [vendor = "", model = "", effort = "", speed = ""] = parts;
-  if (profiles.includes(vendor)) {
-    return vendor;
+export function profile_first(entries: string[], catalog: Catalog): { vendor: Vendor; model: NonNullable<ReturnType<typeof Pick.model>>; effort?: string; speed?: string } | undefined {
+  for (const entry of entries) {
+    const [vendor = "", label = "", pin_e, pin_s] = entry.split(":");
+    const model = Pick.model(catalog, vendor as Vendor, label);
+    if (model === undefined) {
+      continue;
+    }
+    const effort = pin_e === undefined ? undefined : Pick.take(model, pin_e) ?? undefined;
+    const speed = pin_s !== undefined && Pick.takes_speed(model, pin_s) ? pin_s : undefined;
+    return { vendor: vendor as Vendor, model, ...(effort === undefined ? {} : { effort }), ...(speed === undefined ? {} : { speed }) };
   }
+  return undefined;
+}
+
+export function pick_mend(parts: string[], catalog: Catalog, models: string[], profiles: Array<{ id: string; list: string[] }>): string {
+  const first = parts[0] ?? "";
+  const prof = profiles.find((p) => p.id === first);
+  if (prof !== undefined) {
+    const hit = profile_first(prof.list, catalog);
+    if (hit === undefined) {
+      return first;
+    }
+    const m = hit.model;
+    const [, raw_e = "", raw_s = ""] = parts;
+    const effort = hit.effort ?? (m.efforts.length === 0 ? "" : Pick.closest(m, raw_e !== "" ? raw_e : "medium"));
+    const speed = hit.speed ?? (m.speeds.includes(raw_s) ? raw_s : m.speeds[0] ?? "slow");
+    return speed !== "slow" ? [first, effort, speed].join(":") : effort !== "" ? [first, effort].join(":") : first;
+  }
+  const [vendor = "", model = "", effort = "", speed = ""] = parts;
   if (!(VENDORS as string[]).includes(vendor)) {
     return vendor === "" ? "" : parts.join(":");
   }

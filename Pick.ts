@@ -367,7 +367,7 @@ export namespace Pick {
       return null;
     }
     const model = Pick.model(offer.catalog, vendor, label);
-    if (model === undefined || typeof effort !== "string" || !Pick.takes(model, effort) || typeof speed !== "string" || !(model.speeds.includes(speed) || (!model.known && SPEEDS.includes(speed)))) {
+    if (model === undefined || typeof effort !== "string" || !Pick.takes(model, effort) || typeof speed !== "string" || !Pick.takes_speed(model, speed)) {
       return null;
     }
     return { vendor, model: label, effort, speed };
@@ -377,6 +377,28 @@ export namespace Pick {
   // any effort, kept as it was picked till a list says (#229)
   export function takes(model: Model, effort: string): boolean {
     return Pick.offers(model, effort) || (!model.known && (effort === "" || LEVELS.includes(effort)));
+  }
+
+  export function takes_speed(model: Model, speed: string): boolean {
+    return model.speeds.includes(speed) || (!model.known && SPEEDS.includes(speed));
+  }
+
+  export function profile_read(text: string, offer: Offer): Pick | null {
+    const parts = text.split(":");
+    if (parts.length < 1 || parts.length > 3) {
+      return null;
+    }
+    const [id, effort, speed] = parts;
+    const first = Pick.first(id, offer);
+    if (first === undefined) {
+      return null;
+    }
+    if (effort === undefined) {
+      return Pick.profile(id, offer, "medium", "slow");
+    }
+    const effort_ok = first.effort !== undefined ? effort === first.effort : Pick.takes(first.model, effort);
+    const speed_ok = speed === undefined || (first.speed !== undefined ? speed === first.speed : Pick.takes_speed(first.model, speed));
+    return effort_ok && speed_ok ? Pick.profile(id, offer, effort, speed ?? "slow") : null;
   }
 
   // a pick its model no longer takes as it is, at the closest effort and

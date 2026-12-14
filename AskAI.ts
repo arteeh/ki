@@ -134,6 +134,7 @@ const ROUTED_HOUR = /^anthropic\//;
 const PREFIXES = new Map<string, Prefix>();
 
 const UNLED: Flight = { begun: () => {}, end: () => {} };
+const is_compactor = (who?: string) => who === "compactor" || who === "import";
 
 // a limit a model refused with: when it lifts, the vendor's reason, and how
 // many in a row
@@ -150,7 +151,7 @@ export namespace AskAI {
     };
     const { promise, resolve } = Promise.withResolvers<End>();
     const out: Call = { wake, stop, done: promise };
-    let picks = AskAI.falls(ask);
+    let picks = AskAI.falls(ask, ask.who);
     let whys: (string | null)[] = picks.map(() => null);
     let served: Pick | null = null;
     const progress: Progress[] = [];
@@ -220,7 +221,7 @@ export namespace AskAI {
         if (reset !== undefined) {
           hold(left, reset);
         }
-        const moved = failed && ask.patient === true && ask.repick !== undefined ? AskAI.falls(ask.repick()) : picks;
+        const moved = failed && ask.patient === true && ask.repick !== undefined ? AskAI.falls(ask.repick(), ask.who) : picks;
         const repicked = !AskAI.same(moved, picks);
         const next = !repicked && (off || unset) && (cap !== null || end.acted !== true) && k < picks.length - 1;
         const wait = failed && !repicked && !next && ask.patient === true;
@@ -239,7 +240,7 @@ export namespace AskAI {
           const why = (label === "" ? "" : by.vendor + ":" + label + ": ") + (held !== undefined ? "usage limit" : end.why ?? end.text);
           on({ $: "Again", again: { why, until: Date.now() + ms, limit: held !== undefined } });
           await AskAI.nap_till_woken(ask, picks, ms, halt.signal);
-          const now = ask.repick === undefined || halt.signal.aborted ? picks : AskAI.falls(ask.repick());
+          const now = ask.repick === undefined || halt.signal.aborted ? picks : AskAI.falls(ask.repick(), ask.who);
           if (!AskAI.same(now, picks)) {
             picks = now;
             whys = picks.map(() => null);
@@ -326,16 +327,16 @@ export namespace AskAI {
     return ev.$ === "Delta" || (ev.$ === "Entry" && (ev.kind === "reply" || ev.kind === "tool"));
   }
 
-  export function falls(pick: Pick): Pick[] {
+  export function falls(pick: Pick, who?: string): Pick[] {
     const list = pick.profile === undefined ? [] : Pick.profile_of(pick.profile, config.OFFER)?.falls ?? [];
-    return Pick.falls(pick, list, config.OFFER.catalog, config.OFFER.efforts);
+    return Pick.falls(pick, list, config.OFFER.catalog, is_compactor(who) ? {} : config.OFFER.efforts);
   }
 
   export function same(a: Pick[], b: Pick[]): boolean {
     return a.map(Pick.label).join() === b.map(Pick.label).join();
   }
 
-  export async function nap_till_woken(ask: { repick?: () => Pick }, picks: Pick[], ms: number, stopped: AbortSignal): Promise<void> {
+  export async function nap_till_woken(ask: { repick?: () => Pick; who?: string }, picks: Pick[], ms: number, stopped: AbortSignal): Promise<void> {
     const repicked = AskAI.repicked(ask, picks);
     try {
       if (!stopped.aborted && !repicked.signal.aborted) {
@@ -346,10 +347,10 @@ export namespace AskAI {
     }
   }
 
-  export function repicked(ask: { repick?: () => Pick }, picks: Pick[]): { signal: AbortSignal; done: () => void } {
+  export function repicked(ask: { repick?: () => Pick; who?: string }, picks: Pick[]): { signal: AbortSignal; done: () => void } {
     const moved = new AbortController();
     const reread = () => {
-      if (ask.repick !== undefined && !AskAI.same(AskAI.falls(ask.repick()), picks)) {
+      if (ask.repick !== undefined && !AskAI.same(AskAI.falls(ask.repick(), ask.who), picks)) {
         moved.abort();
       }
     };
@@ -361,7 +362,7 @@ export namespace AskAI {
   export function start(ask: Ask, on: (ev: Event) => void): Try {
     try {
       if (ask.model === "") {
-        const why = (ask.who === "compactor" || ask.who === "import") && config.COMPACTOR_WHY !== null ? config.COMPACTOR_WHY : "No model is offered here: add one in Settings, under Models";
+        const why = is_compactor(ask.who) && config.COMPACTOR_WHY !== null ? config.COMPACTOR_WHY : "No model is offered here: add one in Settings, under Models";
         throw new Error(why);
       }
       return ask.vendor === "claude-sub" ? ClaudeSub.ask(ask, on) : ask.vendor === "openai-sub" ? Codex.ask(ask, on) : ask.vendor === "google-sub" ? Agy.ask(ask, on) : Agent.ask(ask, on);
