@@ -13,7 +13,7 @@ const NEAR = 32;
 const PICS = "#log .pics a > img, #log a.media > img";
 const SOFT_GL = /swiftshader|llvmpipe|softpipe|software|microsoft basic render driver|mesa offscreen|lavapipe/i;
 const VECTOR_OR_ANIM = /\.(svg|gif|apng)$/i;
-const STATIC_RASTER = /\.(jpe?g|avif|bmp)$/i;
+const SNIFF_BYTES = 65536;
 
 const VERT = `#version 300 es
 const vec2 P[4] = vec2[4](vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 1.0));
@@ -68,6 +68,7 @@ let G: { x: number; y: number; t: number; moved: boolean; many: boolean; on: boo
 let TAP: { x: number; y: number; t: number } | null = null;
 
 let LOAD = 0;
+let SNIFF_ABORT: AbortController | null = null;
 let MODE: "dom" | "gl" = "dom";
 let DOM_ONLY = false;
 let LAST_ZOOM = "";
@@ -191,6 +192,8 @@ function measure(): void {
 
 function closed(): void {
   LOAD++;
+  SNIFF_ABORT?.abort();
+  SNIFF_ABORT = null;
   cancel_frame();
   stop_ease(false);
   clear_tex();
@@ -219,6 +222,8 @@ function closed(): void {
 
 function show(pic: Pic): void {
   const token = ++LOAD;
+  SNIFF_ABORT?.abort();
+  SNIFF_ABORT = null;
   cancel_frame();
   stop_ease(false);
   clear_tex();
@@ -257,6 +262,7 @@ function show(pic: Pic): void {
     IMG.style.width = V.w + "px";
     IMG.style.height = V.h + "px";
     fit();
+    use_dom();
     void activate(pic, token);
   };
   IMG.decode().then(loaded, () => {
@@ -276,21 +282,25 @@ function show(pic: Pic): void {
 async function activate(pic: Pic, token: number): Promise<void> {
   if (quick_dom_only(pic) || GL_DISABLED || GL_LOST) {
     DOM_ONLY = true;
-    use_dom();
     return;
   }
   const gl = ensure_gl();
-  if (gl === null || V.w > GL_MAX || V.h > GL_MAX) {
+  if (gl === null || V.w <= 0 || V.h <= 0 || V.w > GL_MAX || V.h > GL_MAX) {
     DOM_ONLY = true;
-    use_dom();
     return;
   }
-  if (!STATIC_RASTER.test(base(pic.src)) && !STATIC_RASTER.test(file_name(pic)) && await sniff_dom_only(pic.src)) {
-    if (token !== LOAD || V.pic !== pic) {
-      return;
+  const ac = new AbortController();
+  SNIFF_ABORT = ac;
+  const dom_only = await sniff_dom_only(pic.src, ac.signal).finally(() => {
+    if (SNIFF_ABORT === ac) {
+      SNIFF_ABORT = null;
     }
+  });
+  if (token !== LOAD || V.pic !== pic) {
+    return;
+  }
+  if (dom_only) {
     DOM_ONLY = true;
-    use_dom();
     return;
   }
   await try_gl(pic, token);
@@ -298,14 +308,14 @@ async function activate(pic: Pic, token: number): Promise<void> {
 
 async function try_gl(pic: Pic, token: number): Promise<void> {
   const gl = ensure_gl();
-  if (gl === null || V.w > GL_MAX || V.h > GL_MAX) {
+  if (gl === null || gl.isContextLost() || V.w <= 0 || V.h <= 0 || V.w > GL_MAX || V.h > GL_MAX) {
     use_dom();
     return;
   }
   let bitmap: ImageBitmap | null = null;
   try {
     if (typeof createImageBitmap === "function") {
-      bitmap = await createImageBitmap(IMG);
+      bitmap = await createImageBitmap(IMG, { premultiplyAlpha: "premultiply" });
     }
   } catch {
     bitmap = null;
@@ -314,17 +324,27 @@ async function try_gl(pic: Pic, token: number): Promise<void> {
     bitmap?.close();
     return;
   }
+  if (bitmap !== null && (bitmap.width <= 0 || bitmap.height <= 0 || bitmap.width > GL_MAX || bitmap.height > GL_MAX)) {
+    bitmap.close();
+    use_dom();
+    return;
+  }
+  if (gl.isContextLost()) {
+    bitmap?.close();
+    use_dom();
+    return;
+  }
+  let tex: WebGLTexture | null = null;
   try {
-    const tex = gl.createTexture();
+    while (gl.getError() !== gl.NO_ERROR) {}
+    tex = gl.createTexture();
     if (tex === null) {
       bitmap?.close();
       use_dom();
       return;
     }
-    clear_tex();
-    GL_TEX = tex;
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, bitmap === null ? 1 : 0);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap ?? IMG);
     bitmap?.close();
     bitmap = null;
@@ -336,6 +356,17 @@ async function try_gl(pic: Pic, token: number): Promise<void> {
     if (GL_ANISO !== null && GL_MAX_ANISO > 1) {
       gl.texParameterf(gl.TEXTURE_2D, GL_ANISO.TEXTURE_MAX_ANISOTROPY_EXT, GL_MAX_ANISO);
     }
+    if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) {
+      if (!gl.isContextLost()) {
+        gl.deleteTexture(tex);
+        while (gl.getError() !== gl.NO_ERROR) {}
+      }
+      use_dom();
+      return;
+    }
+    clear_tex();
+    GL_TEX = tex;
+    tex = null;
     MODE = "gl";
     IMG.hidden = true;
     IMG.classList.remove("wait");
@@ -344,6 +375,9 @@ async function try_gl(pic: Pic, token: number): Promise<void> {
     draw();
   } catch {
     bitmap?.close();
+    if (tex !== null && !gl.isContextLost()) {
+      gl.deleteTexture(tex);
+    }
     clear_tex();
     use_dom();
   }
@@ -360,29 +394,68 @@ function use_dom(): void {
 
 function quick_dom_only(pic: Pic): boolean {
   const s = pic.src.toLowerCase();
-  return s.startsWith("data:image/svg") || s.startsWith("data:image/gif") || VECTOR_OR_ANIM.test(base(pic.src)) || VECTOR_OR_ANIM.test(pic.name) || VECTOR_OR_ANIM.test(file_name(pic));
+  return s.startsWith("data:image/svg") || s.startsWith("data:image/gif") || VECTOR_OR_ANIM.test(base(pic.src));
 }
 
-async function sniff_dom_only(src: string): Promise<boolean> {
+async function sniff_dom_only(src: string, signal: AbortSignal): Promise<boolean> {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   try {
-    const res = await fetch(src, { cache: "force-cache" });
+    const res = await fetch(src, { cache: "force-cache", signal });
     if (!res.ok) {
-      return false;
-    }
-    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
-    if (ct.includes("svg") || ct.includes("gif")) {
       return true;
     }
-    const buf = new Uint8Array(await res.arrayBuffer());
-    return is_animated_or_svg_bytes(buf);
+    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+    if (ct.includes("svg") || ct.includes("gif") || ct.includes("apng")) {
+      void res.body?.cancel().catch(() => {});
+      return true;
+    }
+    if (res.body === null) {
+      return true;
+    }
+    reader = res.body.getReader();
+    const parts: Uint8Array[] = [];
+    let got = 0;
+    let truncated = false;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || value === undefined) {
+        break;
+      }
+      const need = SNIFF_BYTES - got;
+      if (value.byteLength >= need) {
+        parts.push(value.subarray(0, need));
+        got += need;
+        truncated = true;
+        break;
+      }
+      parts.push(value);
+      got += value.byteLength;
+    }
+    const buf = new Uint8Array(got);
+    let at = 0;
+    for (const p of parts) {
+      buf.set(p, at);
+      at += p.byteLength;
+    }
+    return is_animated_or_svg_bytes(buf, truncated);
   } catch {
-    return false;
+    return true;
+  } finally {
+    if (reader !== null) {
+      void reader.cancel().catch(() => {});
+    }
   }
 }
 
-function is_animated_or_svg_bytes(b: Uint8Array): boolean {
+function is_animated_or_svg_bytes(b: Uint8Array, truncated: boolean): boolean {
+  if (b.length === 0) {
+    return true;
+  }
   if (b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) {
     return true;
+  }
+  if ((b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) || (b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d)) {
+    return false;
   }
   if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) {
     for (let off = 8; off + 12 <= b.length;) {
@@ -396,16 +469,35 @@ function is_animated_or_svg_bytes(b: Uint8Array): boolean {
       }
       off += 12 + len;
     }
-    return false;
+    return truncated;
   }
   if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) {
     for (let off = 12; off + 8 <= b.length;) {
       const tag = String.fromCharCode(b[off], b[off + 1], b[off + 2], b[off + 3]);
       const len = (b[off + 4] | (b[off + 5] << 8) | (b[off + 6] << 16) | (b[off + 7] << 24)) >>> 0;
-      if (tag === "ANIM" || (tag === "VP8X" && off + 8 < b.length && (b[off + 8] & 0x02) !== 0)) {
+      if (tag === "ANIM") {
         return true;
       }
+      if (tag === "VP8X") {
+        return off + 8 < b.length ? (b[off + 8] & 0x02) !== 0 : true;
+      }
+      if (tag === "VP8 " || tag === "VP8L") {
+        return false;
+      }
       off += 8 + len + (len & 1);
+    }
+    return truncated;
+  }
+  if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    const size = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+    const end = Math.min(b.length, size >= 12 ? size : b.length);
+    for (let off = 8; off + 4 <= end; off += 4) {
+      if (off === 12) {
+        continue;
+      }
+      if (String.fromCharCode(b[off], b[off + 1], b[off + 2], b[off + 3]) === "avis") {
+        return true;
+      }
     }
     return false;
   }
@@ -575,15 +667,16 @@ function fitted(): boolean {
   return V.s <= V.fit * 1.001;
 }
 
-function zoom_at(x: number, y: number, s: number, immediate = true): void {
+function zoom_at(x: number, y: number, s: number): void {
+  if (V.swipe !== 0) {
+    V.x += V.swipe;
+    V.swipe = 0;
+  }
   const to = Math.min(Math.max(s, V.fit), Math.max(MAX, V.fit));
   V.x = x - ((x - V.x) * to) / V.s;
   V.y = y - ((y - V.y) * to) / V.s;
   V.s = to;
   hold();
-  if (immediate) {
-    draw();
-  }
 }
 
 function hold(): void {
@@ -635,7 +728,7 @@ function apply_wheel(): void {
   if (WHEEL !== null) {
     const w = WHEEL;
     WHEEL = null;
-    zoom_at(w.x, w.y, V.s * w.k, false);
+    zoom_at(w.x, w.y, V.s * w.k);
   }
 }
 
@@ -683,10 +776,12 @@ function stop_ease(commit: boolean): void {
   if (ANIM !== null) {
     if (commit) {
       const p = current_pose();
-      V.x = p.x;
+      V.x = p.x + p.swipe;
       V.y = p.y;
       V.s = p.s;
-      V.swipe = p.swipe;
+      V.swipe = 0;
+      hold();
+      schedule();
     }
     ANIM = null;
   }
@@ -718,7 +813,7 @@ function ease_action(mutate: () => void): void {
 
 function toggle(x: number, y: number): void {
   const big = V.fit < 0.999 ? 1 : V.fit * 2.5;
-  ease_action(() => zoom_at(x, y, fitted() ? big : V.fit, false));
+  ease_action(() => zoom_at(x, y, fitted() ? big : V.fit));
 }
 
 function at(x: number, y: number): [number, number] {
@@ -782,10 +877,10 @@ function move(ev: PointerEvent): void {
   PTS.set(ev.pointerId, now);
   const [c, d] = [...PTS.values()];
   const [nx, ny] = at((c.x + d.x) / 2, (c.y + d.y) / 2);
+  V.x += V.swipe + nx - mx;
   V.swipe = 0;
-  V.x += nx - mx;
   V.y += ny - my;
-  zoom_at(nx, ny, span === 0 ? V.s : (V.s * Math.hypot(c.x - d.x, c.y - d.y)) / span, false);
+  zoom_at(nx, ny, span === 0 ? V.s : (V.s * Math.hypot(c.x - d.x, c.y - d.y)) / span);
   schedule();
 }
 
@@ -857,15 +952,16 @@ function key(ev: KeyboardEvent): void {
     }
     case "+":
     case "=": {
-      if (V.w > 0) ease_action(() => zoom_at(x, y, V.s * 1.5, false));
+      if (V.w > 0) ease_action(() => zoom_at(x, y, V.s * 1.5));
       break;
     }
     case "-": {
-      if (V.w > 0) ease_action(() => zoom_at(x, y, V.s / 1.5, false));
+      if (V.w > 0) ease_action(() => zoom_at(x, y, V.s / 1.5));
       break;
     }
     case "0": {
       if (V.w > 0) ease_action(() => {
+        V.swipe = 0;
         V.fit = fit_scale();
         V.s = V.fit;
         hold();
