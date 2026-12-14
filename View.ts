@@ -188,9 +188,9 @@ type Upload = BodyInit | AsyncIterable<string>;
 type Body   = () => Upload | Promise<Upload>;
 
 export type Client =
-  | { $: "say"; sizes: number[]; body: Body; agent?: string; cmd?: string }
+  | { $: "say"; sizes: number[]; body: Body; cmd?: string }
   | { $: "import"; body: Body; agent: string }
-  | { $: "voice"; type: string; body: Body }
+  | { $: "voice"; type: string; body: Body; agent: string }
   | { $: "stop" }
   | { $: "go"; on: boolean }
   | { $: "pick"; to: Pick; move?: Move }
@@ -1754,7 +1754,7 @@ export function link_open(v: View, link: Link): void {
   // a link not yet up, opened for a chat no longer wanted, opens again for
   // the wanted one rather than be sent all of the other first (#178)
   function reopen(): void {
-    if (!frozen && !v.up && opening.length > 0) {
+    if (!frozen && !v.up && (opening.length > 0 || live !== null)) {
       close_all();
       start(false);
     }
@@ -1769,7 +1769,7 @@ function woken(v: View): boolean {
 }
 
 export function link_send(v: View, msg: Client, done = (a: Answer) => link_note(v, a), said = ""): void {
-  const agent = "agent" in msg && msg.agent !== undefined && msg.agent !== "" ? msg.agent : v.agent;
+  const agent = "agent" in msg ? msg.agent : v.agent;
   v.out.push({ msg: { id: uuid(), ...msg, agent }, ws: null, done, said });
   v.flush();
 }

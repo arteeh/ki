@@ -149,6 +149,11 @@ export function box_set(text: string): void {
   LAST = null;
   if (box_focused()) {
     box_place(Infinity, Infinity);
+  } else {
+    const sel = getSelection();
+    if (sel !== null && sel.rangeCount > 0 && BOX.contains(sel.getRangeAt(0).startContainer)) {
+      sel.removeAllRanges();
+    }
   }
   HOOKS.input();
 }

@@ -106,7 +106,7 @@ const UPS = new Map<HTMLElement, XMLHttpRequest>();
 const BACK = $("#import [name=back]", HTMLInputElement);
 
 const P = {
-  rec   : null as MediaRecorder | null,
+  rec   : null as { rec: MediaRecorder; agent: string } | null,
   // the microphone asked for, not yet given
   asking: false,
   shown : "",
@@ -116,7 +116,7 @@ const P = {
   kept  : 0,
   used  : { ws: null as WebSocket | null, state: View.IDLE as Use, at: 0, agent: "" },
   retried: null as WebSocket | null,
-  after : false,
+  after : null as string | null,
   at    : "",
   copy  : 0,
   // the chat or subagent page whose rows #log holds (shown_key)
@@ -824,6 +824,7 @@ function typed(): void {
     if (!item.isConnected) {
       UPS.delete(item);
       xhr.abort();
+      P.after = null;
     }
   }
   slash_draw();
@@ -914,16 +915,16 @@ function slash_pick(name: string): void {
 
 function submit(): void {
   if (Box.box_items().some((item) => item.dataset.state === "bad")) {
-    P.after = false;
+    P.after = null;
     toast(FAILED);
     return;
   }
   if (UPS.size > 0) {
-    P.after = true;
+    P.after = v.agent;
     toast("Sends once uploaded.");
     return;
   }
-  P.after = false;
+  P.after = null;
   const picked = [...SLASH.picked];
   SLASH.picked.clear();
   act({ $: "Send", text: Box.box_text(), ...(picked.length === 0 ? {} : { picked }) });
@@ -938,7 +939,7 @@ function back(agent: string, sent: View.Sent, out: View.Answer): void {
     if (Box.box_blank()) {
       Box.box_set(sent.text);
     }
-  } else if ((sessionStorage.getItem(kept("draft." + agent)) ?? "") === "") {
+  } else if ((sessionStorage.getItem(kept("draft." + agent)) ?? "").trim() === "") {
     sessionStorage.setItem(kept("draft." + agent), sent.text);
   }
   toast(out.error);
@@ -981,8 +982,12 @@ function upload(item: HTMLElement, file: File): void {
       toast(out.error);
     }
     typed();
-    if (P.after && UPS.size === 0) {
-      submit();
+    if (P.after !== null && UPS.size === 0) {
+      const target = P.after;
+      P.after = null;
+      if (target === v.agent) {
+        submit();
+      }
     }
   };
   xhr.send(file);
@@ -1198,14 +1203,25 @@ function copied(button: HTMLElement): void {
   setTimeout(() => (button.innerHTML = Html.SHEETS), 1200);
 }
 
+function mic_stop(): void {
+  if (P.rec === null) {
+    return;
+  }
+  const rec = P.rec.rec;
+  P.rec = null;
+  rec.stop();
+}
+
 async function mic(): Promise<void> {
   if (P.rec !== null) {
-    P.rec.stop();
+    mic_stop();
+    draw(false);
     return;
   }
   if (P.asking) {
     return;
   }
+  const agent = v.agent;
   P.asking = true;
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null).finally(() => (P.asking = false));
   if (stream === null) {
@@ -1215,7 +1231,7 @@ async function mic(): Promise<void> {
   const off = () => stream.getTracks().forEach((track) => track.stop());
   // (it may have gone while the browser asked)
   const button = $(".mic", HTMLButtonElement);
-  if (P.rec !== null || v.voice === false || document.hidden || button.disabled || !button.checkVisibility()) {
+  if (P.rec !== null || v.agent !== agent || v.voice === false || document.hidden || button.disabled || !button.checkVisibility()) {
     off();
     return;
   }
@@ -1227,8 +1243,10 @@ async function mic(): Promise<void> {
     rec.ondataavailable = (ev) => parts.push(ev.data);
     rec.onstop = () => {
       off();
-      P.rec = null;
-      words(new Blob(parts, { type: rec.mimeType }));
+      if (P.rec?.rec === rec) {
+        P.rec = null;
+      }
+      words(new Blob(parts, { type: rec.mimeType }), agent);
     };
     rec.start();
   } catch {
@@ -1236,7 +1254,7 @@ async function mic(): Promise<void> {
     toast("Ki can't use the microphone.");
     return;
   }
-  P.rec = rec;
+  P.rec = { rec, agent };
   draw(false);
   meter(stream, rec);
 }
@@ -1251,7 +1269,7 @@ function meter(stream: MediaStream, rec: MediaRecorder): void {
   const levels: number[] = [];
   const start = performance.now();
   const frame = (now: number): void => {
-    if (P.rec !== rec) {
+    if (P.rec?.rec !== rec) {
       void audio.close();
       return;
     }
@@ -1276,22 +1294,33 @@ function meter(stream: MediaStream, rec: MediaRecorder): void {
   requestAnimationFrame(frame);
 }
 
-function words(audio: Blob): void {
-  const act: View.Client = { $: "voice", type: audio.type, body: () => audio };
-  View.link_send(v, act, heard);
+function words(audio: Blob, agent: string): void {
+  const act: View.Client = { $: "voice", type: audio.type, body: () => audio, agent };
+  View.link_send(v, act, (out) => heard(agent, out));
   draw(false);
 }
 
-function heard(out: View.Answer): void {
+function heard(agent: string, out: View.Answer): void {
   draw(false);
   const text = out.text?.trim() ?? "";
   if (text === "") {
     toast(out.error ?? "No words heard.");
     return;
   }
-  const gap = /\S$/.test(Box.box_text().slice(0, Box.box_caret()[0])) ? " " : "";
-  Box.box_insert(gap + text);
-  Box.box_focus();
+  if (v.agent === agent && BOX.checkVisibility()) {
+    const gap = /\S$/.test(Box.box_text().slice(0, Box.box_caret()[0])) ? " " : "";
+    Box.box_insert(gap + text);
+    Box.box_focus();
+  } else if (v.agent === agent) {
+    const prev = Box.box_text();
+    const gap = /\S$/.test(prev) ? " " : "";
+    Box.box_set(prev + gap + text);
+  } else {
+    const key = kept("draft." + agent);
+    const prev = sessionStorage.getItem(key) ?? "";
+    const gap = /\S$/.test(prev) ? " " : "";
+    sessionStorage.setItem(key, prev + gap + text);
+  }
 }
 
 function connect(): void {
@@ -1391,7 +1420,7 @@ function hear_now(msg: View.Server): void {
     }
     if (!RENEW.due || !renew_free()) {
       toast(old ? OLDER : msg.text, true, old ? ["Reload", () => {
-        unsent_back();
+        unsent_back(true);
         location.reload();
       }] : undefined);
     }
@@ -1427,6 +1456,10 @@ function hear_now(msg: View.Server): void {
   for (const out of View.view_hear(v, msg)) {
     View.link_send(v, out);
   }
+  const switched = v.agent !== agent;
+  if (switched) {
+    composer_switch(agent, v.agent);
+  }
   // a subagent the server has none of keeps no copy here
   if (msg.$ === "agent" && !msg.found) {
     localStorage.removeItem(COPY + v.on + "/s/" + msg.name);
@@ -1449,7 +1482,7 @@ function hear_now(msg: View.Server): void {
   }
   // the server's own pick for an agent it doesn't have; not a chat that
   // was asked for and hasn't come yet, while the screen is going to it
-  if (v.agent !== agent) {
+  if (switched) {
     if (AGENT.test(location.pathname) && !FORM.test(location.pathname)) {
       history.replaceState({ chain: depth("/a/" + v.agent) }, "", "/a/" + v.agent);
     }
@@ -1468,8 +1501,8 @@ function hear_now(msg: View.Server): void {
 
 // the link is shut for good: messages it holds go back to each chat's
 // draft, before what was typed since, for the user to send again after the reload
-function unsent_back(): void {
-  const says = v.out.filter((p) => p.msg.$ === "say" && (p.msg.agent !== v.agent || UPS.size === 0));
+function unsent_back(force = false): void {
+  const says = v.out.filter((p) => p.msg.$ === "say" && (force || p.msg.agent !== v.agent || UPS.size === 0));
   v.out = v.out.filter((p) => p.msg.$ === "voice" || p.msg.$ === "import" || (p.msg.$ === "say" && !says.includes(p)));
   const by = new Map<string, string[]>();
   for (const p of says) {
@@ -2068,10 +2101,11 @@ function bars(): void {
   }
   send.classList.toggle("stop", stop);
   const mic_btn = $(".mic", HTMLButtonElement);
-  mic_btn.hidden = v.voice === false && P.rec === null;
-  mic_btn.disabled = v.out.some((p) => p.msg.$ === "voice");
-  mic_btn.classList.toggle("rec", P.rec !== null);
-  $(".composer").classList.toggle("rec", P.rec !== null);
+  const rec_here = P.rec !== null && P.rec.agent === v.agent;
+  mic_btn.hidden = v.voice === false && !rec_here;
+  mic_btn.disabled = v.out.some((p) => p.msg.$ === "voice" && p.msg.agent === v.agent);
+  mic_btn.classList.toggle("rec", rec_here);
+  $(".composer").classList.toggle("rec", rec_here);
   const knob = (document.activeElement as HTMLElement | null)?.dataset?.knob;
   markup($("#pick"), v.page === null ? Html.pick_html(View.view_pick(v), v.talk, true) : Html.pick_html(View.view_pick(v), View.view_sub(v)?.meter ?? null, false));
   if (knob !== undefined) {
@@ -2308,22 +2342,29 @@ function moved(levels: number, change: () => void): void {
   move.finished.catch(() => {});
 }
 
+function composer_switch(from: string, to: string): void {
+  if (to !== IMPORT.agent && $("#import").matches(":popover-open")) {
+    $("#import").hidePopover();
+  }
+  sessionStorage.setItem(kept("draft." + from), Box.box_text());
+  mic_stop();
+  P.after = null;
+  SLASH.picked.clear();
+  Box.box_set(sessionStorage.getItem(kept("draft." + to)) ?? "");
+  SCROLL.end = true;
+  P.rows = true;
+}
+
 // to another agent's chat: the server sends it, the box holds its draft
 function chat_to(agent: string): void {
   if (agent === v.agent) {
     return;
   }
-  if (agent !== IMPORT.agent && $("#import").matches(":popover-open")) {
-    $("#import").hidePopover();
-  }
-  sessionStorage.setItem(kept("draft." + v.agent), Box.box_text());
+  const from = v.agent;
   for (const msg of View.view_switch(v, agent)) {
     View.link_send(v, msg);
   }
-  SLASH.picked.clear();
-  Box.box_set(sessionStorage.getItem(kept("draft." + agent)) ?? "");
-  SCROLL.end = true;
-  P.rows = true;
+  composer_switch(from, agent);
 }
 
 function route(): void {
@@ -2349,6 +2390,9 @@ function route(): void {
     copy_keep();
   }
   chat_to(agent);
+  if (!chat || sub !== null) {
+    mic_stop();
+  }
   if (chat) {
     localStorage.setItem(LAST, v.agent);
   }

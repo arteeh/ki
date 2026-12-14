@@ -670,7 +670,7 @@ async function load_object(src: string, signal: AbortSignal): Promise<THREE.Obje
     const mat = new THREE.MeshStandardMaterial(
       has_colors
         ? { color: 0xffffff, roughness: 0.62, metalness: 0.1, vertexColors: true }
-        : { color: 0x565e6b, roughness: 0.72, metalness: 0.08, envMapIntensity: 0.25 },
+        : { color: 0x565e6b, roughness: 0.72, metalness: 0.08 },
     );
     return new THREE.Mesh(geo, mat);
   }
