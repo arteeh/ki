@@ -12,6 +12,7 @@ import { find, must } from "./Dom.ts";
 import * as Html from "./Html.ts";
 import * as Tree from "./Tree.ts";
 import * as Viewer from "./Viewer.ts";
+import * as Voice from "./Voice.ts";
 
 type Read = { sessions: Import.Session[]; moved: number };
 
@@ -108,9 +109,10 @@ const UPS = new Map<HTMLElement, XMLHttpRequest>();
 const BACK = $("#import [name=back]", HTMLInputElement);
 
 const P = {
-  rec   : null as { rec: MediaRecorder; agent: string } | null,
-  // the microphone asked for, not yet given
-  asking: false,
+  rec     : null as { rec: Voice.Recorder; agent: string } | null,
+  // the microphone setup in flight
+  asking  : null as AbortController | null,
+  encoding: new Set<string>(),
   shown : "",
   frame : 0,
   rows  : true,
@@ -232,6 +234,7 @@ async function boot(): Promise<void> {
       awake();
     } else {
       copy_keep();
+      mic_cancel();
     }
     if (!document.hidden && Date.now() - P.kept >= KEEP_EVERY) {
       void notify_keep();
@@ -1393,82 +1396,99 @@ function copied(button: HTMLElement): void {
   setTimeout(() => (button.innerHTML = Html.SHEETS), 1200);
 }
 
+function mic_cancel(): void {
+  if (P.asking === null) {
+    return;
+  }
+  const ask = P.asking;
+  P.asking = null;
+  ask.abort();
+}
+
 function mic_stop(): void {
+  mic_cancel();
   if (P.rec === null) {
     return;
   }
-  const rec = P.rec.rec;
+  const { rec, agent } = P.rec;
   P.rec = null;
-  rec.stop();
+  P.encoding.add(agent);
+  void rec.stop().then((wav) => {
+    if (wav === null) {
+      toast("No words heard.");
+    } else {
+      words(wav, agent);
+    }
+  }).catch(() => {
+    toast("Ki can't use the microphone.");
+  }).finally(() => {
+    P.encoding.delete(agent);
+    draw();
+  });
 }
 
 async function mic(): Promise<void> {
-  if (P.rec !== null) {
+  if (P.rec !== null || P.asking !== null) {
     mic_stop();
     draw();
     return;
   }
-  if (P.asking) {
-    return;
-  }
   const agent = v.agent;
-  P.asking = true;
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null).finally(() => (P.asking = false));
-  if (stream === null) {
-    toast("Ki can't use the microphone.");
+  const ask = new AbortController();
+  P.asking = ask;
+  let rec: Voice.Recorder | null = null;
+  try {
+    rec = await Voice.start(ask.signal, () => {
+      if (rec !== null && P.rec?.rec === rec) {
+        mic_stop();
+        draw();
+      }
+    });
+  } catch {
+    if (P.asking === ask) {
+      P.asking = null;
+    }
+    if (!ask.signal.aborted) {
+      toast("Ki can't use the microphone.");
+    }
     return;
   }
-  const off = () => stream.getTracks().forEach((track) => track.stop());
+  if (P.asking === ask) {
+    P.asking = null;
+  }
+  if (rec === null) {
+    return;
+  }
   // (it may have gone while the browser asked)
   const button = $(".mic", HTMLButtonElement);
-  if (P.rec !== null || v.agent !== agent || v.voice === false || document.hidden || button.disabled || !button.checkVisibility()) {
-    off();
-    return;
-  }
-  const mimeType = ["audio/webm", "audio/mp4"].find((type) => MediaRecorder.isTypeSupported(type));
-  const parts: Blob[] = [];
-  let rec: MediaRecorder;
-  try {
-    rec = new MediaRecorder(stream, { mimeType });
-    rec.ondataavailable = (ev) => parts.push(ev.data);
-    rec.onstop = () => {
-      off();
-      if (P.rec?.rec === rec) {
-        P.rec = null;
-      }
-      words(new Blob(parts, { type: rec.mimeType }), agent);
-    };
-    rec.start();
-  } catch {
-    off();
-    toast("Ki can't use the microphone.");
+  if (ask.signal.aborted || P.rec !== null || v.agent !== agent || v.voice === false || document.hidden || button.disabled || !button.checkVisibility()) {
+    rec.cancel();
     return;
   }
   P.rec = { rec, agent };
   draw();
-  meter(stream, rec);
+  meter(rec);
 }
 
-function meter(stream: MediaStream, rec: MediaRecorder): void {
-  const audio = new AudioContext();
-  const probe = audio.createAnalyser();
-  audio.createMediaStreamSource(stream).connect(probe);
+function meter(rec: Voice.Recorder): void {
+  const probe = rec.probe;
   const buf = new Uint8Array(probe.fftSize);
   const canvas = $(".voice canvas", HTMLCanvasElement);
   const pen = must(canvas.getContext("2d"), "a 2d canvas");
   const levels: number[] = [];
   const start = performance.now();
+  $(".voice span").textContent = "0:00";
   const frame = (now: number): void => {
     if (P.rec?.rec !== rec) {
-      void audio.close();
       return;
     }
     probe.getByteTimeDomainData(buf);
     const power = buf.reduce((sum, b) => sum + ((b - 128) / 128) ** 2, 0) / buf.length;
     const level = Math.min(1, Math.sqrt(power) * 5);
-    const slot = Math.floor((now - start) / 50);
+    const elapsed = Math.max(0, now - start);
+    const slot = Math.floor(elapsed / 50);
     levels[slot] = Math.max(levels[slot] ?? 0, level);
-    const secs = Math.floor((now - start) / 1000);
+    const secs = Math.floor(elapsed / 1000);
     $(".voice span").textContent = Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
     const dpr = devicePixelRatio;
     const w = (canvas.width = canvas.clientWidth * dpr);
@@ -2477,7 +2497,7 @@ function bars(): void {
   const mic_btn = $(".mic", HTMLButtonElement);
   const rec_here = P.rec !== null && P.rec.agent === v.agent;
   mic_btn.hidden = v.voice === false && !rec_here;
-  mic_btn.disabled = v.out.some((p) => p.msg.$ === "voice" && p.msg.agent === v.agent);
+  mic_btn.disabled = P.encoding.has(v.agent) || v.out.some((p) => p.msg.$ === "voice" && p.msg.agent === v.agent);
   mic_btn.classList.toggle("rec", rec_here);
   $(".composer").classList.toggle("rec", rec_here);
   const knob = (document.activeElement as HTMLElement | null)?.dataset?.knob;
@@ -4049,7 +4069,7 @@ function reloads_spent_on(build: string): boolean {
 
 function renew_free(hidden = false): boolean {
   const page = location.pathname !== "/" && location.pathname !== TREE;
-  const quiet = P.rec === null && UPS.size === 0 && v.out.length === 0 && !$("#import").matches(":popover-open") && !Viewer.viewer_on();
+  const quiet = P.rec === null && P.asking === null && P.encoding.size === 0 && UPS.size === 0 && v.out.length === 0 && !$("#import").matches(":popover-open") && !Viewer.viewer_on();
   const typing = !DESK.matches && Box.box_focused() && !hidden;
   const editing = page && document.activeElement !== null && $("#account").contains(document.activeElement) && document.activeElement.matches("input, textarea");
   return quiet && !typing && (!page || (!editing && RENEW.dirty.size === 0 && RENEW.saving === 0));
