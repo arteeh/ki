@@ -83,10 +83,14 @@ type Offered = {
 };
 
 type ChatSet = {
-  timers    : Timer[];
-  mcp       : Plug[];
-  talk      : Talk | null;
-  bg        : BgJob[];
+  timers      : Timer[];
+  mcp         : Plug[];
+  talk        : Talk | null;
+  bg          : BgJob[];
+  draft       : string;
+  draft_rev   : number;
+  recording   : string[];
+  transcribing: boolean;
 };
 
 type ServerSays = {
@@ -120,7 +124,7 @@ export function moved_job(text: string): string | undefined {
 }
 
 // what the view holds of one agent's chat
-const CHAT = ["busy", "wait", "importing", "limit", "queue", "sent", "sums", "again", "timers", "talk", "bg", "pick", "mcp", "parts", "turn", "nodes", "whole", "firsts", "open", "kids", "live", "minds", "asides"] as const;
+const CHAT = ["busy", "wait", "importing", "limit", "queue", "sent", "sums", "again", "timers", "talk", "bg", "draft", "draft_rev", "recording", "transcribing", "pick", "mcp", "parts", "turn", "nodes", "whole", "firsts", "open", "kids", "live", "minds", "asides"] as const;
 type Chat = { [K in (typeof CHAT)[number]]: View[K] };
 
 // agent: the agent whose chat is wanted; on: whose chat the server sends
@@ -184,6 +188,7 @@ export type Server =
   | { $: "live"; agent?: string; live: Live[]; dims?: Record<string, Dims> }
   | { $: "agent"; name: string; found: boolean; from: number; before?: number; entries: Logged[]; notes?: Record<string, Aside[]>; dims?: Record<string, Dims>; done: boolean; end?: boolean; how?: How | null }
   | ({ $: "state"; replaced?: string } & State)
+  | { $: "draft"; agent?: string; text: string; rev: number; by?: string; caret?: number }
   | { $: "note"; text: string }
   | { $: "team"; agents: Mate[] }
   | { $: "error"; text: string; build?: string; wire?: number }
@@ -202,7 +207,9 @@ type Body   = () => Upload | Promise<Upload>;
 export type Client =
   | { $: "say"; sizes: number[]; body: Body; cmd?: string }
   | { $: "import"; body: Body; agent: string }
-  | { $: "voice"; type: string; body: Body; agent: string }
+  | { $: "voice"; type: string; body: Body; agent: string; at?: number; rev?: number; tab?: string }
+  | { $: "draft"; text: string; agent: string }
+  | { $: "recording"; on: boolean; agent: string }
   | { $: "stop" }
   | { $: "go"; on: boolean }
   | { $: "pick"; to: Pick; move?: Move }
@@ -252,7 +259,7 @@ export type Choice = { text: string; to: string; move: Move; here: boolean; vend
 
 export const TURN = "the main turn";
 
-export const WIRE = 15;
+export const WIRE = 16;
 
 export const PING  = 10000;
 export const RETRY = 1000;
@@ -835,6 +842,10 @@ export function view_new(agent: string): View {
     mcp       : [],
     talk      : null,
     bg        : [],
+    draft     : "",
+    draft_rev : 0,
+    recording : [],
+    transcribing: false,
     held      : "",
     kept      : new Map(),
     synced    : new Set(),
@@ -1084,6 +1095,22 @@ function view_heard(v: View, msg: Server): Client[] {
       }
       return [];
     }
+    case "draft": {
+      const target = msg.agent ?? v.on;
+      if (target === v.agent) {
+        if (msg.rev >= v.draft_rev) {
+          v.draft = msg.text;
+          v.draft_rev = msg.rev;
+        }
+      } else {
+        const kept = v.kept.get(target);
+        if (kept !== undefined && msg.rev >= kept.draft_rev) {
+          kept.draft = msg.text;
+          kept.draft_rev = msg.rev;
+        }
+      }
+      return [];
+    }
     case "note":
     case "error": {
       v.notes.push(msg.text);
@@ -1142,9 +1169,9 @@ export function view_copy(v: View, from: number, agent = v.agent): Server[] {
     return kept.length > 0 ? [[at, kept]] : [];
   }));
   const dims = copy_dims(v.dims, agent, Object.values(whole), c.live);
-  const { busy, wait, sums, again, importing, limit, queue, sent, pick, timers, mcp, talk, bg } = c;
+  const { busy, wait, sums, again, importing, limit, queue, sent, pick, timers, mcp, talk, bg, draft, draft_rev } = c;
   const { vendors, models, profiles, catalog, efforts, thinking, voice, skills } = v;
-  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, thinking, voice, skills };
+  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, draft, draft_rev, recording: [], transcribing: false, thinking, voice, skills };
   return [{ $: "state", agent, ...state }, { $: "know", nodes, whole, notes, ...(Object.keys(dims).length > 0 ? { dims } : {}) }, { $: "view", parts, turn: c.turn }, { $: "live", live: copy_live(c.live, thinking !== false) }];
 }
 
@@ -2058,6 +2085,15 @@ export function link_send(v: View, msg: Client, done = (a: Answer) => link_note(
   const agent = "agent" in msg ? msg.agent : v.agent;
   v.out.push({ msg: { id: uuid(), ...msg, agent }, ws: null, done, said });
   v.flush();
+}
+
+// best-effort WS message that doesn't queue in v.out (draft sync, recording lock)
+export function link_fire(v: View, msg: { $: "draft"; text: string; agent: string } | { $: "recording"; on: boolean; agent: string }): boolean {
+  if (!v.up || v.ws === null || v.ws.readyState !== WebSocket.OPEN) {
+    return false;
+  }
+  v.ws.send(JSON.stringify({ id: uuid(), ...msg }));
+  return true;
 }
 
 // a random id, as crypto.randomUUID makes one: that is only in a secure

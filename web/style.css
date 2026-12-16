@@ -299,10 +299,17 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 .send.stop svg { fill: currentColor; stroke-width: 0; width: 16px; height: 16px; }
 .attach { margin-left: -13px; color: var(--mid); }
 @media (hover: hover) { .attach:hover { color: var(--ink); background: var(--hover); } } @media (hover: none) { .attach:active { color: var(--ink); background: var(--hover); } }
-.mic { margin-right: -6px; color: var(--mid); }
+.mic { position: relative; margin-right: -6px; color: var(--mid); }
 @media (hover: hover) { .mic:hover { color: var(--ink); background: var(--hover); } } @media (hover: none) { .mic:active { color: var(--ink); background: var(--hover); } }
 .mic.rec { background: var(--ink); color: var(--paper); }
 .mic:disabled { opacity: .4; cursor: default; }
+.mic:disabled:hover, .mic:disabled:active { background: transparent; color: var(--mid); }
+.mic.busy { opacity: 1; cursor: default; }
+.mic.busy svg { visibility: hidden; }
+.mic.busy::after { content: ""; position: absolute; inset: 0; margin: auto; width: 18px; height: 18px; border-radius: 50%; background: conic-gradient(from calc(var(--turn) - 45deg), transparent 0 25%, var(--mid) 0); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); animation: spin .9s linear infinite; }
+.attach:disabled, .send:disabled { opacity: .4; cursor: default; }
+.attach:disabled:hover, .attach:disabled:active { background: transparent; color: var(--mid); }
+.composer.locked .field { opacity: .55; cursor: not-allowed; }
 .composer .voice { display: none; flex: 1; align-items: center; gap: 12px; height: 38px; color: var(--ink); }
 .composer.rec .voice { display: flex; }
 .composer.rec .field { display: none; }

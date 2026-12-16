@@ -13,6 +13,7 @@ let HOOKS: Hooks = { input: () => {}, files: () => {} };
 
 let LAST: Range | null = null;
 let COMPOSING = false;
+let EDITABLE = true;
 
 const SIDE = 150;
 const LEAST = 24;
@@ -22,14 +23,12 @@ const BLOCKS = new Set(["P", "DIV", "LI", "TR", "H1", "H2", "H3", "H4", "H5", "H
 export function box_new(el: HTMLElement, hooks: Hooks): void {
   BOX = el;
   HOOKS = hooks;
-  // (an older browser has no plaintext-only: then nothing but beforeinput
-  // keeps formatting out)
-  try {
-    el.contentEditable = "plaintext-only";
-  } catch {
-    el.contentEditable = "true";
-  }
+  box_editable(true, true);
   el.addEventListener("beforeinput", (ev) => {
+    if (!EDITABLE) {
+      ev.preventDefault();
+      return;
+    }
     const t = ev.inputType;
     if (t.startsWith("format") || t.startsWith("insertFromPaste") || t === "insertFromDrop" || t === "insertLink" || t === "insertHorizontalRule" || t.endsWith("List")) {
       ev.preventDefault();
@@ -45,6 +44,9 @@ export function box_new(el: HTMLElement, hooks: Hooks): void {
   });
   el.addEventListener("input", () => (COMPOSING ? HOOKS.input() : changed()));
   el.addEventListener("keydown", (ev) => {
+    if (!EDITABLE) {
+      return;
+    }
     if ((ev.key === "Backspace" || ev.key === "Delete") && !ev.isComposing && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
       const item = beside(ev.key === "Backspace");
       if (item !== null) {
@@ -56,6 +58,9 @@ export function box_new(el: HTMLElement, hooks: Hooks): void {
   });
   el.addEventListener("paste", (ev) => {
     ev.preventDefault();
+    if (!EDITABLE) {
+      return;
+    }
     const data = ev.clipboardData;
     if (data === null) {
       return;
@@ -95,6 +100,9 @@ export function box_new(el: HTMLElement, hooks: Hooks): void {
   el.addEventListener("drop", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
+    if (!EDITABLE) {
+      return;
+    }
     caret_at(ev.clientX, ev.clientY);
     const files = [...(ev.dataTransfer?.files ?? [])];
     if (files.length > 0) {
@@ -127,6 +135,33 @@ export function box_focused(): boolean {
 
 export function box_focus(): void {
   BOX.focus();
+}
+
+export function box_composing(): boolean {
+  return COMPOSING;
+}
+
+export function box_editable(on: boolean, force = false): void {
+  if (!force && on === EDITABLE) {
+    return;
+  }
+  EDITABLE = on;
+  if (!on) {
+    if (document.activeElement === BOX) {
+      BOX.blur();
+    }
+    BOX.contentEditable = "false";
+    BOX.setAttribute("aria-disabled", "true");
+    return;
+  }
+  BOX.removeAttribute("aria-disabled");
+  // (an older browser has no plaintext-only: then nothing but beforeinput
+  // keeps formatting out)
+  try {
+    BOX.contentEditable = "plaintext-only";
+  } catch {
+    BOX.contentEditable = "true";
+  }
 }
 
 export function box_set(text: string, quiet = false): void {

@@ -65,7 +65,7 @@ export type Used = { tokens: number; at: number };
 type TalkWas = { talk: number; cuts: number[]; head: string | null; used: Record<string, Used> };
 type Talked = { bytes: number; day: string; weekday: string; zone: string };
 
-type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_head_tag?: string; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; head_tag?: unknown; used?: unknown } | null; turn_at?: number; active_at?: number; leader?: boolean; lines?: number; used?: unknown; hop?: number; origin?: string | null };
+type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_head_tag?: string; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; head_tag?: unknown; used?: unknown } | null; turn_at?: number; active_at?: number; leader?: boolean; lines?: number; used?: unknown; hop?: number; origin?: string | null; draft?: string };
 
 // main: the run's inbox, as it was last; held: what came for an archived
 // agent, delivered on its restore
@@ -107,6 +107,7 @@ type Chosen = {
   timers   : Timer[];
   hop      : number;
   origin   : string | null;
+  draft    : string;
 };
 
 type Unlogged = {
@@ -190,7 +191,7 @@ export namespace Memory {
     fs.mkdirSync(dir, { recursive: true });
     Memory.cache_drop(dir + "\0");
     const mem: Memory = {
-      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, active_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
+      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, active_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, draft: "", queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: config.MEMORY_CONTEXT }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
       leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null,
     };
@@ -207,6 +208,7 @@ export namespace Memory {
     mem.hop = saved?.hop ?? 0;
     // a memory from before origin was kept: its turn counts as the user's (#178)
     mem.origin = saved?.origin ?? null;
+    mem.draft = typeof saved?.draft === "string" ? saved.draft : "";
     const queues = Memory.queues(dir);
     mem.queue = queues.main;
     mem.held = queues.held;
@@ -824,7 +826,7 @@ export namespace Memory {
     const [chat, seen] = [mem.view, mem.seen].map((view): Kept => ({ parts: view.parts.map((part) => [part.l, part.i]), batch: view.batch }));
     const tag = head_tag();
     const talk_was = mem.talk_was === null ? null : { ...mem.talk_was, ...(mem.talk_was.head === null ? {} : { head_tag: tag }) };
-    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, ...(mem.talk_head === null ? {} : { talk_head_tag: tag }), talk_was, turn_at: mem.turn_at, active_at: mem.active_at, leader: mem.leader, lines: mem.lines, used: mem.used, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...mem.ends }));
+    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, ...(mem.talk_head === null ? {} : { talk_head_tag: tag }), talk_was, turn_at: mem.turn_at, active_at: mem.active_at, leader: mem.leader, lines: mem.lines, used: mem.used, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...(mem.draft === "" ? {} : { draft: mem.draft }), ...mem.ends }));
     move_over(file + ".new", file);
     void Disk.wrote(file);
   }

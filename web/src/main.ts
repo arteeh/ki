@@ -109,7 +109,7 @@ const UPS = new Map<HTMLElement, XMLHttpRequest>();
 const BACK = $("#import [name=back]", HTMLInputElement);
 
 const P = {
-  rec     : null as { rec: Voice.Recorder; agent: string } | null,
+  rec     : null as { rec: Voice.Recorder; agent: string; at: number; base: string } | null,
   // the microphone setup in flight
   asking  : null as AbortController | null,
   encoding: new Set<string>(),
@@ -127,6 +127,118 @@ const P = {
   drawn   : "",
   composer: "",
 };
+
+const DRAFT_DEBOUNCE = 200;
+
+const DRAFT = {
+  rev  : new Map<string, number>(),
+  dirty: new Map<string, string>(),
+  sent : new Map<string, string>(),
+  timer: null as ReturnType<typeof setTimeout> | null,
+  agent: "",
+};
+
+function mic_waiting(agent = v.agent): boolean {
+  return P.encoding.has(agent) || v.out.some((p) => p.msg.$ === "voice" && p.msg.agent === agent) || (agent === v.agent && v.transcribing);
+}
+
+function composer_locked(): boolean {
+  return v.recording.some((t) => t !== v.tab) || mic_waiting();
+}
+
+function draft_cancel(agent: string): void {
+  if (DRAFT.timer !== null && DRAFT.agent === agent) {
+    clearTimeout(DRAFT.timer);
+    DRAFT.timer = null;
+    DRAFT.agent = "";
+  }
+}
+
+function draft_flush(agent: string): void {
+  if (agent === "") {
+    return;
+  }
+  draft_cancel(agent);
+  const text = DRAFT.dirty.get(agent);
+  if (text === undefined) {
+    return;
+  }
+  if (agent === v.agent && v.draft === text && DRAFT.sent.get(agent) === text) {
+    DRAFT.dirty.delete(agent);
+    return;
+  }
+  if (View.link_fire(v, { $: "draft", agent, text })) {
+    DRAFT.sent.set(agent, text);
+  }
+}
+
+function draft_soon(agent: string): void {
+  if (DRAFT.agent !== "" && DRAFT.agent !== agent) {
+    draft_flush(DRAFT.agent);
+  }
+  draft_cancel(agent);
+  DRAFT.agent = agent;
+  DRAFT.timer = setTimeout(() => {
+    DRAFT.timer = null;
+    DRAFT.agent = "";
+    draft_flush(agent);
+  }, DRAFT_DEBOUNCE);
+}
+
+function draft_apply_box(agent: string, text: string, caret?: number): void {
+  sessionStorage.setItem(kept("draft." + agent), text);
+  if (agent !== (P.composer || v.agent) || Box.box_composing() || UPS.size > 0) {
+    return;
+  }
+  if (Box.box_text() !== text) {
+    Box.box_set(text, true);
+    if (caret !== undefined && Box.box_focused()) {
+      Box.box_place(caret, caret);
+      Box.box_reveal();
+    }
+    slash_draw();
+  }
+}
+
+function draft_from_state(agent: string, text: string, rev: number): void {
+  const prev = DRAFT.rev.get(agent);
+  DRAFT.rev.set(agent, rev);
+  const dirty = DRAFT.dirty.get(agent);
+  if (dirty !== undefined) {
+    if (prev !== undefined && rev > prev) {
+      draft_cancel(agent);
+      DRAFT.dirty.delete(agent);
+      DRAFT.sent.set(agent, text);
+      draft_apply_box(agent, text);
+    } else if (dirty === text) {
+      DRAFT.dirty.delete(agent);
+      DRAFT.sent.set(agent, text);
+    } else if (v.up) {
+      draft_flush(agent);
+    }
+    return;
+  }
+  DRAFT.sent.set(agent, text);
+  draft_apply_box(agent, text);
+}
+
+function draft_from_server(agent: string, text: string, rev: number, by?: string, caret?: number): void {
+  const prev = DRAFT.rev.get(agent);
+  if (prev !== undefined && rev < prev) {
+    return;
+  }
+  DRAFT.rev.set(agent, rev);
+  if (by === v.tab) {
+    if (DRAFT.dirty.get(agent) === text) {
+      DRAFT.dirty.delete(agent);
+    }
+    return;
+  }
+  draft_cancel(agent);
+  DRAFT.dirty.delete(agent);
+  DRAFT.sent.set(agent, text);
+  draft_apply_box(agent, text, caret);
+}
 
 const SCROLL = {
   end   : true,
@@ -233,6 +345,7 @@ async function boot(): Promise<void> {
     if (!document.hidden) {
       awake();
     } else {
+      draft_flush(P.composer || v.agent);
       copy_keep();
       mic_cancel();
     }
@@ -279,6 +392,7 @@ async function boot(): Promise<void> {
   document.addEventListener("resume", awake);
   addEventListener("blur", () => in_use(true));
   addEventListener("pagehide", () => {
+    draft_flush(P.composer || v.agent);
     in_use(true);
     copy_keep();
   });
@@ -687,7 +801,10 @@ function keyboard(): boolean {
 function chat(): void {
   const file = $("input[type=file]", HTMLInputElement);
   Box.box_new(BOX, { input: typed, files: attach, caret: slash_draw });
-  BOX.addEventListener("blur", () => draw());
+  BOX.addEventListener("blur", () => {
+    draft_flush(P.composer || v.agent);
+    draw();
+  });
   // never the Enter that ends a composition (Japanese, Chinese: Safari
   // ends it first, so only its keyCode, 229, says so)
   BOX.onkeydown = (ev) => {
@@ -753,7 +870,7 @@ function chat(): void {
   document.ondragover = (ev) => ev.preventDefault();
   document.ondrop = (ev) => {
     ev.preventDefault();
-    if ((ev.dataTransfer?.files.length ?? 0) > 0) {
+    if (!composer_locked() && (ev.dataTransfer?.files.length ?? 0) > 0) {
       attach([...(ev.dataTransfer?.files ?? [])]);
     }
   };
@@ -853,12 +970,23 @@ function signed(): void {
   document.body.className = "";
   BOX.dataset.placeholder = View.HINT;
   P.composer = v.agent;
-  Box.box_set(sessionStorage.getItem(kept("draft." + v.agent)) ?? "");
+  if (v.held === v.agent) {
+    DRAFT.rev.set(v.agent, v.draft_rev);
+    DRAFT.sent.set(v.agent, v.draft);
+    sessionStorage.setItem(kept("draft." + v.agent), v.draft);
+    Box.box_set(v.draft, true);
+  } else {
+    Box.box_set(sessionStorage.getItem(kept("draft." + v.agent)) ?? "", true);
+  }
   renewed();
 }
 
 function typed(): void {
-  sessionStorage.setItem(kept("draft." + (P.composer || v.agent)), Box.box_text());
+  const agent = P.composer || v.agent;
+  const text = Box.box_text();
+  sessionStorage.setItem(kept("draft." + agent), text);
+  DRAFT.dirty.set(agent, text);
+  draft_soon(agent);
   for (const [item, xhr] of UPS) {
     if (!item.isConnected) {
       UPS.delete(item);
@@ -969,6 +1097,10 @@ function slash_pick(name: string): void {
 }
 
 function submit(): void {
+  const stop = View.view_stoppable(v) && Box.box_blank();
+  if (composer_locked() && !stop) {
+    return;
+  }
   if (Box.box_items().some((item) => item.dataset.state === "bad")) {
     P.after = null;
     toast(FAILED);
@@ -982,8 +1114,17 @@ function submit(): void {
   P.after = null;
   const picked = [...SLASH.picked];
   SLASH.picked.clear();
+  const agent = P.composer || v.agent;
   act({ $: "Send", text: Box.box_text(), ...(picked.length === 0 ? {} : { picked }) });
-  Box.box_set("");
+  if (!stop) {
+    draft_cancel(agent);
+    DRAFT.dirty.delete(agent);
+    DRAFT.sent.delete(agent);
+    sessionStorage.setItem(kept("draft." + agent), "");
+    Box.box_set("", true);
+    slash_draw();
+    draw();
+  }
 }
 
 function back(agent: string, sent: View.Sent, out: View.Answer): void {
@@ -1003,6 +1144,9 @@ function back(agent: string, sent: View.Sent, out: View.Answer): void {
 const FAILED = "A file in the message didn't upload: delete it (Backspace after it), then send.";
 
 function attach(files: File[]): void {
+  if (composer_locked()) {
+    return;
+  }
   for (const file of files) {
     const name = file.name.replace(/[[\]\\\n]/g, "") || "file";
     const ext = View.media_ext(file.name);
@@ -1410,16 +1554,19 @@ function mic_stop(): void {
   if (P.rec === null) {
     return;
   }
-  const { rec, agent } = P.rec;
+  const { rec, agent, at, base } = P.rec;
   P.rec = null;
   P.encoding.add(agent);
+  const rev = agent === v.agent && v.draft === base ? (DRAFT.rev.get(agent) ?? v.draft_rev) : -1;
   void rec.stop().then((wav) => {
     if (wav === null) {
+      View.link_fire(v, { $: "recording", agent, on: false });
       toast("No words heard.");
     } else {
-      words(wav, agent);
+      words(wav, agent, at, rev);
     }
   }).catch(() => {
+    View.link_fire(v, { $: "recording", agent, on: false });
     toast("Couldn't encode the recording.");
   }).finally(() => {
     P.encoding.delete(agent);
@@ -1433,7 +1580,13 @@ async function mic(): Promise<void> {
     draw();
     return;
   }
+  if (composer_locked()) {
+    return;
+  }
   const agent = v.agent;
+  draft_flush(agent);
+  const at = Box.box_caret()[0];
+  const base = Box.box_text();
   const ask = new AbortController();
   P.asking = ask;
   let rec: Voice.Recorder | null = null;
@@ -1444,6 +1597,7 @@ async function mic(): Promise<void> {
       }
       if (why === "error") {
         P.rec = null;
+        View.link_fire(v, { $: "recording", agent, on: false });
         rec.cancel();
         draw();
         toast("Ki can't use the microphone.");
@@ -1469,11 +1623,12 @@ async function mic(): Promise<void> {
   }
   // (it may have gone while the browser asked)
   const button = $(".mic", HTMLButtonElement);
-  if (ask.signal.aborted || P.rec !== null || v.agent !== agent || v.voice === false || document.hidden || button.disabled || !button.checkVisibility()) {
+  if (ask.signal.aborted || P.rec !== null || v.agent !== agent || v.voice === false || document.hidden || composer_locked() || button.disabled || !button.checkVisibility()) {
     rec.cancel();
     return;
   }
-  P.rec = { rec, agent };
+  P.rec = { rec, agent, at, base };
+  View.link_fire(v, { $: "recording", agent, on: true });
   draw();
   meter(rec);
 }
@@ -1512,33 +1667,20 @@ function meter(rec: Voice.Recorder): void {
   requestAnimationFrame(frame);
 }
 
-function words(audio: Blob, agent: string): void {
-  const act: View.Client = { $: "voice", type: audio.type, body: () => audio, agent };
+function words(audio: Blob, agent: string, at: number, rev: number): void {
+  const act: View.Client = { $: "voice", type: audio.type, body: () => audio, agent, ...(rev >= 0 ? { at, rev } : {}), tab: v.tab };
   View.link_send(v, act, (out) => heard(agent, out));
   draw();
 }
 
 function heard(agent: string, out: View.Answer): void {
+  if (out.going !== true) {
+    View.link_fire(v, { $: "recording", agent, on: false });
+  }
+  if (out.error !== undefined) {
+    toast(out.error);
+  }
   draw();
-  const text = out.text?.trim() ?? "";
-  if (text === "") {
-    toast(out.error ?? "No words heard.");
-    return;
-  }
-  if (v.agent === agent && BOX.checkVisibility()) {
-    const gap = /\S$/.test(Box.box_text().slice(0, Box.box_caret()[0])) ? " " : "";
-    Box.box_insert(gap + text);
-    Box.box_focus();
-  } else if (v.agent === agent) {
-    const prev = Box.box_text();
-    const gap = /\S$/.test(prev) ? " " : "";
-    Box.box_set(prev + gap + text);
-  } else {
-    const key = kept("draft." + agent);
-    const prev = sessionStorage.getItem(key) ?? "";
-    const gap = /\S$/.test(prev) ? " " : "";
-    sessionStorage.setItem(key, prev + gap + text);
-  }
 }
 
 function connect(): void {
@@ -1685,6 +1827,9 @@ function hear_now(msg: View.Server): void {
   }
   if (msg.$ === "view") {
     body_sync();
+    if (P.rec !== null) {
+      View.link_fire(v, { $: "recording", agent: P.rec.agent, on: true });
+    }
   }
   const switched = v.agent !== agent;
   if (switched) {
@@ -1720,9 +1865,17 @@ function hear_now(msg: View.Server): void {
   } else if ((v.page === null) !== (page === null)) {
     in_use();
   }
-  P.rows ||= msg.$ === "state" ? JSON.stringify(v.sent) !== sent : msg.$ !== "delta" && msg.$ !== "live";
+  P.rows ||= msg.$ === "state" ? JSON.stringify(v.sent) !== sent : msg.$ !== "delta" && msg.$ !== "live" && msg.$ !== "draft";
   if (msg.$ === "state") {
+    if (msg.agent === undefined || msg.agent === v.agent) {
+      draft_from_state(v.agent, v.draft, v.draft_rev);
+    }
     renew_due(msg.build);
+  } else if (msg.$ === "draft") {
+    const target = msg.agent ?? v.on;
+    if (target !== "") {
+      draft_from_server(target, msg.text, msg.rev, msg.by, msg.caret);
+    }
   }
   const active = !switched && v.on === v.agent && v.page === null;
   let stick = true;
@@ -2501,13 +2654,21 @@ function bars(): void {
   if (v.timers.length === 0 && $("#timers").matches(":popover-open")) {
     $("#timers").hidePopover();
   }
-  send.classList.toggle("stop", stop);
-  const mic_btn = $(".mic", HTMLButtonElement);
   const rec_here = P.rec !== null && P.rec.agent === v.agent;
-  mic_btn.hidden = v.voice === false && !rec_here;
-  mic_btn.disabled = P.encoding.has(v.agent) || v.out.some((p) => p.msg.$ === "voice" && p.msg.agent === v.agent);
+  const mic_wait = mic_waiting();
+  const locked = composer_locked();
+  send.classList.toggle("stop", stop);
+  send.disabled = locked && !stop;
+  $(".attach", HTMLButtonElement).disabled = locked;
+  const mic_btn = $(".mic", HTMLButtonElement);
+  mic_btn.hidden = v.voice === false && !rec_here && !mic_wait;
+  mic_btn.disabled = locked;
   mic_btn.classList.toggle("rec", rec_here);
+  mic_btn.classList.toggle("busy", mic_wait);
+  mic_btn.setAttribute("aria-busy", mic_wait ? "true" : "false");
   $(".composer").classList.toggle("rec", rec_here);
+  $(".composer").classList.toggle("locked", locked);
+  Box.box_editable(!locked);
   const knob = (document.activeElement as HTMLElement | null)?.dataset?.knob;
   markup($("#pick"), v.page === null ? Html.pick_html(View.view_pick(v), v.talk, true) : Html.pick_html(View.view_pick(v), View.view_sub(v)?.meter ?? null, false));
   if (knob !== undefined) {
@@ -2806,6 +2967,7 @@ function composer_switch(from: string, to: string): void {
   }
   if (from !== "") {
     sessionStorage.setItem(kept("draft." + from), Box.box_text());
+    draft_flush(from);
   }
   P.composer = to;
   mic_stop();
@@ -2815,7 +2977,8 @@ function composer_switch(from: string, to: string): void {
     UPS.delete(item);
     xhr.abort();
   }
-  Box.box_set(sessionStorage.getItem(kept("draft." + to)) ?? "", true);
+  const next_draft = DRAFT.dirty.get(to) ?? (to === v.agent && v.held === to ? v.draft : v.kept.get(to)?.draft) ?? sessionStorage.getItem(kept("draft." + to)) ?? "";
+  Box.box_set(next_draft, true);
   SCROLL.end = true;
   SCROLL.fold = null;
   P.rows = true;
@@ -4100,6 +4263,7 @@ async function renew(hidden = false): Promise<void> {
   const chat = !$("#log").hidden;
   const at = chat && !SCROLL.end ? anchor() : null;
   const back: Back = { at: at === null ? null : { a: at.a, top: at.top }, y: chat ? null : scrollY, away: SCROLL.away, caret: Box.box_caret(), focus: Box.box_focused() };
+  draft_flush(P.composer || v.agent);
   sessionStorage.setItem(kept("back"), JSON.stringify(back));
   sessionStorage.setItem(kept("build"), (v.build ?? "") + " " + (tries + 1));
   location.reload();

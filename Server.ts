@@ -96,12 +96,16 @@ type Parts = {
 
 // says: the user's messages, each taken after the one before it (#203)
 type Doing = {
-  acts  : Map<string, Promise<Answer>>;
-  says  : Promise<unknown>;
-  writes: Promise<unknown>;
-  held  : Array<() => void> | null;
-  after : Promise<void>;
-  bell  : ReturnType<typeof setTimeout> | undefined;
+  acts        : Map<string, Promise<Answer>>;
+  says        : Promise<unknown>;
+  writes      : Promise<unknown>;
+  held        : Array<() => void> | null;
+  after       : Promise<void>;
+  bell        : ReturnType<typeof setTimeout> | undefined;
+  draft_rev   : number;
+  draft_save  : ReturnType<typeof setTimeout> | null;
+  recording   : Set<Sock>;
+  transcribing: number;
 };
 
 // noted: a note of the app's came in this turn
@@ -139,6 +143,7 @@ const PID        = config.DIR + "/server.pid";
 const DEVICES    = config.DIR + "/devices.json";
 const RECONNECT_WAIT = 5000;
 const SETTLE     = 200;
+const DRAFT_SAVE = 1000;
 // a subagent page's entries at a time; how long a stop waits for one to end
 const SHOWN      = 100;
 const HALT       = 5000;
@@ -286,7 +291,7 @@ namespace Chat {
     const pick = Pick.load(mem.pick, config.OFFER, Pick.default_pick(config.OFFER));
     const chat: Chat = {
       id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", asked: false,
-      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, fresh: true, told: false, gist: -1, stopped: false, noted: false, failed_at: null, subs: new Map(), restarting: new Map(), gone: new Map(), leader: null,
+      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, draft_rev: 0, draft_save: null, recording: new Set(), transcribing: 0, fresh: true, told: false, gist: -1, stopped: false, noted: false, failed_at: null, subs: new Map(), restarting: new Map(), gone: new Map(), leader: null,
       talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, cut: defer ? cut : null, resumed_turn: false,
     };
     const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), subs: Chat.subs_of(chat) };
@@ -400,6 +405,9 @@ namespace Chat {
     const pics = [...images, ...await Chat.pictured(chat, text, images)];
     const led = await Chat.led(chat, text, cmd);
     const why = await Run.take(chat.main, { kind: "user", text: led.text, images: pics, act: id, ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }) });
+    if (why === null && chat.mem.draft !== "") {
+      Chat.draft_set(chat, "", "", true);
+    }
     return why === null ? {} : { error: why };
   }
 
@@ -530,13 +538,117 @@ namespace Chat {
     } while (at < body.size);
   }
 
-  export async function voice(chat: Chat, id: string, type: string, body: Body): Promise<Answer> {
-    const got = await Audio.transcribe(body, type, OpenAI.transcribe).catch((err: unknown) => (err instanceof Error ? err : new Error(String(err))));
-    if (got instanceof Error) {
-      return { error: got.message };
+  export function draft_flush(chat: Chat): void {
+    if (chat.draft_save !== null) {
+      clearTimeout(chat.draft_save);
+      chat.draft_save = null;
+      Memory.save(chat.mem);
     }
-    Chat.mark(chat, id, { ans: { text: got } });
-    return { text: got };
+  }
+
+  export function draft_set(chat: Chat, text: string, by: string, immediate = false, caret?: number, echo?: Sock): void {
+    if (text === chat.mem.draft) {
+      if (echo !== undefined && by !== "") {
+        Chat.send(echo, { $: "draft", agent: chat.id, text, rev: chat.draft_rev, by });
+      }
+      return;
+    }
+    chat.mem.draft = text;
+    chat.draft_rev += 1;
+    if (immediate) {
+      if (chat.draft_save !== null) {
+        clearTimeout(chat.draft_save);
+        chat.draft_save = null;
+      }
+      Memory.save(chat.mem);
+    } else if (chat.draft_save === null) {
+      chat.draft_save = setTimeout(() => {
+        chat.draft_save = null;
+        if (Main.chats.get(chat.id) === chat) {
+          Memory.save(chat.mem);
+        }
+      }, DRAFT_SAVE);
+    }
+    Chat.all(chat, { $: "draft", agent: chat.id, text, rev: chat.draft_rev, ...(by === "" ? {} : { by }), ...(caret === undefined ? {} : { caret }) });
+  }
+
+  export function draft_insert(chat: Chat, text: string, at: number | null, rev: number | null): void {
+    const cur = chat.mem.draft;
+    let next: string;
+    let caret: number;
+    if (at !== null && rev !== null && rev === chat.draft_rev && at >= 0 && at <= cur.length) {
+      const before = cur.slice(0, at);
+      const after = cur.slice(at);
+      const pre = /\S$/.test(before) ? " " : "";
+      const post = /^\S/.test(after) ? " " : "";
+      next = before + pre + text + post + after;
+      caret = before.length + pre.length + text.length;
+    } else {
+      const pre = /\S$/.test(cur) ? " " : "";
+      next = cur + pre + text;
+      caret = next.length;
+    }
+    Chat.draft_set(chat, next, "", true, caret);
+  }
+
+  export function recording_drop(chat: Chat, sock: Sock): void {
+    if (chat.recording.delete(sock)) {
+      Chat.change(chat);
+    }
+  }
+
+  export async function voice(chat: Chat, id: string, type: string, body: Body, msg: Record<string, unknown>): Promise<Answer> {
+    if (!config.KEYS.openrouter) {
+      await body.fh.close().catch(() => {});
+      return { error: "Voice needs an OpenRouter key" };
+    }
+    if (config.VOICE === "") {
+      await body.fh.close().catch(() => {});
+      return { error: "Voice needs a dictation model" };
+    }
+    if (body.size === 0) {
+      await body.fh.close().catch(() => {});
+      return { error: "No words heard." };
+    }
+    const at = typeof msg.at === "string" && /^\d+$/.test(msg.at) ? Number(msg.at) : null;
+    const rev = typeof msg.rev === "string" && /^\d+$/.test(msg.rev) ? Number(msg.rev) : null;
+    const tab = typeof msg.tab === "string" ? msg.tab : "";
+    if (tab !== "") {
+      for (const s of [...chat.recording]) {
+        if (s.data.tab === tab) {
+          chat.recording.delete(s);
+        }
+      }
+    }
+    chat.transcribing += 1;
+    Chat.mark(chat, id, { ans: { going: true } });
+    Chat.change(chat);
+    void Chat.transcribe_bg(chat, type, body, at, rev);
+    return { going: true };
+  }
+
+  export async function transcribe_bg(chat: Chat, type: string, body: Body, at: number | null, rev: number | null): Promise<void> {
+    try {
+      const text = await Audio.transcribe(body, type, OpenAI.transcribe);
+      if (Main.chats.get(chat.id) !== chat) {
+        return;
+      }
+      if (text === "") {
+        Chat.all(chat, { $: "note", text: "No words heard." });
+      } else {
+        Chat.draft_insert(chat, text, at, rev);
+      }
+    } catch (err) {
+      if (Main.chats.get(chat.id) === chat) {
+        Chat.all(chat, { $: "note", text: err_why(err) });
+      }
+    } finally {
+      await body.fh.close().catch(() => {});
+      chat.transcribing = Math.max(0, chat.transcribing - 1);
+      if (Main.chats.get(chat.id) === chat) {
+        Chat.change(chat);
+      }
+    }
   }
 
   export function begin(chat: Chat): void {
@@ -2225,7 +2337,7 @@ namespace Chat {
     const queue: Queued[] = run.queue.filter(({ q }) => q.kind !== "note").map(({ q }) => ({ kind: q.kind, text: shown(q.text.slice(q.lead ?? 0)) }));
     const sent = run.sent.flatMap(({ m }) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k));
     const bg = Tools.bg(chat.tools, (agent) => agent === chat.who || chat.subs.has(agent) || chat.gone.has(agent));
-    return { $: "state", agent: chat.id, busy: run.busy || Chat.has_deferred_turn(chat), wait: Chat.waits(chat), pick: chat.pick, ...config.OFFER, importing, limit: run.limit, queue, sent, sums: Chat.sums(chat), again: chat.mem.again, timers, mcp, talk, bg, build: BUILD, thinking: config.THINKING, voice: config.voice_ready(), skills: Tools.slashes(chat.tools) };
+    return { $: "state", agent: chat.id, busy: run.busy || Chat.has_deferred_turn(chat), wait: Chat.waits(chat), pick: chat.pick, ...config.OFFER, importing, limit: run.limit, queue, sent, sums: Chat.sums(chat), again: chat.mem.again, timers, mcp, talk, bg, draft: chat.mem.draft, draft_rev: chat.draft_rev, recording: [...chat.recording].map((s) => s.data.tab), transcribing: chat.transcribing > 0, build: BUILD, thinking: config.THINKING, voice: config.voice_ready(), skills: Tools.slashes(chat.tools) };
   }
 
   export function sums(chat: Chat): Sums | null {
@@ -2423,6 +2535,28 @@ namespace Chat {
         Chat.send_entries(chat, sock, ids);
         return {};
       }
+      case "draft": {
+        if (typeof msg.text !== "string") {
+          return {};
+        }
+        const other_rec = [...chat.recording].some((s) => s !== sock);
+        if (chat.transcribing > 0 || other_rec) {
+          return {};
+        }
+        Chat.draft_set(chat, msg.text, sock.data.tab, false, undefined, sock);
+        return {};
+      }
+      case "recording": {
+        if (msg.on === true) {
+          if (chat.socks.has(sock) && !chat.recording.has(sock)) {
+            chat.recording.add(sock);
+            Chat.change(chat);
+          }
+        } else {
+          Chat.recording_drop(chat, sock);
+        }
+        return {};
+      }
     }
     return null;
   }
@@ -2584,6 +2718,7 @@ namespace Chat {
     fs.mkdirSync(chat.mem.dir + "/up", { recursive: true });
     const body = { fh: await fs.promises.open(file, "w+"), size: 0 };
     fs.rmSync(file);
+    let owned = false;
     try {
       const reader = req.body?.getReader();
       for (let got = await reader?.read(); got !== undefined && !got.done; got = await reader?.read()) {
@@ -2601,12 +2736,15 @@ namespace Chat {
           return await Chat.writing(chat, () => Chat.ingest(chat, id, body));
         }
         case "voice": {
-          return await Chat.voice(chat, id, String(msg.type), body);
+          owned = true;
+          return await Chat.voice(chat, id, String(msg.type), body, msg);
         }
       }
       return { error: "No act " + what + "." };
     } finally {
-      await body.fh.close();
+      if (!owned) {
+        await body.fh.close();
+      }
     }
   }
 
@@ -3056,7 +3194,11 @@ namespace Main {
   export function leave(sock: Sock, quit: boolean): void {
     sock.data.parts.clear();
     Main.socks.delete(sock);
-    Main.chats.get(sock.data.agent)?.socks.delete(sock);
+    const left = Main.chats.get(sock.data.agent);
+    if (left !== undefined) {
+      left.socks.delete(sock);
+      Chat.recording_drop(left, sock);
+    }
     if (quit && sock.data.device !== null) {
       Tools.detach(Main.tools, sock.data.tab, sock.data.device);
     } else if (sock.data.device !== null) {
@@ -3124,7 +3266,10 @@ namespace Main {
     }
     const shown = Main.chats.get(sock.data.agent);
     if (msg.$ === "open") {
-      shown?.socks.delete(sock);
+      if (shown !== undefined) {
+        shown.socks.delete(sock);
+        Chat.recording_drop(shown, sock);
+      }
       Chat.join(Main.chat_of(text_of(msg.agent)), sock, undefined, msg.warm === true);
       sock.data.active = 0;
       return Chat.send(sock, { $: "ack", id: text_of(msg.id) });
@@ -3262,6 +3407,11 @@ namespace Main {
     });
     Chat.stop(chat, null);
     clearTimeout(chat.bell);
+    if (chat.draft_save !== null) {
+      clearTimeout(chat.draft_save);
+      chat.draft_save = null;
+    }
+    chat.recording.clear();
     Main.chats.delete(chat.id);
     Tools.unseat(Main.tools, chat.who);
     Team.drop(chat.id);
@@ -3753,6 +3903,7 @@ namespace Main {
         } catch (err) {
           console.error("ki: " + err_stack(err));
         }
+        Chat.draft_flush(chat);
         chat.subs.forEach((sub) => Run.stop(sub.run, null));
         Run.stop(chat.main, null);
         Memory.stop(chat.mem);
