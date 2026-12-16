@@ -1,6 +1,4 @@
 const RATE = 16000;
-const MAX_SECS = 540;
-const MAX_SAMPLES = RATE * MAX_SECS;
 const FLUSH_MS = 150;
 
 const WORKLET = `
@@ -42,7 +40,7 @@ registerProcessor("ki-mic", KiMic);
 `;
 
 type Encoder = {
-  push  : (chunk: Float32Array) => boolean;
+  push  : (chunk: Float32Array) => void;
   finish: () => Blob | null;
   clear : () => void;
 };
@@ -118,16 +116,10 @@ function make_encoder(from: number): Encoder {
   if (from === RATE) {
     return {
       push(chunk) {
-        const room = MAX_SAMPLES - out_count;
-        if (room <= 0) {
-          return true;
+        if (chunk.length > 0) {
+          pcm.push(pack_pcm(chunk, chunk.length));
+          out_count += chunk.length;
         }
-        const n = Math.min(chunk.length, room);
-        if (n > 0) {
-          pcm.push(pack_pcm(chunk, n));
-          out_count += n;
-        }
-        return out_count >= MAX_SAMPLES;
       },
       finish() {
         const blob = out_count === 0 ? null : new Blob([wav_header(out_count, RATE), ...pcm], { type: "audio/wav" });
@@ -196,16 +188,12 @@ function make_encoder(from: number): Encoder {
 
   return {
     push(chunk) {
-      if (out_count >= MAX_SAMPLES) {
-        return true;
-      }
       if (chunk.length === 0) {
-        return false;
+        return;
       }
       in_total += chunk.length;
       append(chunk);
-      emit(MAX_SAMPLES);
-      return out_count >= MAX_SAMPLES;
+      emit(Infinity);
     },
     finish() {
       if (in_total === 0) {
@@ -213,7 +201,7 @@ function make_encoder(from: number): Encoder {
         buf = new Float32Array(0);
         return null;
       }
-      const target = Math.min(MAX_SAMPLES, Math.max(1, Math.round(in_total * RATE / from)));
+      const target = Math.max(1, Math.round(in_total * RATE / from));
       if (out_count < target) {
         append(new Float32Array(half));
         emit(target);
@@ -230,7 +218,7 @@ function make_encoder(from: number): Encoder {
   };
 }
 
-export async function start(signal: AbortSignal, on_end: (why: "ended" | "limit" | "error") => void): Promise<Recorder | null> {
+export async function start(signal: AbortSignal, on_end: (why: "ended" | "error") => void): Promise<Recorder | null> {
   if (signal.aborted) {
     return null;
   }
@@ -249,10 +237,9 @@ export async function start(signal: AbortSignal, on_end: (why: "ended" | "limit"
   let mute: GainNode | null = null;
   let encoder: Encoder | null = null;
   let stopped = false;
-  let limited = false;
 
   const ended = () => {
-    if (!stopped && !limited) {
+    if (!stopped) {
       on_end("ended");
     }
   };
@@ -338,13 +325,8 @@ export async function start(signal: AbortSignal, on_end: (why: "ended" | "limit"
       if (ev.data === null) {
         flushed?.();
         flushed = null;
-      } else if (!limited && ev.data instanceof ArrayBuffer && ev.data.byteLength > 0) {
-        if (encoder?.push(new Float32Array(ev.data)) === true) {
-          limited = true;
-          if (!stopped) {
-            on_end("limit");
-          }
-        }
+      } else if (ev.data instanceof ArrayBuffer && ev.data.byteLength > 0) {
+        encoder?.push(new Float32Array(ev.data));
       }
     };
 
@@ -396,22 +378,20 @@ export async function start(signal: AbortSignal, on_end: (why: "ended" | "limit"
           return null;
         }
         stopped = true;
-        if (!limited) {
-          await new Promise<void>((resolve) => {
-            const done = () => {
-              clearTimeout(timer);
-              flushed = null;
-              resolve();
-            };
-            const timer = setTimeout(done, FLUSH_MS);
-            flushed = done;
-            try {
-              node.port.postMessage("stop");
-            } catch {
-              done();
-            }
-          });
-        }
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            clearTimeout(timer);
+            flushed = null;
+            resolve();
+          };
+          const timer = setTimeout(done, FLUSH_MS);
+          flushed = done;
+          try {
+            node.port.postMessage("stop");
+          } catch {
+            done();
+          }
+        });
         teardown();
         return enc.finish();
       },

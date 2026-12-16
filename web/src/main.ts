@@ -1451,9 +1451,6 @@ async function mic(): Promise<void> {
       }
       mic_stop();
       draw();
-      if (why === "limit") {
-        toast("Recording reached the 9-minute limit.");
-      }
     });
   } catch {
     if (P.asking === ask) {

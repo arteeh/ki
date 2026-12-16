@@ -251,11 +251,12 @@ export namespace OpenAI {
   }
 
   export async function transcribe(audio: Blob): Promise<{ text: string | undefined }> {
+    const fail = (message: string, retry: boolean): Error => Object.assign(new Error(message), { retry });
     if (!config.KEYS.openrouter) {
-      throw new Error("Voice needs an OpenRouter key");
+      throw fail("Voice needs an OpenRouter key", false);
     }
     if (config.VOICE === "") {
-      throw new Error("Voice needs a dictation model");
+      throw fail("Voice needs a dictation model", false);
     }
     const raw = (audio.type.split(/[/;]/)[1] ?? "wav").replace(/^x-/, "").toLowerCase();
     const format = raw === "mp4" ? "m4a" : raw === "mpeg" ? "mp3" : raw === "wave" ? "wav" : raw;
@@ -272,7 +273,7 @@ export namespace OpenAI {
     });
     const out: unknown = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error("Transcription failed: " + text_of(get(get(out, "error"), "message"), "HTTP " + res.status));
+      throw fail("Transcription failed: " + text_of(get(get(out, "error"), "message"), "HTTP " + res.status), res.status >= 500 || res.status === 429);
     }
     return { text: str(get(out, "text")) };
   }
