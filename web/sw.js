@@ -1,13 +1,13 @@
 const CACHE = "ki-shell-{build}";
 const FACES = "ki-faces";
-const SHELL = ["/", "/app.js", "/style.css", "/favicon.svg", "/mark.svg", "/manifest.webmanifest", "/icon-192.png"];
+const SHELL = ["/", "/app.js", "/style.css", "/favicon.svg", "/mark.svg", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-192.png", "/icon-maskable-512.png"];
 const PAGES = ["/", "/settings", "/account", "/tree", "/new"];
 const HEAD  = /^\/heads\/head-\d\d\.svg$/;
 // an agent's replies in its one notification, newest first (#178)
 const SHOWN = 5;
 
 self.addEventListener("install", (ev) => {
-  ev.waitUntil(caches.open(CACHE).then((cache) => Promise.allSettled(SHELL.map((path) => cache.add(path)))).then(() => self.skipWaiting()));
+  ev.waitUntil(caches.open(CACHE).then((cache) => Promise.allSettled(SHELL.map((path) => cache.add(new Request(path, { cache: "no-cache" }))))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (ev) => {

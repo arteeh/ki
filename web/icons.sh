@@ -4,6 +4,8 @@ cd "$(dirname "$0")"
 
 INK="#111111"
 BG="#ffffff"
+DARK_INK="#e3e3e6"
+DARK_BG="#171719"
 CX=31.75
 CY=30.15
 RIM=2.5
@@ -21,17 +23,17 @@ icon() {
     [ "$4" = none ] || echo "<rect x=\"$x0\" y=\"$y0\" width=\"$side\" height=\"$side\" fill=\"$4\"/>"
     [ "$5" = 0 ] || echo "<path d=\"$BUBBLE\" fill=\"#fff\" stroke=\"#fff\" stroke-width=\"$(awk -v r="$RIM" 'BEGIN { print 3 + 2 * r }')\" stroke-linejoin=\"round\"/>"
     echo "$INNER"
-    echo "<style>.ink{fill:$INK;stroke:$INK}</style>"
+    echo "<style>.ink{fill:$6;stroke:$6}</style>"
     echo "</svg>"
   } > "$1.svg"
   rsvg-convert -w "$2" -h "$2" "$1.svg" -o "$1"
   rm -f "$1.svg"
 }
 
-icon icon-192.png          192 0.80 none  1
-icon icon-512.png          512 0.80 none  1
-icon icon-maskable-192.png 192 0.65 "$BG" 0
-icon icon-maskable-512.png 512 0.65 "$BG" 0
-icon apple-touch-icon.png  180 0.60 "$BG" 0
-icon badge.png              96 0.80 none  0
+icon icon-192.png          192 0.80 none       1 "$INK"
+icon icon-512.png          512 0.80 none       1 "$INK"
+icon icon-maskable-192.png 192 0.65 "$DARK_BG" 0 "$DARK_INK"
+icon icon-maskable-512.png 512 0.65 "$DARK_BG" 0 "$DARK_INK"
+icon apple-touch-icon.png  180 0.60 "$BG"      0 "$INK"
+icon badge.png              96 0.80 none       0 "$INK"
 echo "icons.sh: icon-192.png icon-512.png icon-maskable-192.png icon-maskable-512.png apple-touch-icon.png badge.png"
