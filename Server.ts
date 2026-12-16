@@ -180,6 +180,8 @@ const WAKE       = 60000;
 const QUEUED_TEXT = 4000;
 
 const BODIES     = ["say", "import", "voice"];
+const VOICE_MAX  = 25 * 1024 * 1024;
+const VOICE_BIG  = "Recording is too long to transcribe.";
 
 const PAIR       = 200;
 
@@ -530,6 +532,9 @@ namespace Chat {
   }
 
   export async function voice(chat: Chat, id: string, type: string, body: Body): Promise<Answer> {
+    if (body.size > VOICE_MAX) {
+      return { error: VOICE_BIG, status: 413 };
+    }
     const got = await OpenAI.transcribe(new Blob([await Chat.read(body, 0, body.size)], { type })).catch((err: unknown) => (err instanceof Error ? err : new Error(String(err))));
     if (got instanceof Error) {
       return { error: got.message };
@@ -2579,6 +2584,10 @@ namespace Chat {
     if (Chat.full()) {
       return { error: FULL, status: 507 };
     }
+    const max = what === "voice" ? VOICE_MAX : Infinity;
+    if (Number(req.headers.get("content-length")) > max) {
+      return { error: VOICE_BIG, status: 413 };
+    }
     const file = chat.mem.dir + "/up/" + crypto.randomUUID();
     fs.mkdirSync(chat.mem.dir + "/up", { recursive: true });
     const body = { fh: await fs.promises.open(file, "w+"), size: 0 };
@@ -2586,6 +2595,10 @@ namespace Chat {
     try {
       const reader = req.body?.getReader();
       for (let got = await reader?.read(); got !== undefined && !got.done; got = await reader?.read()) {
+        if (body.size + got.value.length > max) {
+          await reader?.cancel().catch(() => {});
+          return { error: VOICE_BIG, status: 413 };
+        }
         await body.fh.write(got.value);
         body.size += got.value.length;
       }

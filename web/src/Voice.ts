@@ -1,4 +1,6 @@
 const RATE = 16000;
+const MAX_SECS = 540;
+const MAX_SAMPLES = RATE * MAX_SECS;
 const FLUSH_MS = 150;
 
 const WORKLET = `
@@ -27,15 +29,9 @@ class KiMic extends AudioWorkletProcessor {
     if (!this.alive) return false;
     const ins = inputs[0];
     if (ins && ins.length > 0 && ins[0].length > 0) {
-      const n = ins[0].length;
-      const chs = ins.length;
-      for (let i = 0; i < n; i++) {
-        let s = ins[0][i];
-        if (chs > 1) {
-          for (let c = 1; c < chs; c++) s += ins[c][i];
-          s /= chs;
-        }
-        this.buf[this.pos++] = s;
+      const ch = ins[0];
+      for (let i = 0; i < ch.length; i++) {
+        this.buf[this.pos++] = ch[i];
         if (this.pos === this.buf.length) this.flush();
       }
     }
@@ -44,6 +40,12 @@ class KiMic extends AudioWorkletProcessor {
 }
 registerProcessor("ki-mic", KiMic);
 `;
+
+type Encoder = {
+  push  : (chunk: Float32Array) => boolean;
+  finish: () => Blob | null;
+  clear : () => void;
+};
 
 export type Recorder = {
   probe : AnalyserNode;
@@ -69,60 +71,15 @@ async function load_worklet(audio: AudioContext): Promise<void> {
   }
 }
 
-function resample_fallback(samples: Float32Array, from: number, to: number, len: number): Float32Array {
-  const out = new Float32Array(len);
-  const ratio = from / to;
-  if (ratio > 1) {
-    for (let i = 0; i < len; i++) {
-      const start = Math.floor(i * ratio);
-      const end = Math.min(samples.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
-      let sum = 0;
-      for (let j = start; j < end; j++) {
-        sum += samples[j];
-      }
-      out[i] = sum / (end - start);
-    }
-  } else {
-    for (let i = 0; i < len; i++) {
-      const pos = i * ratio;
-      const lo = Math.floor(pos);
-      const hi = Math.min(samples.length - 1, lo + 1);
-      const t = pos - lo;
-      out[i] = samples[lo] * (1 - t) + samples[hi] * t;
-    }
-  }
-  return out;
-}
-
-async function resample(samples: Float32Array, from: number, to: number): Promise<Float32Array> {
-  if (from === to) {
-    return samples;
-  }
-  const len = Math.max(1, Math.round(samples.length * to / from));
-  try {
-    const ctx = new OfflineAudioContext(1, len, to);
-    const buf = ctx.createBuffer(1, samples.length, from);
-    buf.getChannelData(0).set(samples);
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.connect(ctx.destination);
-    src.start(0);
-    const rendered = await ctx.startRendering();
-    return rendered.getChannelData(0);
-  } catch {
-    return resample_fallback(samples, from, to, len);
-  }
-}
-
 function write_ascii(view: DataView, at: number, text: string): void {
   for (let i = 0; i < text.length; i++) {
     view.setUint8(at + i, text.charCodeAt(i));
   }
 }
 
-function encode_wav(samples: Float32Array, rate: number): Blob {
-  const bytes = samples.length * 2;
-  const buf = new ArrayBuffer(44 + bytes);
+function wav_header(samples: number, rate: number): ArrayBuffer {
+  const bytes = samples * 2;
+  const buf = new ArrayBuffer(44);
   const view = new DataView(buf);
   write_ascii(view, 0, "RIFF");
   view.setUint32(4, 36 + bytes, true);
@@ -137,32 +94,143 @@ function encode_wav(samples: Float32Array, rate: number): Blob {
   view.setUint16(34, 16, true);
   write_ascii(view, 36, "data");
   view.setUint32(40, bytes, true);
-  for (let i = 0; i < samples.length; i++) {
-    const raw = samples[i];
-    const s = Math.max(-1, Math.min(1, Number.isFinite(raw) ? raw : 0));
-    view.setInt16(44 + i * 2, s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff), true);
-  }
-  return new Blob([buf], { type: "audio/wav" });
+  return buf;
 }
 
-async function build_wav(chunks: Float32Array[], rate: number): Promise<Blob | null> {
-  let total = 0;
-  for (const c of chunks) {
-    total += c.length;
-  }
-  if (total === 0) {
-    return null;
-  }
-  const mono = new Float32Array(total);
-  let at = 0;
-  for (const c of chunks) {
-    mono.set(c, at);
-    at += c.length;
-  }
-  return encode_wav(await resample(mono, rate, RATE), RATE);
+function sample_i16(raw: number): number {
+  const s = Math.max(-1, Math.min(1, Number.isFinite(raw) ? raw : 0));
+  return s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
 }
 
-export async function start(signal: AbortSignal, on_end: () => void): Promise<Recorder | null> {
+function pack_pcm(samples: ArrayLike<number>, count: number): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(count * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < count; i++) {
+    view.setInt16(i * 2, sample_i16(samples[i]), true);
+  }
+  return bytes;
+}
+
+function make_encoder(from: number): Encoder {
+  const pcm: Uint8Array<ArrayBuffer>[] = [];
+  let out_count = 0;
+
+  if (from === RATE) {
+    return {
+      push(chunk) {
+        const room = MAX_SAMPLES - out_count;
+        if (room <= 0) {
+          return true;
+        }
+        const n = Math.min(chunk.length, room);
+        if (n > 0) {
+          pcm.push(pack_pcm(chunk, n));
+          out_count += n;
+        }
+        return out_count >= MAX_SAMPLES;
+      },
+      finish() {
+        const blob = out_count === 0 ? null : new Blob([wav_header(out_count, RATE), ...pcm], { type: "audio/wav" });
+        pcm.length = 0;
+        return blob;
+      },
+      clear() {
+        pcm.length = 0;
+      },
+    };
+  }
+
+  let in_total = 0;
+  const step = from / RATE;
+  const fc = from > RATE ? 0.45 * (RATE / from) : 0.45;
+  const half = Math.ceil(12 * Math.max(1, step));
+  const two_pi_fc = 2 * Math.PI * fc;
+  const pi_over_half = Math.PI / half;
+  // pre-seed with `half` leading zeros so sample 0 starts at padded index `half`
+  let buf = new Float32Array(half);
+  let base = 0;
+
+  const append = (extra: Float32Array): void => {
+    const next = new Float32Array(buf.length + extra.length);
+    next.set(buf, 0);
+    next.set(extra, buf.length);
+    buf = next;
+  };
+
+  const emit = (limit: number): void => {
+    const max_end = base + buf.length - 1;
+    const batch: number[] = [];
+    while (out_count < limit) {
+      const center = half + out_count * step;
+      const hi = Math.floor(center + half);
+      if (hi > max_end) {
+        break;
+      }
+      const lo = Math.ceil(center - half);
+      let acc = 0;
+      let wsum = 0;
+      for (let j = lo; j <= hi; j++) {
+        const d = j - center;
+        const x = two_pi_fc * d;
+        const sinc = x === 0 ? 1 : Math.sin(x) / x;
+        const c = Math.cos(pi_over_half * d);
+        const win = 0.42 + 0.5 * c + 0.08 * (2 * c * c - 1);
+        const w = sinc * win;
+        acc += buf[j - base] * w;
+        wsum += w;
+      }
+      batch.push(wsum === 0 ? 0 : acc / wsum);
+      out_count++;
+    }
+    if (batch.length > 0) {
+      pcm.push(pack_pcm(batch, batch.length));
+    }
+    const next_center = half + out_count * step;
+    const next_lo = Math.ceil(next_center - half);
+    const drop = Math.max(0, Math.min(buf.length, next_lo - base));
+    if (drop > 0) {
+      buf = buf.slice(drop);
+      base += drop;
+    }
+  };
+
+  return {
+    push(chunk) {
+      if (out_count >= MAX_SAMPLES) {
+        return true;
+      }
+      if (chunk.length === 0) {
+        return false;
+      }
+      in_total += chunk.length;
+      append(chunk);
+      emit(MAX_SAMPLES);
+      return out_count >= MAX_SAMPLES;
+    },
+    finish() {
+      if (in_total === 0) {
+        pcm.length = 0;
+        buf = new Float32Array(0);
+        return null;
+      }
+      const target = Math.min(MAX_SAMPLES, Math.max(1, Math.round(in_total * RATE / from)));
+      if (out_count < target) {
+        append(new Float32Array(half));
+        emit(target);
+      }
+      const blob = out_count === 0 ? null : new Blob([wav_header(out_count, RATE), ...pcm], { type: "audio/wav" });
+      pcm.length = 0;
+      buf = new Float32Array(0);
+      return blob;
+    },
+    clear() {
+      pcm.length = 0;
+      buf = new Float32Array(0);
+    },
+  };
+}
+
+export async function start(signal: AbortSignal, on_end: (why: "ended" | "limit" | "error") => void): Promise<Recorder | null> {
   if (signal.aborted) {
     return null;
   }
@@ -179,17 +247,20 @@ export async function start(signal: AbortSignal, on_end: () => void): Promise<Re
   let probe: AnalyserNode | null = null;
   let worklet: AudioWorkletNode | null = null;
   let mute: GainNode | null = null;
+  let encoder: Encoder | null = null;
   let stopped = false;
+  let limited = false;
 
   const ended = () => {
-    if (!stopped) {
-      on_end();
+    if (!stopped && !limited) {
+      on_end("ended");
     }
   };
 
   const teardown = () => {
     stopped = true;
     if (worklet !== null) {
+      worklet.onprocessorerror = null;
       worklet.port.onmessage = null;
       worklet.port.close();
       worklet.disconnect();
@@ -219,7 +290,10 @@ export async function start(signal: AbortSignal, on_end: () => void): Promise<Re
     }
   };
 
-  const on_abort = () => teardown();
+  const on_abort = () => {
+    teardown();
+    encoder?.clear();
+  };
   signal.addEventListener("abort", on_abort, { once: true });
 
   try {
@@ -246,20 +320,31 @@ export async function start(signal: AbortSignal, on_end: () => void): Promise<Re
       return null;
     }
 
-    const chunks: Float32Array[] = [];
+    encoder = make_encoder(audio.sampleRate);
     let flushed: (() => void) | null = null;
     worklet = new AudioWorkletNode(audio, "ki-mic", {
-      numberOfInputs: 1,
-      numberOfOutputs: 1,
-      channelCount: 1,
+      channelCount    : 1,
       channelCountMode: "explicit",
     });
+    worklet.onprocessorerror = () => {
+      if (stopped) {
+        return;
+      }
+      teardown();
+      encoder?.clear();
+      on_end("error");
+    };
     worklet.port.onmessage = (ev: MessageEvent<unknown>) => {
       if (ev.data === null) {
         flushed?.();
         flushed = null;
-      } else if (ev.data instanceof ArrayBuffer && ev.data.byteLength > 0) {
-        chunks.push(new Float32Array(ev.data));
+      } else if (!limited && ev.data instanceof ArrayBuffer && ev.data.byteLength > 0) {
+        if (encoder?.push(new Float32Array(ev.data)) === true) {
+          limited = true;
+          if (!stopped) {
+            on_end("limit");
+          }
+        }
       }
     };
 
@@ -277,13 +362,20 @@ export async function start(signal: AbortSignal, on_end: () => void): Promise<Re
     }
     if (signal.aborted) {
       teardown();
+      encoder.clear();
       return null;
+    }
+    if (stopped || stream === null) {
+      teardown();
+      encoder.clear();
+      throw new Error("no mic");
     }
 
     signal.removeEventListener("abort", on_abort);
     const tracks = stream.getAudioTracks();
     if (tracks.length === 0 || tracks.every((t) => t.readyState === "ended")) {
       teardown();
+      encoder.clear();
       throw new Error("no mic");
     }
     for (const track of tracks) {
@@ -291,37 +383,43 @@ export async function start(signal: AbortSignal, on_end: () => void): Promise<Re
     }
     const analyser = probe;
     const node = worklet;
+    const enc = encoder;
 
     return {
-      probe: analyser,
-      cancel: teardown,
+      probe : analyser,
+      cancel: () => {
+        teardown();
+        enc.clear();
+      },
       stop: async () => {
         if (stopped) {
           return null;
         }
         stopped = true;
-        const rate = audio.sampleRate;
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            clearTimeout(timer);
-            flushed = null;
-            resolve();
-          };
-          const timer = setTimeout(done, FLUSH_MS);
-          flushed = done;
-          try {
-            node.port.postMessage("stop");
-          } catch {
-            done();
-          }
-        });
+        if (!limited) {
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              clearTimeout(timer);
+              flushed = null;
+              resolve();
+            };
+            const timer = setTimeout(done, FLUSH_MS);
+            flushed = done;
+            try {
+              node.port.postMessage("stop");
+            } catch {
+              done();
+            }
+          });
+        }
         teardown();
-        return build_wav(chunks, rate);
+        return enc.finish();
       },
     };
   } catch (err) {
     signal.removeEventListener("abort", on_abort);
     teardown();
+    encoder?.clear();
     if (signal.aborted) {
       return null;
     }

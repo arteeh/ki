@@ -257,7 +257,7 @@ export namespace OpenAI {
     if (config.VOICE === "") {
       throw new Error("Voice needs a dictation model");
     }
-    const raw = (audio.type.split(/[/;]/)[1] ?? "webm").replace(/^x-/, "").toLowerCase();
+    const raw = (audio.type.split(/[/;]/)[1] ?? "wav").replace(/^x-/, "").toLowerCase();
     const format = raw === "mp4" ? "m4a" : raw === "mpeg" ? "mp3" : raw === "wave" ? "wav" : raw;
     const data = Buffer.from(await audio.arrayBuffer()).toString("base64");
     const body = {

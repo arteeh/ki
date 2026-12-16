@@ -113,18 +113,18 @@ const P = {
   // the microphone setup in flight
   asking  : null as AbortController | null,
   encoding: new Set<string>(),
-  shown : "",
-  frame : 0,
-  rows  : true,
-  toast : 0,
-  kept  : 0,
-  used  : { ws: null as WebSocket | null, state: View.IDLE as Use, at: 0, agent: "" },
-  retried: null as WebSocket | null,
-  after : null as string | null,
-  at    : "",
-  copy  : 0,
+  shown   : "",
+  frame   : 0,
+  rows    : true,
+  toast   : 0,
+  kept    : 0,
+  used    : { ws: null as WebSocket | null, state: View.IDLE as Use, at: 0, agent: "" },
+  retried : null as WebSocket | null,
+  after   : null as string | null,
+  at      : "",
+  copy    : 0,
   // the chat or subagent page whose rows #log holds (shown_key)
-  drawn : "",
+  drawn   : "",
   composer: "",
 };
 
@@ -1420,7 +1420,7 @@ function mic_stop(): void {
       words(wav, agent);
     }
   }).catch(() => {
-    toast("Ki can't use the microphone.");
+    toast("Couldn't encode the recording.");
   }).finally(() => {
     P.encoding.delete(agent);
     draw();
@@ -1438,10 +1438,21 @@ async function mic(): Promise<void> {
   P.asking = ask;
   let rec: Voice.Recorder | null = null;
   try {
-    rec = await Voice.start(ask.signal, () => {
-      if (rec !== null && P.rec?.rec === rec) {
-        mic_stop();
+    rec = await Voice.start(ask.signal, (why) => {
+      if (rec === null || P.rec?.rec !== rec) {
+        return;
+      }
+      if (why === "error") {
+        P.rec = null;
+        rec.cancel();
         draw();
+        toast("Ki can't use the microphone.");
+        return;
+      }
+      mic_stop();
+      draw();
+      if (why === "limit") {
+        toast("Recording reached the 9-minute limit.");
       }
     });
   } catch {
@@ -4080,7 +4091,8 @@ async function renew(hidden = false): Promise<void> {
   const tries = was === v.build ? Number(n) : 0;
   const store = cache_store();
   const keys = (await store?.keys().catch(() => [])) ?? [];
-  await Promise.all(store === null ? [] : keys.filter((k) => k.startsWith("ki-shell-")).map((k) => store.delete(k).catch(() => false)));
+  const keep = tries === 0 && v.build ? "ki-shell-" + v.build : "";
+  await Promise.all(store === null ? [] : keys.filter((k) => k.startsWith("ki-shell-") && k !== keep).map((k) => store.delete(k).catch(() => false)));
   if (tries > 0) {
     await Promise.all(["/", "/app.js", "/style.css", "/sw.js"].map((path) => fetch(path, { cache: "reload" }).catch(() => null)));
   }

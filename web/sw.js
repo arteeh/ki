@@ -6,12 +6,47 @@ const HEAD  = /^\/heads\/head-\d\d\.svg$/;
 // an agent's replies in its one notification, newest first (#178)
 const SHOWN = 5;
 
+let warming = null;
+
+function warm() {
+  if (warming !== null) {
+    return warming;
+  }
+  warming = (async () => {
+    try {
+      const cache = await caches.open(CACHE);
+      const have = new Set((await cache.keys()).map((req) => {
+        const u = new URL(req.url);
+        return u.pathname + u.search;
+      }));
+      const missing = SHELL.filter((path) => !have.has(path));
+      if (missing.length === 0) {
+        return;
+      }
+      await Promise.allSettled(missing.map(async (path) => {
+        const res = await fetch(path, { cache: "no-cache" });
+        if (res.ok) {
+          await cache.put(path, res);
+        }
+      }));
+    } catch {}
+  })().finally(() => {
+    warming = null;
+  });
+  return warming;
+}
+
 self.addEventListener("install", (ev) => {
-  ev.waitUntil(caches.open(CACHE).then((cache) => Promise.allSettled(SHELL.map((path) => cache.add(new Request(path, { cache: "no-cache" }))))).then(() => self.skipWaiting()));
+  ev.waitUntil(warm().then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (ev) => {
-  ev.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE && key !== FACES).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
+  ev.waitUntil(
+    Promise.all([
+      caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE && key !== FACES).map((key) => caches.delete(key)))),
+      warm(),
+    ]).then(() => self.clients.claim()),
+  );
 });
 
 self.addEventListener("fetch", (ev) => {
@@ -23,6 +58,9 @@ self.addEventListener("fetch", (ev) => {
   const page = req.mode === "navigate" && (PAGES.includes(url.pathname) || /^\/a\/[a-z0-9]+(\/edit|\/s\/[A-Za-z]+)?$/.test(url.pathname));
   if (page || SHELL.includes(url.pathname) || HEAD.test(url.pathname)) {
     ev.respondWith(kept(req, page ? "/" : url.pathname));
+    if (page) {
+      ev.waitUntil(warm());
+    }
     return;
   }
   if (req.destination === "image" && url.pathname.startsWith("/media/") && url.search === "" && !req.headers.has("range")) {
