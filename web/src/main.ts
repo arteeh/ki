@@ -1575,12 +1575,12 @@ function mic_stop(): void {
 }
 
 async function mic(): Promise<void> {
+  if (composer_locked() && P.rec?.agent !== v.agent) {
+    return;
+  }
   if (P.rec !== null || P.asking !== null) {
     mic_stop();
     draw();
-    return;
-  }
-  if (composer_locked()) {
     return;
   }
   const agent = v.agent;
@@ -1623,7 +1623,7 @@ async function mic(): Promise<void> {
   }
   // (it may have gone while the browser asked)
   const button = $(".mic", HTMLButtonElement);
-  if (ask.signal.aborted || P.rec !== null || v.agent !== agent || v.voice === false || document.hidden || composer_locked() || button.disabled || !button.checkVisibility()) {
+  if (ask.signal.aborted || P.rec !== null || v.agent !== agent || v.voice === false || document.hidden || composer_locked() || button.getAttribute("aria-disabled") === "true" || !button.checkVisibility()) {
     rec.cancel();
     return;
   }
@@ -2657,12 +2657,20 @@ function bars(): void {
   const rec_here = P.rec !== null && P.rec.agent === v.agent;
   const mic_wait = mic_waiting();
   const locked = composer_locked();
+  const mic_why = locked && !rec_here ? (mic_wait ? "Transcribing" : "Another device is dictating") : null;
   send.classList.toggle("stop", stop);
   send.disabled = locked && !stop;
   $(".attach", HTMLButtonElement).disabled = locked;
   const mic_btn = $(".mic", HTMLButtonElement);
   mic_btn.hidden = v.voice === false && !rec_here && !mic_wait;
-  mic_btn.disabled = locked;
+  if (mic_why !== null) {
+    mic_btn.setAttribute("aria-disabled", "true");
+    mic_btn.title = mic_why;
+  } else {
+    mic_btn.removeAttribute("aria-disabled");
+    mic_btn.removeAttribute("title");
+  }
+  mic_btn.setAttribute("aria-label", rec_here ? "Stop dictation" : mic_why ?? "dictate");
   mic_btn.classList.toggle("rec", rec_here);
   mic_btn.classList.toggle("busy", mic_wait);
   mic_btn.setAttribute("aria-busy", mic_wait ? "true" : "false");

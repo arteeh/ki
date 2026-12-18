@@ -277,10 +277,10 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 #slash b { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 #slash .hint { flex: none; color: var(--soft); }
 #slash .about { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mid); }
-.composer .field { position: relative; flex: 1; min-width: 0; outline: 0; color: var(--ink); font: 16px/1.5 var(--sans); padding: 7px 0; max-height: calc(var(--seen) * .4); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: wrap; cursor: text; }
+.composer .field { position: relative; flex: 1; min-width: 0; min-height: 38px; outline: 0; color: var(--ink); font: 16px/1.5 var(--sans); padding: 7px 0; max-height: calc(var(--seen) * .4); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: wrap; cursor: text; }
 /* Keep glyph edges inside the clip even when the composer lands on a fractional pixel. */
 :is(.composer .field, #slash b) { margin-inline: -1px; padding-inline: 1px; }
-.composer .field.blank::before { content: attr(data-placeholder); position: absolute; color: var(--soft); pointer-events: none; }
+.composer .field.blank::before { content: attr(data-placeholder); position: absolute; inset: 7px 1px auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--soft); pointer-events: none; }
 .field .item { position: relative; display: inline-block; width: 96px; height: 72px; max-width: 100%; margin: 2px 2px; padding: 0; vertical-align: bottom; overflow: hidden; border: 1px solid var(--hair); border-radius: 8px; background: var(--block); }
 .field .item:has(> :is(img, video)) { box-sizing: content-box; }
 .field .item > :is(img, video) { display: block; width: 100%; height: 100%; object-fit: scale-down; pointer-events: none; }
@@ -302,8 +302,8 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 .mic { position: relative; margin-right: -6px; color: var(--mid); }
 @media (hover: hover) { .mic:hover { color: var(--ink); background: var(--hover); } } @media (hover: none) { .mic:active { color: var(--ink); background: var(--hover); } }
 .mic.rec { background: var(--ink); color: var(--paper); }
-.mic:disabled { opacity: .4; cursor: default; }
-.mic:disabled:hover, .mic:disabled:active { background: transparent; color: var(--mid); }
+.mic:is(:disabled, [aria-disabled="true"]) { opacity: .4; cursor: default; }
+.mic:is(:disabled, [aria-disabled="true"]):hover, .mic:is(:disabled, [aria-disabled="true"]):active { background: transparent; color: var(--mid); }
 .mic.busy { opacity: 1; cursor: default; }
 .mic.busy svg { visibility: hidden; }
 .mic.busy::after { content: ""; position: absolute; inset: 0; margin: auto; width: 18px; height: 18px; border-radius: 50%; background: conic-gradient(from calc(var(--turn) - 45deg), transparent 0 25%, var(--mid) 0); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); animation: spin .9s linear infinite; }
