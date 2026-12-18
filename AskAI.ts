@@ -233,12 +233,13 @@ export namespace AskAI {
           whys = picks.map(() => null);
           held = undefined;
         }
+        const limited = reset !== undefined;
         if (wait) {
-          const ms = Math.min(WEEK, Math.max(AGAIN, (held?.until ?? 0) - Date.now()));
-          const by = held?.pick ?? left;
+          const ms = Math.min(WEEK, Math.max(AGAIN, limited ? (held?.until ?? 0) - Date.now() : 0));
+          const by = limited ? held?.pick ?? left : left;
           const label = Pick.named(by, config.OFFER.catalog).model;
-          const why = (label === "" ? "" : by.vendor + ":" + label + ": ") + (held !== undefined ? "usage limit" : end.why ?? end.text);
-          on({ $: "Again", again: { why, until: Date.now() + ms, limit: held !== undefined } });
+          const why = (label === "" ? "" : by.vendor + ":" + label + ": ") + (limited ? "usage limit" : end.why ?? end.text);
+          on({ $: "Again", again: { why, until: Date.now() + ms, limit: limited } });
           await AskAI.nap_till_woken(ask, picks, ms, halt.signal);
           const now = ask.repick === undefined || halt.signal.aborted ? picks : AskAI.falls(ask.repick(), ask.who);
           if (!AskAI.same(now, picks)) {
@@ -251,7 +252,7 @@ export namespace AskAI {
         }
         if (halt.signal.aborted || (!repicked && !next && !wait)) {
           const all = whys.flatMap((why, i) => (why === null ? [] : [picks[i].vendor + ":" + Pick.named(picks[i], config.OFFER.catalog).model + ": " + why]));
-          const limit = failed && held !== undefined ? { until: held.until, vendor: held.vendor, why: held.why, limits: held.limits } : {};
+          const limit = failed && limited && held !== undefined ? { until: held.until, vendor: held.vendor, why: held.why, limits: held.limits } : {};
           return failed && all.length > 1 ? { ...end, ...limit, text: "no model answered; " + all.join("; ") } : { ...end, ...limit };
         }
         const was = held;
@@ -259,7 +260,7 @@ export namespace AskAI {
           held = undefined;
         }
         k = next ? k + 1 : 0;
-        limits = wait && was !== undefined && picks[k] === was.pick ? was.limits : 0;
+        limits = wait && limited && was !== undefined && picks[k] === was.pick ? was.limits : 0;
         call = go();
         end = await call.done;
       }
