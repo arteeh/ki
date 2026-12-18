@@ -3650,7 +3650,7 @@ function settings_draw(page: Page): void {
   const blocks = blocks_of();
   const box = form.querySelector<HTMLElement>(".profiles .field");
   const zdr = () => form.querySelector<HTMLInputElement>(`input[name="zdr"]`)?.checked ?? row("zdr")?.value !== "off";
-  const voice_zdr = () => form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`)?.checked ?? row("voice_zdr")?.value === "on";
+  const voice_zdr = () => form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`)?.checked ?? row("voice_zdr")?.value !== "off";
   // a model that can't run while Zero Data Retention is on: OpenRouter's
   // not known to have it, dictation's listed without it
   const router_off = (m: string) => zdr() && page.lists.router.find((r) => r.label === m)?.zdr !== true;
@@ -3788,15 +3788,15 @@ function settings_draw(page: Page): void {
     if (el) el.textContent = why;
   };
   const sync = (previous: Page, skip_key = "") => {
-    for (const k of ["thinking", "voice_zdr"] as const) {
+    if (!dirty.has("thinking")) {
+      const box = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
+      if (box !== null) box.checked = row("thinking")?.value === "on";
+    }
+    for (const k of ["zdr", "voice_zdr"] as const) {
       if (!dirty.has(k)) {
         const box = form.querySelector<HTMLInputElement>(`input[name="${k}"]`);
-        if (box !== null) box.checked = row(k)?.value === "on";
+        if (box !== null) box.checked = row(k)?.value !== "off";
       }
-    }
-    if (!dirty.has("zdr")) {
-      const box = form.querySelector<HTMLInputElement>(`input[name="zdr"]`);
-      if (box !== null) box.checked = row("zdr")?.value !== "off";
     }
     if (!dirty.has("vendors")) {
       const on = Html.list(row("vendors")?.value ?? "");
@@ -3846,9 +3846,12 @@ function settings_draw(page: Page): void {
       if (box !== null) box.checked = row("zdr")?.value !== "off";
       blocks_draw();
       if (!dirty.has("profiles")) profs_draw();
-    } else if (key === "thinking" || key === "voice_zdr") {
-      const box = form.querySelector<HTMLInputElement>(`input[name="${CSS.escape(key)}"]`);
-      if (box !== null) box.checked = row(key)?.value === "on";
+    } else if (key === "voice_zdr") {
+      const box = form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`);
+      if (box !== null) box.checked = row("voice_zdr")?.value !== "off";
+    } else if (key === "thinking") {
+      const box = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
+      if (box !== null) box.checked = row("thinking")?.value === "on";
     } else if (key === "models") {
       for (const [c, models] of blocks_of()) blocks.set(c, models);
       blocks_draw();

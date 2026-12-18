@@ -462,7 +462,7 @@ export function settings_html(page: Page): string {
   const error = page.error === null ? "" : `<p class="why bad">${esc(page.error)}</p>`;
   const none = page.none === null ? "" : `<p class="why bad">${esc(page.none).replace(/`([^`]+)`/g, "<code>$1</code>")}.</p>`;
   const thinking = all.get("thinking");
-  const general = `<section class="general"><h2>General</h2>${thinking === undefined ? "" : switch_html(thinking, "Show thinking")}<div class="notify-slot"></div></section>`;
+  const general = `<section class="general"><h2>General</h2>${thinking === undefined ? "" : switch_html(thinking, "Show thinking", thinking.value === "on")}<div class="notify-slot"></div></section>`;
   const providers = `<h3>Providers</h3><div class="cards">${COMPANIES.map((b) => company_html(b, page, all)).join("")}</div>`;
   const profiles = `<h3>Profiles</h3>${page.profiles_env ? `<p class="meta">Set by KI_PROFILES</p>` : ""}<div class="set profiles" data-key="profiles"><div class="field"></div><p class="err"></p></div>`;
   const comp = all.get("compactor");
@@ -473,7 +473,7 @@ export function settings_html(page: Page): string {
 function dictation_html(all: Map<string, Row>): string {
   const voice = all.get("voice");
   const zdr = all.get("voice_zdr");
-  const card = (voice === undefined ? "" : one_html(voice)) + (zdr === undefined ? "" : switch_html(zdr, "Zero Data Retention"));
+  const card = (voice === undefined ? "" : one_html(voice)) + (zdr === undefined ? "" : switch_html(zdr, "Zero Data Retention", zdr.value !== "off"));
   return `<section><h2>Dictation</h2><div class="card">${card}</div></section>`;
 }
 
@@ -534,9 +534,9 @@ export function profiles_html(profiles: Array<{ name: string; items: Array<{ val
 }
 
 // an on/off setting, Show thinking or Dictation's Zero Data Retention
-function switch_html(r: Row, name: string): string {
+function switch_html(r: Row, name: string, on: boolean): string {
   const env = r.from === "env";
-  const box = `<input id="set-${r.key}" class="switch" type="checkbox" role="switch" name="${r.key}" value="on"${r.value === "on" ? " checked" : ""}${env ? " disabled" : ""}>`;
+  const box = `<input id="set-${r.key}" class="switch" type="checkbox" role="switch" name="${r.key}" value="on"${on ? " checked" : ""}${env ? " disabled" : ""}>`;
   return `<div class="set" data-key="${r.key}"><div class="row"><label for="set-${r.key}">${esc(name)}${env ? `<small>Set by ${esc(r.env)}</small>` : ""}</label>${box}</div><p class="err"></p></div>`;
 }
 

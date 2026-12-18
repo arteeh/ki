@@ -384,6 +384,7 @@ const ROUTED: Array<[string, number, string[], boolean, string[]]> = [
 ];
 
 const STT: Array<[string, boolean]> = [
+  ["microsoft/mai-transcribe-2.5", true],
   ["openai/gpt-transcribe", false],
   ["openai/gpt-transcribe-mini", false],
   ["google/gemini-3-flash-stt", true],
