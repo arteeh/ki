@@ -1623,7 +1623,7 @@ async function mic(): Promise<void> {
   }
   // (it may have gone while the browser asked)
   const button = $(".mic", HTMLButtonElement);
-  if (ask.signal.aborted || P.rec !== null || v.agent !== agent || v.voice === false || document.hidden || composer_locked() || button.getAttribute("aria-disabled") === "true" || !button.checkVisibility()) {
+  if (ask.signal.aborted || P.rec !== null || v.agent !== agent || v.voice === false || document.hidden || composer_locked() || !button.checkVisibility()) {
     rec.cancel();
     return;
   }

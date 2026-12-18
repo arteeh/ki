@@ -302,8 +302,8 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 .mic { position: relative; margin-right: -6px; color: var(--mid); }
 @media (hover: hover) { .mic:hover { color: var(--ink); background: var(--hover); } } @media (hover: none) { .mic:active { color: var(--ink); background: var(--hover); } }
 .mic.rec { background: var(--ink); color: var(--paper); }
-.mic:is(:disabled, [aria-disabled="true"]) { opacity: .4; cursor: default; }
-.mic:is(:disabled, [aria-disabled="true"]):hover, .mic:is(:disabled, [aria-disabled="true"]):active { background: transparent; color: var(--mid); }
+.mic[aria-disabled="true"] { opacity: .4; cursor: default; }
+.mic[aria-disabled="true"]:hover, .mic[aria-disabled="true"]:active { background: transparent; color: var(--mid); }
 .mic.busy { opacity: 1; cursor: default; }
 .mic.busy svg { visibility: hidden; }
 .mic.busy::after { content: ""; position: absolute; inset: 0; margin: auto; width: 18px; height: 18px; border-radius: 50%; background: conic-gradient(from calc(var(--turn) - 45deg), transparent 0 25%, var(--mid) 0); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); animation: spin .9s linear infinite; }
