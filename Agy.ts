@@ -115,6 +115,20 @@ const OLD = 86400e3;
 
 type Fence = { ch: string; len: number };
 
+type LinkFilter = {
+  buf       : string;
+  mode      : "none" | "tick" | "link";
+  ticks     : number;
+  bs_odd    : boolean;
+  after_bang: boolean;
+};
+
+const LINK_MAX = 4096;
+
+function link_filter(): LinkFilter {
+  return { buf: "", mode: "none", ticks: 0, bs_odd: false, after_bang: false };
+}
+
 // a call's: released reply text (words), current line and markdown fence state,
 // held tail that may still be a standalone terminal quota warning, open tool
 // calls (searches: true), reasoning text (mind), whether it thinks, whether agy
@@ -132,6 +146,7 @@ type Turn = {
   words         : string;
   line          : string;
   fence         : Fence | null;
+  link          : LinkFilter;
   held          : string;
   quota         : string | null;
   quota_say     : string;
@@ -162,6 +177,171 @@ function fence_open(line: string): Fence | null {
 function fence_close(line: string, fence: Fence): boolean {
   const m = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line.replace(/\r$/, ""));
   return m !== null && m[1][0] === fence.ch && m[1].length >= fence.len;
+}
+
+function unwrap_code(label: string): { ticks: string; inner: string } | null {
+  let n = 0;
+  while (n < label.length && label[n] === "`") {
+    n++;
+  }
+  if (n === 0 || label.length <= 2 * n) {
+    return null;
+  }
+  const ticks = label.slice(0, n);
+  if (!label.endsWith(ticks)) {
+    return null;
+  }
+  const inner = label.slice(n, -n);
+  if (inner.startsWith("`") || inner.endsWith("`")) {
+    return null;
+  }
+  for (let i = 0; i < inner.length; ) {
+    if (inner[i] !== "`") {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < inner.length && inner[j] === "`") {
+      j++;
+    }
+    if (j - i === n) {
+      return null;
+    }
+    i = j;
+  }
+  return { ticks, inner };
+}
+
+function has_line_ref(core: string, start: string, end: string | undefined): boolean {
+  const range = end === undefined ? start + "(?:-L?\d+)?" : start + "(?:[-\u2013\u2014]L?" + end + ")?";
+  return new RegExp("(?::|#L)" + range + "$", "i").test(core)
+    || new RegExp("\blines?[ \t]+" + (end === undefined ? start : start + "[ \t]*[-\u2013\u2014][ \t]*L?" + end) + "\b", "i").test(core);
+}
+
+function rewrite_file_link(label: string, url: string): string {
+  const m = /#L(\d+)(?:-L?(\d+))?$/i.exec(url);
+  if (m === null) {
+    return label;
+  }
+  const [, start, end] = m;
+  const suffix = ":" + (end === undefined ? start : start + "-" + end);
+  const code = unwrap_code(label);
+  if (code !== null) {
+    return has_line_ref(code.inner.trim(), start, end) ? label : code.ticks + code.inner + suffix + code.ticks;
+  }
+  return has_line_ref(label.trim(), start, end) ? label : label + suffix;
+}
+
+function classify_link(buf: string): { status: "partial" } | { status: "fail" } | { status: "match"; label: string; url: string } {
+  let depth = 1;
+  let code_ticks = 0;
+  let close = -1;
+  for (let i = 1; i < buf.length; ) {
+    const c = buf[i];
+    if (c === "\n" || c === "\r") {
+      return { status: "fail" };
+    }
+    if (code_ticks > 0) {
+      if (c === "`") {
+        let j = i;
+        while (j < buf.length && buf[j] === "`") {
+          j++;
+        }
+        if (j === buf.length) {
+          return { status: "partial" };
+        }
+        if (j - i === code_ticks) {
+          code_ticks = 0;
+        }
+        i = j;
+      } else {
+        i++;
+      }
+      continue;
+    }
+    if (c === "\\") {
+      if (i + 1 === buf.length) {
+        return { status: "partial" };
+      }
+      if (buf[i + 1] === "\n" || buf[i + 1] === "\r") {
+        return { status: "fail" };
+      }
+      i += 2;
+    } else if (c === "`") {
+      let j = i;
+      while (j < buf.length && buf[j] === "`") {
+        j++;
+      }
+      if (j === buf.length) {
+        return { status: "partial" };
+      }
+      code_ticks = j - i;
+      i = j;
+    } else if (c === "[") {
+      depth++;
+      i++;
+    } else if (c === "]") {
+      depth--;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+      i++;
+    } else {
+      i++;
+    }
+  }
+  if (close < 0) {
+    return buf.length >= LINK_MAX ? { status: "fail" } : { status: "partial" };
+  }
+  const label = buf.slice(1, close);
+  if (label === "") {
+    return { status: "fail" };
+  }
+  const open = close + 1;
+  if (open === buf.length) {
+    return { status: "partial" };
+  }
+  if (buf[open] !== "(") {
+    return { status: "fail" };
+  }
+  const u_start = open + 1;
+  const rest = buf.slice(u_start);
+  if (rest.length < 7) {
+    return "file://".startsWith(rest.toLowerCase()) ? { status: "partial" } : { status: "fail" };
+  }
+  if (!rest.toLowerCase().startsWith("file://")) {
+    return { status: "fail" };
+  }
+  let parens = 1;
+  for (let k = u_start + 7; k < buf.length; ) {
+    const c = buf[k];
+    if (/[\s\x00-\x1f]/.test(c)) {
+      return { status: "fail" };
+    }
+    if (c === "\\") {
+      if (k + 1 === buf.length) {
+        return { status: "partial" };
+      }
+      if (/[\s\x00-\x1f]/.test(buf[k + 1])) {
+        return { status: "fail" };
+      }
+      k += 2;
+    } else if (c === "(") {
+      parens++;
+      k++;
+    } else if (c === ")") {
+      parens--;
+      if (parens === 0) {
+        const url = buf.slice(u_start, k);
+        return url.length > 7 ? { status: "match", label, url } : { status: "fail" };
+      }
+      k++;
+    } else {
+      k++;
+    }
+  }
+  return buf.length >= LINK_MAX ? { status: "fail" } : { status: "partial" };
 }
 
 function b64_bytes(data: string): number {
@@ -542,7 +722,7 @@ export namespace Agy {
   // step from agy's start on, it ends
   export async function call(ask: Ask, blocks: Block[], extra: Block[], emit: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steer: { wake: () => void }, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string }; preload?: boolean }> {
     const start_at = ask.context?.at() ?? 0;
-    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, steered_at: null, handed: new Map() };
+    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, link: link_filter(), held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, steered_at: null, handed: new Map() };
     let timer: Timer | undefined;
     let why: "quiet" | "stop" | null = null;
     let closed = false;
@@ -786,8 +966,9 @@ export namespace Agy {
         if (quota !== null) {
           t.held = "";
           if (held !== "" && warned === null && combined === null) {
-            Agy.emit_text(t, held);
+            Agy.filter_links(t, held);
           }
+          Agy.flush_links(t);
           if (t.words.trim() !== "") {
             Agy.flush_mind(t);
             Agy.flush(t);
@@ -801,8 +982,9 @@ export namespace Agy {
         }
         if (held !== "") {
           t.held = "";
-          Agy.emit_text(t, held);
+          Agy.filter_links(t, held);
         }
+        Agy.flush_links(t);
         Agy.close_tools(t, "tool call did not complete before turn ended");
         Agy.flush_mind(t);
         Agy.flush(t);
@@ -829,10 +1011,13 @@ export namespace Agy {
       if (t.tools.size > 0) {
         Agy.close_tools(t, why === "stop" || signal.aborted ? "tool call cancelled (turn stopped)" : why === "quiet" ? "tool call did not complete (timed out)" : "tool call did not complete before turn ended");
       }
-      if (!signal.aborted && why !== "stop" && t.held !== "" && t.quota === null && Agy.quota_warning(t.held) === null) {
-        const held = t.held;
-        t.held = "";
-        Agy.emit_text(t, held);
+      if (!signal.aborted && why !== "stop" && t.quota === null) {
+        if (t.held !== "" && Agy.quota_warning(t.held) === null) {
+          const held = t.held;
+          t.held = "";
+          Agy.filter_links(t, held);
+        }
+        Agy.flush_links(t);
       }
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
@@ -999,36 +1184,205 @@ export namespace Agy {
     for (let nl = rest.indexOf("\n"); nl >= 0; nl = rest.indexOf("\n")) {
       const full = t.line + rest.slice(0, nl);
       t.line = "";
+      const was = t.fence;
       t.fence = t.fence === null ? fence_open(full) : fence_close(full, t.fence) ? null : t.fence;
+      if (t.fence !== was) {
+        t.link.ticks = 0;
+        t.link.bs_odd = false;
+        t.link.after_bang = false;
+      }
       rest = rest.slice(nl + 1);
     }
     t.line += rest;
     t.emit("reply", s);
   }
 
+  export function filter_links(t: Turn, input: string): void {
+    let out = "";
+    const flush_out = () => {
+      if (out !== "") {
+        Agy.emit_text(t, out);
+        out = "";
+      }
+    };
+    const f = t.link;
+    for (let i = 0; i < input.length; ) {
+      if (t.fence !== null) {
+        flush_out();
+        const nl = input.indexOf("\n", i);
+        const end = nl < 0 ? input.length : nl + 1;
+        Agy.emit_text(t, input.slice(i, end));
+        i = end;
+        continue;
+      }
+      const c = input[i];
+      if (f.mode === "tick") {
+        if (c === "`") {
+          f.buf += "`";
+          i++;
+          continue;
+        }
+        const run = f.buf;
+        f.buf = "";
+        f.mode = "none";
+        f.ticks = f.ticks === 0 ? run.length : f.ticks === run.length ? 0 : f.ticks;
+        f.bs_odd = false;
+        f.after_bang = false;
+        out += run;
+        continue;
+      }
+      if (f.mode === "link") {
+        f.buf += c;
+        i++;
+        const res = classify_link(f.buf);
+        if (res.status === "partial") {
+          continue;
+        }
+        if (res.status === "match") {
+          f.buf = "";
+          f.mode = "none";
+          f.bs_odd = false;
+          f.after_bang = false;
+          out += rewrite_file_link(res.label, res.url);
+          continue;
+        }
+        const failed = f.buf;
+        f.buf = "";
+        f.mode = "none";
+        f.bs_odd = false;
+        f.after_bang = false;
+        out += "[";
+        flush_out();
+        Agy.filter_links(t, failed.slice(1));
+        continue;
+      }
+      if (f.ticks > 0) {
+        if (c === "`") {
+          f.mode = "tick";
+          f.buf = "`";
+          i++;
+        } else if (c === "\n") {
+          if ((t.line + out).trim() === "") {
+            f.ticks = 0;
+          }
+          f.bs_odd = false;
+          f.after_bang = false;
+          out += "\n";
+          flush_out();
+          i++;
+        } else {
+          let j = i + 1;
+          while (j < input.length && input[j] !== "`" && input[j] !== "\n") {
+            j++;
+          }
+          f.bs_odd = false;
+          f.after_bang = false;
+          out += input.slice(i, j);
+          i = j;
+        }
+        continue;
+      }
+      if (c === "`") {
+        if (f.bs_odd) {
+          out += "`";
+          f.bs_odd = false;
+          f.after_bang = false;
+        } else {
+          f.mode = "tick";
+          f.buf = "`";
+          f.after_bang = false;
+        }
+        i++;
+      } else if (c === "[") {
+        if (f.bs_odd || f.after_bang) {
+          out += "[";
+          f.bs_odd = false;
+          f.after_bang = false;
+        } else {
+          f.mode = "link";
+          f.buf = "[";
+        }
+        i++;
+      } else if (c === "\\") {
+        out += "\\";
+        f.bs_odd = !f.bs_odd;
+        f.after_bang = false;
+        i++;
+      } else if (c === "!") {
+        out += "!";
+        f.after_bang = !f.bs_odd;
+        f.bs_odd = false;
+        i++;
+      } else if (c === "\n") {
+        out += "\n";
+        f.bs_odd = false;
+        f.after_bang = false;
+        flush_out();
+        i++;
+      } else {
+        let j = i + 1;
+        while (j < input.length) {
+          const ch = input[j];
+          if (ch === "`" || ch === "[" || ch === "\\" || ch === "!" || ch === "\n") {
+            break;
+          }
+          j++;
+        }
+        out += input.slice(i, j);
+        f.bs_odd = false;
+        f.after_bang = false;
+        i = j;
+      }
+    }
+    flush_out();
+  }
+
+  export function flush_links(t: Turn): void {
+    while (t.link.buf !== "") {
+      if (t.link.mode === "tick") {
+        const run = t.link.buf;
+        t.link.buf = "";
+        t.link.mode = "none";
+        t.link.ticks = t.link.ticks === 0 ? run.length : t.link.ticks === run.length ? 0 : t.link.ticks;
+        t.link.bs_odd = false;
+        t.link.after_bang = false;
+        Agy.emit_text(t, run);
+      } else {
+        const failed = t.link.buf;
+        t.link.buf = "";
+        t.link.mode = "none";
+        t.link.bs_odd = false;
+        t.link.after_bang = false;
+        Agy.emit_text(t, "[");
+        Agy.filter_links(t, failed.slice(1));
+      }
+    }
+  }
+
   export function feed(t: Turn, chunk: string): void {
     let rest = t.held + chunk;
     t.held = "";
     while (rest.length > 0) {
+      const cur = t.line + t.link.buf;
       const can_hold = t.fence === null && (
-        t.line === ""
+        cur === ""
           ? Agy.may_be_quota_tail(rest)
-          : fence_open(t.line) === null && /^[\r\n]/.test(rest) && Agy.may_be_quota_tail(rest)
+          : fence_open(cur) === null && /^[\r\n]/.test(rest) && Agy.may_be_quota_tail(rest)
       );
       if (can_hold) {
         t.held = rest;
         return;
       }
-      if (t.fence !== null || (t.line !== "" && fence_open(t.line) !== null) || /^[\r\n]/.test(rest)) {
+      if (t.fence !== null || (cur !== "" && fence_open(cur) !== null) || /^[\r\n]/.test(rest)) {
         const nl = rest.indexOf("\n");
         const take = nl < 0 ? rest.length : nl + 1;
-        Agy.emit_text(t, rest.slice(0, take));
+        Agy.filter_links(t, rest.slice(0, take));
         rest = rest.slice(take);
         continue;
       }
       const br = rest.search(/[\r\n]/);
       const take = br < 0 ? rest.length : br;
-      Agy.emit_text(t, rest.slice(0, take));
+      Agy.filter_links(t, rest.slice(0, take));
       rest = rest.slice(take);
     }
   }
@@ -1054,11 +1408,13 @@ export namespace Agy {
 
   // the reply since the last tool call, logged as one entry
   export function flush(t: Turn): void {
+    Agy.flush_links(t);
     const raw = t.words;
     const text = raw.trim();
     t.words = "";
     t.line = "";
     t.fence = null;
+    t.link = link_filter();
     if (text !== "") {
       t.replies.push(text);
       t.on({ $: "Entry", kind: "reply", text });
@@ -1077,8 +1433,9 @@ export namespace Agy {
     if (t.held !== "" && Agy.quota_warning(t.held) === null) {
       const held = t.held;
       t.held = "";
-      Agy.emit_text(t, held);
+      Agy.filter_links(t, held);
     }
+    Agy.flush_links(t);
   }
 
   export function reset_step(t: Turn, missed: boolean): void {
@@ -1121,7 +1478,7 @@ export namespace Agy {
               Agy.record_used(t, used, t.step_at);
             }
           } else if (t.step_streamed) {
-            t.pending_used = { used, len: t.words.length + t.held.length };
+            t.pending_used = { used, len: t.words.length + t.held.length + t.link.buf.length };
           } else {
             Agy.record_used(t, used, t.step_at);
           }
@@ -1140,7 +1497,7 @@ export namespace Agy {
         return;
       }
       case "agent_thought_chunk": {
-        if (t.words !== "" || t.held !== "") {
+        if (t.words !== "" || t.held !== "" || t.link.buf !== "") {
           Agy.release_held(t);
           if (t.steered_at !== null) {
             const pending = t.pending_used;
