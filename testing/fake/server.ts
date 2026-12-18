@@ -489,7 +489,7 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
   }
   const name = str(get(body, "model")) ?? "";
   const got = said(vendor, body);
-  const last = (got.said.findLast((m) => m.role !== "system")?.text ?? "").replace(REMINDER, "");
+  const last = (got.said.findLast((m) => m.role !== "system" && m.text !== "")?.text ?? "").replace(REMINDER, "");
   const latest = (last.replace(/<chat>[\s\S]*<\/chat>/, "").split(/^A new message from [^:\n]+:$/m).pop() ?? "").trim();
   const first = got.said.find((m) => m.role === "user")?.text.replace(REMINDER, "") ?? "";
   const compaction = TASK.test(first.replace(/<chat>[\s\S]*<\/chat>/, ""));
@@ -541,7 +541,8 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
   // a search is its exec tool's JavaScript, which calls Ki's tools
   const code = list(get(body, "input")).some((i) => get(i, "type") === "additional_tools" && JSON.stringify(i).includes('"name":"exec"'));
   const coded = order.what === "tool" && code ? order.calls.filter(([n]) => n !== "web_search") : [];
-  const js = coded.map(([n, input]) => "{ const r = await tools[" + JSON.stringify(n) + "](" + JSON.stringify(input) + "); if (typeof r === \"string\" && /(?:^|\\n)data:(?:image|audio)\\//.test(r)) { for (const line of r.split(\"\\n\")) { if (line.startsWith(\"data:image/\")) image(line); else if (line.startsWith(\"data:audio/\")) audio(line); else if (line !== \"\") text(line); } } else { text(JSON.stringify(r)); } }").join("\n");
+  const one_js = ([n, input]: [string, unknown]) => "(async () => { const r = await tools[" + JSON.stringify(n) + "](" + JSON.stringify(input) + "); if (typeof r === \"string\" && /(?:^|\\n)data:(?:image|audio)\\//.test(r)) { for (const line of r.split(\"\\n\")) { if (line.startsWith(\"data:image/\")) image(line); else if (line.startsWith(\"data:audio/\")) audio(line); else if (line !== \"\") text(line); } } else { text(JSON.stringify(r)); } })()";
+  const js = coded.length === 0 ? "" : coded.length === 1 ? "await " + one_js(coded[0]) + ";" : "await Promise.all([" + coded.map(one_js).join(", ") + "]);";
   const calls: Sent["blocks"] = order.what === "tool" ? [...(js === "" ? [] : [{ code: { id: id("call_"), js } }]), ...order.calls.filter((c) => !coded.includes(c)).flatMap(([n, input]): Sent["blocks"] => (hosted(n) ? [{ search: rec(input) ? input : {} }] : [{ id: claude ? id("toolu_01") : id("call_"), name: named(n), json: JSON.stringify(input) }]))] : [];
   // a response of hosted calls only goes on to its answer, as the vendors' do
   const answer = calls.length > 0 && calls.every((b) => "search" in b) ? [{ text: "ok" }] : [];
