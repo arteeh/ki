@@ -531,6 +531,7 @@ export namespace Codex {
     let id = "";
     const calls = new AbortController();
     const running = new Set<Promise<unknown>>();
+    let pending = 0;
     let idle: Timer | undefined;
     const quiet = () => {
       clearTimeout(idle);
@@ -560,7 +561,16 @@ export namespace Codex {
         if (p.turnId !== id || calls.signal.aborted || !tools.some((t) => t.name === p.tool)) {
           return Promise.resolve({ contentItems: [{ type: "inputText", text: p.turnId !== id || calls.signal.aborted ? "This turn is over: the tool didn't run." : "No tool " + p.tool + "." }], success: false });
         }
+        pending += 1;
+        let open = true;
+        const done_call = () => {
+          if (open) {
+            open = false;
+            pending -= 1;
+          }
+        };
         const job = (async (): Promise<DynamicToolCallResponse> => {
+          try {
           acted.v = true;
           const args = p.arguments !== null && typeof p.arguments === "object" ? p.arguments : {};
           log({ $: "Entry", kind: "tool", text: p.tool + " " + JSON.stringify(args), of: p.callId });
@@ -633,7 +643,8 @@ export namespace Codex {
           const base = media_error ?? (out.text || "(no output)");
           const text = !fail && notes.length > 0 ? base + "\n" + notes.join("\n") : base;
           log({ $: "Entry", kind: "echo", text: (fail ? "error: " : "") + text, of: p.callId, imgs: media_error !== null ? undefined : out.imgs, ...(!fail && attached.length > 0 ? { media: attached } : {}) });
-          if (!stop.aborted && ask.steer?.pending() === true) {
+          done_call();
+          if (!stop.aborted && pending === 0 && ask.steer?.pending() === true) {
             const say = await AskAI.steered(ask);
             if (say !== null && !stop.aborted) {
               const steer = await Codex.input([{ text: say.text, mark: false, imgs: say.imgs, ...(say.media === undefined ? {} : { media: say.media }) }], modalities, ask.model, stop);
@@ -660,6 +671,9 @@ export namespace Codex {
             ],
             success: !out.fail,
           };
+          } finally {
+            done_call();
+          }
         })();
         running.add(job);
         quiet();

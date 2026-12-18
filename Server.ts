@@ -276,6 +276,7 @@ namespace Chat {
       begin  : () => Chat.begin(chat),
       log    : (_, post) => Chat.writing(chat, () => Promise.try(() => Chat.posted(chat, post))),
       say    : (_, m) => Chat.told(chat.mem, m, m.id),
+      peek   : (post) => Chat.peek(chat, post),
       ask    : (_, take) => Chat.call(chat, take),
       queued : (run) => Chat.queued(chat, run),
       again  : (post) => post.kind === "user",
@@ -859,12 +860,24 @@ namespace Chat {
     return !halt.signal.aborted;
   }
 
+  export function from_of(kind: Kind, text: string, sender?: string): string {
+    return kind === "user" ? Prompts.sender("user") : kind !== "work" ? Prompts.sender("ki") : sender !== undefined ? Team.get(sender)?.name ?? Prompts.sender("agent") : text.startsWith(JOB) ? Prompts.sender("job") : text.startsWith("[Timer ") ? Prompts.sender("timer") : report_read(text)?.name ?? Prompts.sender("timer");
+  }
+
+  export function peek(chat: Chat, post: Pending): Said {
+    if (post.kind === "note") {
+      return { text: post.starter === undefined ? post.text : Prompts.prompt(post.starter), imgs: [], from: Prompts.sender("ki") };
+    }
+    const imgs = Memory.image_list(chat.mem, post.images);
+    const media = Main.media_in(post.text);
+    return { text: post.text, imgs, ...(media.length > 0 ? { media } : {}), from: Chat.from_of(post.kind, post.text, post.from) };
+  }
+
   // messages a to b, sent by who their kind says: a report or a timer's
   // message is work, the app's own (a go-on, a restart) a note
   export function said(mem: Memory, a: number, b: number): Said {
-    const { kind, text } = Memory.at(mem, a);
-    const sender = Memory.at(mem, a).from;
-    const from = kind === "user" ? Prompts.sender("user") : kind !== "work" ? Prompts.sender("ki") : sender !== undefined ? Team.get(sender)?.name ?? Prompts.sender("agent") : text.startsWith(JOB) ? Prompts.sender("job") : text.startsWith("[Timer ") ? Prompts.sender("timer") : report_read(text)?.name ?? Prompts.sender("timer");
+    const { kind, text, from: sender } = Memory.at(mem, a);
+    const from = Chat.from_of(kind, text, sender);
     const say = Memory.say(mem, a, b);
     const media = Main.media_in(say.text);
     return { ...say, ...(media.length > 0 ? { media } : {}), from };
@@ -1555,10 +1568,8 @@ namespace Chat {
         Main.team_soon();
         return msg;
       },
-      say    : (say) => {
-        const media = Main.media_in(say.text);
-        return { ...say, ...(media.length > 0 ? { media } : {}), from: say.text.startsWith(JOB) ? Prompts.sender("job") : Chat.name(chat) || "Ki" };
-      },
+      say    : (say) => Chat.sub_said(chat, say),
+      peek   : (say) => Chat.sub_said(chat, say),
       queued : (run) => {
         Memory.agent_held(chat.mem, run.name, run.queue.filter((x) => x.q.starts === undefined).map((x) => x.q.text));
         Chat.change(chat);
@@ -1641,6 +1652,11 @@ namespace Chat {
   export function sub_row(chat: Chat, sub: Sub<Msg>): SubRow {
     const pick = Chat.sub_shown(chat, sub);
     return Sub.row(sub, pick, Chat.sub_meter(sub, pick, Chat.sub_asks(chat, sub)), sub.run.sent.flatMap(({ m }) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k)));
+  }
+
+  export function sub_said(chat: Chat, say: Told): Said {
+    const media = Main.media_in(say.text);
+    return { ...say, ...(media.length > 0 ? { media } : {}), from: say.text.startsWith(JOB) ? Prompts.sender("job") : Chat.name(chat) || "Ki" };
   }
 
   export function sub_bytes(root: Root): number {

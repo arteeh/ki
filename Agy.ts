@@ -38,8 +38,9 @@ const AGENT = "ki";
 // URL names (hand=, on that call's route only) and sent as a prompt of their
 // own: agy keeps a tool result's image only up to about 10 KB, and puts a
 // bigger one in a file the model never sees (#264); null: the call took none
-export type Hand = (tool: string, imgs: Img[], media: Media[], signal: AbortSignal) => Promise<{ note?: string; skip?: string } | { error: string } | null>;
-const HANDS = new Map<string, { route: string; hand: Hand }>();
+type Hand = (tool: string, imgs: Img[], media: Media[], signal: AbortSignal) => Promise<{ note?: string; skip?: string } | { error: string } | null>;
+export type Hook = { hand: Hand; start: () => void; end: (can_steer: boolean, signal: AbortSignal) => Promise<void> };
+const HOOKS = new Map<string, { route: string; hook: Hook }>();
 const PRELOADED = new Map<string, { route: string; listed: boolean }>();
 
 class Preload extends Error {}
@@ -231,7 +232,6 @@ type Turn = {
   last_used     : number | null;
   last_at       : number;
   missed_step   : boolean;
-  steered_at    : number | null;
   handed        : Map<string, { imgs: Img[]; media: Media[] }>;
 };
 
@@ -1060,9 +1060,9 @@ export namespace Agy {
     return server + "?" + new URLSearchParams({ prefix: "mcp_" + MCP + "_", drop: SUMMARY, hand, vendor: "google-sub", model }).toString();
   }
 
-  export function hand(key: string, route: string): Hand | undefined {
-    const h = HANDS.get(key);
-    return h?.route === route ? h.hand : undefined;
+  export function hook(key: string, route: string): Hook | undefined {
+    const h = HOOKS.get(key);
+    return h?.route === route ? h.hook : undefined;
   }
 
   export function listed(key: string, route: string): void {
@@ -1147,16 +1147,12 @@ export namespace Agy {
     const end = AskAI.end("");
     const abort = new AbortController();
     const limit = Limit.make(ask, on, abort.signal);
-    const steer = { wake: () => {} };
-    const wake = () => {
-      limit.poke();
-      steer.wake();
-    };
+    const wake = () => limit.poke();
     const stop = () => {
       end.text = "stopped";
       abort.abort();
     };
-    const done = Agy.run(ask, on, abort.signal, limit, steer).then(
+    const done = Agy.run(ask, on, abort.signal, limit).then(
       (out) => abort.signal.aborted || Object.assign(end, out),
       (err: unknown) => (end.text ||= err_why(err)),
     ).then(() => {
@@ -1166,7 +1162,7 @@ export namespace Agy {
     return { wake, stop, done };
   }
 
-  export async function run(ask: Ask, on: (ev: Event) => void, signal: AbortSignal, limit: Limit, steer: { wake: () => void }): Promise<Partial<End>> {
+  export async function run(ask: Ask, on: (ev: Event) => void, signal: AbortSignal, limit: Limit): Promise<Partial<End>> {
     if (!config.config_usable().includes("google-sub")) {
       return { text: SIGN_IN, stop: "down", off: true };
     }
@@ -1213,7 +1209,7 @@ export namespace Agy {
           return {};
         }
         const extra = [...extra_init, ...AskAI.handoff(done, started).filter(keep)];
-        const got = await Agy.call(ask, base, extra, emit, push_seen, log, signal, acted, () => (seen = []), steer, steered);
+        const got = await Agy.call(ask, base, extra, emit, push_seen, log, signal, acted, () => (seen = []), steered);
         if (got.preload === true && !preload_retried && !acted.v && !signal.aborted) {
           preload_retried = true;
           continue;
@@ -1252,13 +1248,21 @@ export namespace Agy {
   // one session: Ki's view as its prompt, at the model and thinking level
   // picked; quiet too long (Ki's tools running aside) or stopped, at any
   // step from agy's start on, it ends
-  export async function call(ask: Ask, blocks: Block[], extra: Block[], emit: Emit, push_seen: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steer: { wake: () => void }, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string }; preload?: boolean }> {
+  export async function call(ask: Ask, blocks: Block[], extra: Block[], emit: Emit, push_seen: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string }; preload?: boolean }> {
     const start_at = ask.context?.at() ?? 0;
-    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, link: link_filter(), raw_len: 0, raw_trim: 0, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, steered_at: null, handed: new Map() };
+    const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, link: link_filter(), raw_len: 0, raw_trim: 0, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, handed: new Map() };
     let timer: Timer | undefined;
     let why: "quiet" | "stop" | null = null;
     let closed = false;
-    const draining_job: { p: Promise<void> | null } = { p: null };
+    let mcp_in_flight = 0;
+    let mcp_returning = 0;
+    const pending_steers: Array<{ say: Say; commit: () => Promise<void> }> = [];
+    let committing: Promise<void> | null = null;
+    const wait_commit = async () => {
+      while (committing !== null) {
+        await committing;
+      }
+    };
     let halt = (_: "quiet" | "stop") => {};
     const halted = new Promise<never>((_, fail) => (halt = (w) => {
       why ??= w;
@@ -1296,13 +1300,53 @@ export namespace Agy {
         await Agy.warm(ask.server, signal, halted);
         PRELOADED.set(key, { route: new URL(ask.server).pathname, listed: false });
       }
-      s = await Agy.open(system, ask.server === "" ? "" : Agy.mcp(ask.server, key, ask.model), ask.searches, (m) => {
+      const handle_update = (m: Msg) => {
         if (closed || why !== null || signal.aborted) {
           return;
         }
+        const u = get(m.params, "update");
+        const kind = get(u, "sessionUpdate");
+        if (kind === "tool_call_update") {
+          const cid = text_of(get(u, "toolCallId"));
+          const status = get(u, "status");
+          if (t.tools.get(cid) === false && typeof status === "string" && status !== "" && status !== "pending" && status !== "in_progress") {
+            mcp_returning = Math.max(0, mcp_returning - 1);
+          }
+        }
         Agy.update(t, m);
         arm(IDLE);
-      }, undefined, halted, ask.server === "" ? undefined : key);
+        if (kind === "tool_call_update" && t.tools.size === 0 && pending_steers.length > 0) {
+          const batch = pending_steers.splice(0);
+          const job = (async () => {
+            for (const item of batch) {
+              await item.commit().catch(() => {});
+              steered(item.say);
+            }
+            t.step_at = ask.context?.at() ?? t.step_at;
+          })();
+          const chain = (committing ?? Promise.resolve()).then(() => job);
+          committing = chain;
+          void chain.finally(() => {
+            if (committing === chain) {
+              committing = null;
+            }
+          });
+        }
+      };
+      const on_msg = (m: Msg) => {
+        if (committing !== null) {
+          const chain = committing.then(() => handle_update(m));
+          committing = chain;
+          void chain.finally(() => {
+            if (committing === chain) {
+              committing = null;
+            }
+          });
+          return;
+        }
+        handle_update(m);
+      };
+      s = await Agy.open(system, ask.server === "" ? "" : Agy.mcp(ask.server, key, ask.model), ask.searches, on_msg, undefined, halted, ask.server === "" ? undefined : key);
       const id = s.id;
       const peer = s.peer;
       const set = (configId: string, value: string) => Promise.race([peer.call<unknown>("session/set_config_option", { sessionId: id, configId, value }), halted]);
@@ -1312,9 +1356,6 @@ export namespace Agy {
       }
       t.prompting = true;
       let seq = 0;
-      let draining = false;
-      let again = false;
-      let latest_got: { seq: number; got: unknown } | null = null;
       const active = new Set<Promise<unknown>>();
       let resolve_turn = (_: unknown) => {};
       let reject_turn = (_: unknown) => {};
@@ -1329,7 +1370,6 @@ export namespace Agy {
         }
         closed = true;
         t.prompting = false;
-        steer.wake = () => {};
         resolve_turn(got);
       };
       const fail_with = (err: unknown) => {
@@ -1338,18 +1378,23 @@ export namespace Agy {
         }
         closed = true;
         t.prompting = false;
-        steer.wake = () => {};
         reject_turn(err);
       };
       const supersede = (got: unknown) => {
         Agy.used(ask, got);
         t.quota ??= Agy.quota_meta(got);
       };
-      const send = (prompt: unknown[]) => {
-        if (latest_got !== null) {
-          supersede(latest_got.got);
-          latest_got = null;
+      const finish_turn = (got: unknown) => {
+        if (closed || why !== null) {
+          return;
         }
+        if (committing !== null) {
+          void committing.then(() => finish_turn(got));
+          return;
+        }
+        done_with(got);
+      };
+      const send = (prompt: unknown[]) => {
         const my = ++seq;
         const p = peer.call<unknown>("session/prompt", { sessionId: id, prompt });
         active.add(p);
@@ -1363,11 +1408,7 @@ export namespace Agy {
               supersede(got);
               return;
             }
-            if (draining) {
-              latest_got = { seq: my, got };
-              return;
-            }
-            done_with(got);
+            finish_turn(got);
           },
           (err: unknown) => {
             active.delete(p);
@@ -1377,67 +1418,6 @@ export namespace Agy {
             fail_with(err);
           },
         );
-      };
-      const drain = async () => {
-        const steer_in = ask.steer;
-        if (draining || closed || why !== null || steer_in === undefined || !steer_in.pending()) {
-          return;
-        }
-        draining = true;
-        try {
-          while (!closed && why === null && steer_in.pending()) {
-            again = false;
-            const say = await AskAI.steered(ask);
-            if (say === null) {
-              if (!again) {
-                break;
-              }
-              continue;
-            }
-            steered(say);
-            if (closed || why !== null) {
-              break;
-            }
-            t.steered_at = ask.context?.at() ?? t.step_at;
-            const enc = await Agy.encode([{ text: say.text, mark: false, imgs: say.imgs, media: say.media }], modalities, next_id, "prompt", signal);
-            if (closed || why !== null) {
-              break;
-            }
-            send(enc.parts);
-            arm(IDLE);
-          }
-        } catch (err) {
-          fail_with(err);
-        } finally {
-          draining = false;
-          if (!closed && why === null) {
-            if (latest_got !== null && latest_got.seq === seq) {
-              const got = latest_got.got;
-              latest_got = null;
-              done_with(got);
-            } else if (again || steer_in.pending()) {
-              run_drain();
-            }
-          }
-        }
-      };
-      const run_drain = () => {
-        const p = drain().finally(() => {
-          if (draining_job.p === p) {
-            draining_job.p = null;
-          }
-        });
-        draining_job.p = p;
-      };
-      const kick = () => {
-        if (closed || why !== null) {
-          return;
-        }
-        if (draining) {
-          again = true;
-        } else {
-          run_drain();
-        }
       };
       // (sent alongside the prompt as a steer is: agy takes it before the
       // model's next step)
@@ -1471,26 +1451,64 @@ export namespace Agy {
         t.handed.set(note, { imgs: enc.imgs, media: enc.media });
         return { note, ...(enc.notes.length > 0 ? { skip: enc.notes.join("\n") } : {}) };
       };
+      const start_tool = () => {
+        mcp_in_flight += 1;
+      };
+      const end_tool = async (can_steer: boolean, call_signal: AbortSignal) => {
+        mcp_in_flight = Math.max(0, mcp_in_flight - 1);
+        try {
+          if (!can_steer || closed || why !== null || call_signal.aborted || mcp_in_flight > 0) {
+            return;
+          }
+          let search_open = 0;
+          for (const is_search of t.tools.values()) {
+            if (is_search) {
+              search_open += 1;
+            }
+          }
+          const mcp_tools_open = t.tools.size - search_open;
+          if (search_open > 0 || mcp_tools_open > mcp_returning + 1 || ask.steer?.pending() !== true) {
+            return;
+          }
+          const staged = AskAI.stage_steer(ask);
+          if (staged === null) {
+            return;
+          }
+          let sent = false;
+          try {
+            const enc = await Agy.encode([{ text: staged.say.text, mark: false, imgs: staged.say.imgs, media: staged.say.media }], modalities, next_id, "prompt", call_signal);
+            if (closed || why !== null || call_signal.aborted) {
+              return;
+            }
+            send(enc.parts);
+            sent = true;
+            pending_steers.push({ say: staged.say, commit: staged.commit });
+            arm(IDLE);
+            await Promise.race([Machine.nap(HAND_WAIT, call_signal), finished, halted]).catch(() => {});
+          } finally {
+            if (!sent) {
+              staged.release();
+            }
+          }
+        } finally {
+          mcp_returning += 1;
+        }
+      };
       if (ask.server !== "") {
-        HANDS.set(key, { route: new URL(ask.server).pathname, hand });
+        HOOKS.set(key, { route: new URL(ask.server).pathname, hook: { hand, start: start_tool, end: end_tool } });
       }
       send(init_encoded.parts);
-      steer.wake = kick;
-      if (ask.steer?.pending() === true) {
-        kick();
-      }
       const got = await Promise.race([finished, halted]).catch(async (err: unknown) => {
         closed = true;
         t.prompting = false;
-        steer.wake = () => {};
         if (err instanceof Halted) {
           peer.notify("session/cancel", { sessionId: id });
           await Promise.race([Promise.allSettled([...active]), Bun.sleep(5e3)]);
         }
         throw err;
       });
+      await wait_commit();
       t.prompting = false;
-      steer.wake = () => {};
       Agy.used(ask, got);
       const stopped = str(get(got, "stopReason"));
       if (stopped === "end_turn") {
@@ -1536,13 +1554,10 @@ export namespace Agy {
       return Agy.failed(ask, err);
     } finally {
       PRELOADED.delete(key);
-      HANDS.delete(key);
+      HOOKS.delete(key);
       closed = true;
       t.prompting = false;
-      steer.wake = () => {};
-      if (draining_job.p !== null) {
-        await draining_job.p;
-      }
+      await wait_commit();
       if (t.tools.size > 0) {
         Agy.close_tools(t, why === "stop" || signal.aborted ? "tool call cancelled (turn stopped)" : why === "quiet" ? "tool call did not complete (timed out)" : "tool call did not complete before turn ended");
       }
@@ -2082,7 +2097,6 @@ export namespace Agy {
     t.step_updates = 0;
     t.step_streamed = false;
     t.pending_used = null;
-    t.steered_at = null;
   }
 
   // what a session update shows: replies and thoughts as they stream (the
@@ -2099,21 +2113,7 @@ export namespace Agy {
         }
         const used = get(u, "used");
         if (typeof used === "number" && Number.isFinite(used) && used > 0) {
-          if (t.step_streamed && t.steered_at !== null) {
-            if (t.step_updates === 0) {
-              Agy.record_used(t, used, t.step_at);
-              Agy.release_held(t);
-              t.pending_used = null;
-              Agy.flush(t);
-              Agy.reset_step(t, false);
-            } else {
-              Agy.release_held(t);
-              t.pending_used = null;
-              Agy.flush(t);
-              Agy.reset_step(t, false);
-              Agy.record_used(t, used, t.step_at);
-            }
-          } else if (t.step_streamed) {
+          if (t.step_streamed) {
             t.pending_used = { used, len: t.raw_len + t.held.length };
           } else {
             Agy.record_used(t, used, t.step_at);
@@ -2135,13 +2135,6 @@ export namespace Agy {
       case "agent_thought_chunk": {
         if (t.words !== "" || t.held !== "" || t.link.buf !== "") {
           Agy.release_held(t);
-          if (t.steered_at !== null) {
-            const pending = t.pending_used;
-            t.pending_used = null;
-            if (pending !== null && t.step_updates === 0) {
-              Agy.record_used(t, pending.used, t.step_at);
-            }
-          }
           Agy.flush(t);
           Agy.reset_step(t, true);
         }
@@ -2165,13 +2158,6 @@ export namespace Agy {
         delete input[SUMMARY];
         const shown = search ? "web_search" : name.replace(new RegExp("^mcp_" + MCP + "_"), "");
         Agy.release_held(t);
-        if (t.steered_at !== null) {
-          const pending = t.pending_used;
-          t.pending_used = null;
-          if (pending !== null && t.step_updates === 0) {
-            Agy.record_used(t, pending.used, t.step_at);
-          }
-        }
         Agy.flush(t);
         Agy.flush_mind(t);
         t.acted.v ||= !search;

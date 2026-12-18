@@ -1,4 +1,4 @@
-import { AskAI, type Asked, type Call, type End, type Event, type Parked, type Said, type Steer } from "./AskAI.ts";
+import { AskAI, type Asked, type Call, type End, type Event, type Parked, type Said, type Staged, type Steer } from "./AskAI.ts";
 import type { Pick } from "./Pick.ts";
 import type { Live } from "./View.ts";
 import { err_stack, err_why } from "./Err.ts";
@@ -55,6 +55,7 @@ type LoopHooks<Q, M> = {
 type InboxHooks<Q, M> = {
   log    : (run: Run<Q, M>, q: Q) => M | Promise<M>;
   say    : (q: Q, m: M) => Said;
+  peek   : (q: Q) => Said;
   queued : (run: Run<Q, M>) => void;
   again  : (q: Q) => boolean;
 };
@@ -110,7 +111,12 @@ export namespace Run {
           break;
         }
         let live = true;
-        const steer: Steer = { pending: () => live && run.queue.length > 0, take: () => (live ? Run.steers(run) : Promise.resolve([])) };
+        const staged = new WeakSet<Queued<Q>>();
+        const steer: Steer = {
+          pending : () => live && run.queue.some((x) => !staged.has(x)),
+          take    : () => (live ? Run.steers(run) : Promise.resolve([])),
+          stage   : () => (live ? Run.stage(run, staged, () => live) : null),
+        };
         const call = (run.call = AskAI.ask({ ...ask, steer }, (ev) => Run.heard(run, ev)));
         kind.change();
         const end = await call.done;
@@ -177,6 +183,7 @@ export namespace Run {
   // the messages queued, each taken off the queue before it is logged, for
   // the running call to put in its next request
   export async function steers<Q, M>(run: Run<Q, M>): Promise<Said[]> {
+    await run.kind.drain(run);
     const says: Said[] = [];
     let changed = false;
     for (let x = run.queue.shift(); x !== undefined; x = run.queue.shift()) {
@@ -190,6 +197,43 @@ export namespace Run {
       Run.safe(run, () => run.kind.queued(run));
     }
     return says;
+  }
+
+  export function stage<Q, M>(run: Run<Q, M>, staged: WeakSet<Queued<Q>>, alive: () => boolean): Staged | null {
+    const items = run.queue.filter((x) => !staged.has(x));
+    if (items.length === 0) {
+      return null;
+    }
+    items.forEach((x) => staged.add(x));
+    const says = items.map((x) => run.kind.peek(x.q));
+    return {
+      says,
+      commit: async () => {
+        if (!alive()) {
+          return;
+        }
+        await run.kind.drain(run);
+        if (!alive()) {
+          return;
+        }
+        let changed = false;
+        for (const x of items) {
+          const k = run.queue.indexOf(x);
+          if (k < 0) {
+            continue;
+          }
+          run.queue.splice(k, 1);
+          await Run.log(run, x, true);
+          changed = true;
+        }
+        if (changed) {
+          Run.safe(run, () => run.kind.queued(run));
+        }
+      },
+      release: () => {
+        items.forEach((x) => staged.delete(x));
+      },
+    };
   }
 
   export async function log<Q, M>(run: Run<Q, M>, { q, done }: Queued<Q>, taken: boolean): Promise<M | null> {

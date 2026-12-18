@@ -71,9 +71,12 @@ type Prefix = { warm_until: number; writing: Promise<void> | null };
 
 export type Flight = { begun: () => void; end: () => void };
 
+export type Staged = { says: Said[]; commit: () => Promise<void>; release: () => void };
+
 // the messages that come in while a call works, which it puts in its next
-// request: pending says one waits, take logs and hands them over
-export type Steer = { pending: () => boolean; take: () => Promise<Said[]> };
+// request: pending says one waits, take logs and hands them over, stage peeks
+// for two-phase injection and commits after preceding tool echoes are logged
+export type Steer = { pending: () => boolean; take: () => Promise<Said[]>; stage?: () => Staged | null };
 
 // why: the reason the vendor or Claude Code gave, if any (#201)
 export type Parked = { until: number; known: boolean; vendor: Vendor; why?: string };
@@ -308,19 +311,39 @@ export namespace AskAI {
     return Prompts.prompt(working ? "message-working" : "message", { from: said.from }) + (working ? "\n" : "\n\n") + said.text;
   }
 
+  export function say_of(says: Said[]): Say {
+    const media = says.flatMap((s) => s.media ?? []);
+    return {
+      text: says.map((s) => AskAI.labeled(s, true)).join("\n\n"),
+      imgs: says.flatMap((s) => s.imgs),
+      ...(media.length > 0 ? { media } : {}),
+    };
+  }
+
   export async function steered(ask: Ask): Promise<Say | null> {
     const says = (await ask.steer?.take()) ?? [];
     if (says.length === 0) {
       return null;
     }
-    const media = says.flatMap((s) => s.media ?? []);
-    const say: Say = {
-      text: says.map((s) => AskAI.labeled(s, true)).join("\n\n"),
-      imgs: says.flatMap((s) => s.imgs),
-      ...(media.length > 0 ? { media } : {}),
-    };
+    const say = AskAI.say_of(says);
     ask.taken?.push(say);
     return say;
+  }
+
+  export function stage_steer(ask: Ask): { say: Say; commit: () => Promise<void>; release: () => void } | null {
+    const staged = ask.steer?.stage?.();
+    if (staged === null || staged === undefined || staged.says.length === 0) {
+      return null;
+    }
+    const say = AskAI.say_of(staged.says);
+    return {
+      say,
+      commit: async () => {
+        await staged.commit();
+        ask.taken?.push(say);
+      },
+      release: staged.release,
+    };
   }
 
   // output of the model's: a message it answered is no longer queued

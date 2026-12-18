@@ -260,16 +260,12 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
       }
       const results: string[] = [];
       const seen: unknown[] = [];
-      for (const [name, input] of order.calls) {
-        if (stop.signal.aborted) {
-          send({ id: live.id, result: { stopReason: "cancelled", usage } });
-          return;
-        }
+      const run_one = async ([name, input]: [string, unknown]) => {
         const callId = "call_" + String(Math.floor(Math.random() * 1e18));
         const args = rec(input) ? input : {};
         if (name === "web_search" && !own.includes("search_web")) {
           results.push("search_web: no such tool");
-          continue;
+          return;
         }
         if (name === "web_search") {
           const fake_status = str(args._fake_status);
@@ -282,7 +278,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           }
           history.push("search_web " + JSON.stringify({ query }), fake_status ?? "searched " + query);
           results.push(fake_status ?? "searched " + query);
-          continue;
+          return;
         }
         const fake_status = str(args._fake_status);
         const clean_args = fake_status === undefined ? args : Object.fromEntries(Object.entries(args).filter(([k]) => k !== "_fake_status"));
@@ -295,16 +291,14 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           }
           history.push(name + " " + JSON.stringify(clean_args), fake_status);
           results.push(fake_status);
-          await Bun.sleep(order.pace ?? 0);
-          continue;
+          return;
         }
         if (!s.tools.includes(name)) {
           const text = "Tool not found: " + call.name;
           update(sessionId, { sessionUpdate: "tool_call_update", status: "failed", ...call, content: [{ type: "content", content: { type: "text", text } }] });
           history.push(name + " " + JSON.stringify(clean_args), text);
           results.push(text);
-          await Bun.sleep(order.pace ?? 0);
-          continue;
+          return;
         }
         const out = await mcp(s.mcp, "tools/call", { name, arguments: raw });
         const parts = list(get(out, "content"));
@@ -315,7 +309,22 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
         update(sessionId, { sessionUpdate: "tool_call_update", status: get(out, "isError") === true ? "failed" : "completed", ...call, content: [{ type: "content", content: { type: "text", text } }] });
         history.push(name + " " + JSON.stringify(args), text);
         results.push(text);
-        await Bun.sleep(order.pace ?? 0);
+      };
+      if ((order.pace ?? 0) === 0 && order.calls.length > 1) {
+        if (stop.signal.aborted) {
+          send({ id: live.id, result: { stopReason: "cancelled", usage } });
+          return;
+        }
+        await Promise.all(order.calls.map(run_one));
+      } else {
+        for (const one of order.calls) {
+          if (stop.signal.aborted) {
+            send({ id: live.id, result: { stopReason: "cancelled", usage } });
+            return;
+          }
+          await run_one(one);
+          await Bun.sleep(order.pace ?? 0);
+        }
       }
       if (mode === "late" || mode === "dup") {
         update(sessionId, { sessionUpdate: "usage_update", used: step_used, size: ROOM });

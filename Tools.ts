@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Block, Media } from "./AskAI.ts";
 import type { Out } from "./Agent.ts";
-import { Agy, type Hand } from "./Agy.ts";
+import { Agy, type Hook } from "./Agy.ts";
 import { ClaudeSub } from "./ClaudeSub.ts";
 import * as config from "./Config.ts";
 import { INT, JOB, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
@@ -287,7 +287,7 @@ export namespace Tools {
     const input = Number(url.searchParams.get("input")) || Infinity;
     const hand_key = url.searchParams.get("hand") ?? "";
     const warm = url.searchParams.get("warm") === "1";
-    const hand = Agy.hand(hand_key, url.pathname);
+    const hook = Agy.hook(hand_key, url.pathname);
     const claude = ClaudeSub.budget(url.searchParams.get("claude") ?? "", url.pathname);
     const tools = CHATS.get(key);
     const caller = tools?.seats.has(who) === true;
@@ -316,7 +316,7 @@ export namespace Tools {
         return new Response(null, { status: 202 });
       }
       const no = { error: { code: -32601, message: "no method " + String(method) } };
-      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hand, vendor, model, input, claude, warm, hand_key, url.pathname).then(
+      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hook, vendor, model, input, claude, warm, hand_key, url.pathname).then(
         (result) => (result === null ? no : { result }),
         (err: unknown) => ({ error: { code: -32603, message: err_why(err) } }),
       );
@@ -333,7 +333,7 @@ export namespace Tools {
   // in the same NAME_MOST characters (#190); drop: an argument the caller
   // adds to every call of its own (Antigravity's toolSummary); hand: where
   // a tool's images go instead of its result (Antigravity's, #264)
-  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hand?: Hand, vendor = "", model = "", input = Infinity, claude: { imgs: number; bytes: number } = { imgs: 0, bytes: 0 }, warm = false, hand_key = "", route = ""): Promise<object | null> {
+  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hook?: Hook, vendor = "", model = "", input = Infinity, claude: { imgs: number; bytes: number } = { imgs: 0, bytes: 0 }, warm = false, hand_key = "", route = ""): Promise<object | null> {
     switch (method) {
       case "initialize": {
         const protocolVersion = params.protocolVersion ?? "2025-06-18";
@@ -361,37 +361,55 @@ export namespace Tools {
         const mcp = has || tools.seats.get(who)?.mcp === false ? null : Mcp.find(Tools.held(tools, who), name);
         Mcp.used(tools.mcp);
         const no: Out = { text: "No tool " + name + ".", fail: true };
-        const out = has ? await Tools.call(tools, who, name, args, signal, id, vendor, model) : mcp !== null ? await Mcp.call(tools.mcp, mcp, name, args, signal) : no;
-        let imgs = out.imgs ?? [];
-        if (imgs.length > 0 && vendor === "claude-sub") {
-          if (name === "zoom" || name === "view_media") {
-            imgs = await Limit.fit_claude_images(imgs, claude.imgs);
+        hook?.start();
+        let ended = false;
+        const finish = async (can_steer: boolean) => {
+          if (ended) {
+            return;
           }
-          const bad = await Limit.check_tool_images(vendor, input, imgs, claude.imgs, claude.bytes);
-          if (bad !== null) {
-            return { content: [{ type: "text", text: bad }], isError: true };
-          }
-        }
-        const media = out.media ?? [];
-        let hand_note: string | null = null;
-        let hand_skip: string | null = null;
-        if (vendor === "google-sub" && (imgs.length > 0 || media.length > 0)) {
-          const handed = hand === undefined ? null : await hand(name, imgs, media, signal);
-          if (handed === null) {
-            if (name === "view_media" && media.length > 0) {
-              return { content: [{ type: "text", text: "google-sub session is not accepting media." }], isError: true };
+          ended = true;
+          await hook?.end(can_steer, signal);
+        };
+        try {
+          const out = has ? await Tools.call(tools, who, name, args, signal, id, vendor, model) : mcp !== null ? await Mcp.call(tools.mcp, mcp, name, args, signal) : no;
+          let imgs = out.imgs ?? [];
+          if (imgs.length > 0 && vendor === "claude-sub") {
+            if (name === "zoom" || name === "view_media") {
+              imgs = await Limit.fit_claude_images(imgs, claude.imgs);
             }
-          } else if ("error" in handed) {
-            return { content: [{ type: "text", text: handed.error }], isError: true };
-          } else {
-            hand_note = handed.note ?? null;
-            hand_skip = handed.skip ?? null;
+            const bad = await Limit.check_tool_images(vendor, input, imgs, claude.imgs, claude.bytes);
+            if (bad !== null) {
+              return { content: [{ type: "text", text: bad }], isError: true };
+            }
           }
+          const media = out.media ?? [];
+          let hand_note: string | null = null;
+          let hand_skip: string | null = null;
+          let result: object | null = null;
+          if (vendor === "google-sub" && (imgs.length > 0 || media.length > 0)) {
+            const handed = hook === undefined ? null : await hook.hand(name, imgs, media, signal);
+            if (handed === null) {
+              if (name === "view_media" && media.length > 0) {
+                result = { content: [{ type: "text", text: "google-sub session is not accepting media." }], isError: true };
+              }
+            } else if ("error" in handed) {
+              result = { content: [{ type: "text", text: handed.error }], isError: true };
+            } else {
+              hand_note = handed.note ?? null;
+              hand_skip = handed.skip ?? null;
+            }
+          }
+          if (result === null) {
+            const text = [out.text, hand_skip ?? "", hand_note ?? ""].filter((s) => s !== "").join("\n");
+            const parts = hand_note === null && !(vendor === "google-sub" && hand_skip !== null) ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
+            const meta = (vendor === "openrouter-api" || vendor === "openai-sub") && media.length > 0 ? { _meta: { media } } : {};
+            result = { content: [{ type: "text", text }, ...parts], isError: out.fail, ...meta };
+          }
+          await finish(true);
+          return result;
+        } finally {
+          await finish(false);
         }
-        const text = [out.text, hand_skip ?? "", hand_note ?? ""].filter((s) => s !== "").join("\n");
-        const parts = hand_note === null && !(vendor === "google-sub" && hand_skip !== null) ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
-        const meta = (vendor === "openrouter-api" || vendor === "openai-sub") && media.length > 0 ? { _meta: { media } } : {};
-        return { content: [{ type: "text", text }, ...parts], isError: out.fail, ...meta };
       }
       case "ping": {
         return {};

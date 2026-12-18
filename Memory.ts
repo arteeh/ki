@@ -1276,12 +1276,16 @@ export namespace Memory {
     return /^[0-9a-f]{16}\.(png|jpeg|gif|webp)$/.test(name) && fs.existsSync(file) ? file : null;
   }
 
-  export function images(mem: Memory, id: number): Img[] {
-    const names = (Memory.message(mem, id)?.images ?? []).filter((name) => Memory.image_file(mem, name) !== null);
+  export function image_list(mem: Memory, raw: string[]): Img[] {
+    const names = raw.filter((name) => Memory.image_file(mem, name) !== null);
     return names.map((name) => {
       const data = fs.readFileSync(mem.dir + IMAGES + name).toString("base64");
       return { type: "image/" + name.split(".")[1], data };
     });
+  }
+
+  export function images(mem: Memory, id: number): Img[] {
+    return Memory.image_list(mem, Memory.message(mem, id)?.images ?? []);
   }
 
   export function built(mem: Memory, l: number, i: number): boolean {
