@@ -34,7 +34,7 @@ const ITEM_MAX = 20 * 1024 * 1024;
 
 type Live = { id: number; steers: unknown[]; cancel: () => void };
 
-const sessions = new Map<string, { cwd: string; mcp: string; eager: string[]; tools: string[]; model: string; level: string; live: Live | null }>();
+const sessions = new Map<string, { cwd: string; mcp: string; eager: string[]; tools: string[]; model: string; level: string; live: Live | null; history: string[]; prompts: number }>();
 const PRELOAD_MS = 5000;
 
 function send(m: Omit<Rpc, "jsonrpc">): void {
@@ -119,7 +119,9 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
   // (its own tools, as the agent file names them: search_web, or none)
   const own = /^tools:((?:\n {2}- .*)*)/m.exec(agent)?.[1].split("\n  - ").slice(1) ?? [];
   const tools = s.tools;
-  const history: string[] = parts.map((p) => str(get(p, "text")) ?? JSON.stringify(p));
+  s.prompts += 1;
+  const history = s.history;
+  history.push(...parts.map((p) => str(get(p, "text")) ?? JSON.stringify(p)));
   let step_parts = parts;
   let latest = (texts.at(-1)?.replace(/<chat>[\s\S]*<\/chat>/, "").split(/^A new message from [^:\n]+:$/m).pop() ?? "").trim();
   const usage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 0 };
@@ -132,7 +134,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
     for (;;) {
       const media = inspect_media(step_parts).items;
       const hooks_present = fs.existsSync(path.join(s.cwd, ".agents", "hooks.json"));
-      const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ model: s.model, level: s.level, system, tools, eager_mcp: s.eager, hooks_present, latest, first: texts[0] ?? "", parts: step_parts, media, segs: [system, tools.join(), ...history] }) });
+      const res = await fetch("http://127.0.0.1:" + CONTROL + "/agy", { method: "POST", body: JSON.stringify({ pid: process.pid, sessionId, prompts: s.prompts, model: s.model, level: s.level, system, tools, eager_mcp: s.eager, hooks_present, latest, first: texts[0] ?? "", parts: step_parts, media, segs: [system, tools.join(), ...history] }) });
       const { order, used } = (await res.json()) as { order: Order; used: { input: number; read: number; write: number } };
       if (order.what === "error") {
         if (order.think !== undefined) {
@@ -245,6 +247,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
           await Bun.sleep(pace);
         }
+        history.push(reply_text);
         if (mode === "after") {
           update(sessionId, { sessionUpdate: "usage_update", used: step_used + Math.ceil(reply_text.length / 4), size: ROOM });
         }
@@ -384,7 +387,7 @@ async function call(m: Rpc): Promise<void> {
           preloaded = list(get(await mcp(mcp_url, "tools/list", {}, timeout), "tools")).map((t) => str(get(t, "name")) ?? "");
         } catch {}
       }
-      sessions.set(sid, { cwd, mcp: mcp_url, eager, tools: preloaded, model: "gemini-3.8-flash", level: "high", live: null });
+      sessions.set(sid, { cwd, mcp: mcp_url, eager, tools: preloaded, model: "gemini-3.8-flash", level: "high", live: null, history: [], prompts: 0 });
       fs.mkdirSync(path.join(STATE, "conversations"), { recursive: true });
       fs.writeFileSync(path.join(STATE, "conversations", sid + ".db"), "");
       fs.mkdirSync(path.join(STATE, "brain", sid), { recursive: true });

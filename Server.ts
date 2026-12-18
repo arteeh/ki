@@ -5,7 +5,8 @@ import * as net from "node:net";
 import * as path from "node:path";
 import type { ServerWebSocket } from "bun";
 import type { Out as Done } from "./Agent.ts";
-import { AskAI, type Asked, type Block, type End, type Event, type Img, type Kind, type Media, type Parked, type Said, type Vendor } from "./AskAI.ts";
+import { Agy } from "./Agy.ts";
+import { AskAI, type Asked, type Block, type End, type Event, type Img, type Kind, type Media, type Parked, type Said, type Vendor, type Warm } from "./AskAI.ts";
 import { Audio } from "./Audio.ts";
 import { call_parse, call_text, report_read, tool_name } from "./Call.ts";
 import { Sub, type How, type Role, type Row as SubRow, type Spawn, type Told } from "./Sub.ts";
@@ -802,7 +803,8 @@ namespace Chat {
     const kept = msgs.filter((m, k) => (m.note === undefined ? m.end > from : msgs.findIndex((x) => x.note === m.note) === k));
     const says = kept.map((m) => Chat.told(mem, m, from));
     const view = snap.talk === null ? Memory.view(mem, from, Memory.fitted(mem)) : Memory.view(mem, from, mem.view.parts, snap.talk, cuts, head, true, Main.media_in);
-    const text = (chat.stopped ? STOPPED_TOLD + "\n\n" : "") + says.map((say) => AskAI.labeled(say)).join("\n\n");
+    const was_stopped = chat.stopped;
+    const text = (was_stopped ? STOPPED_TOLD + "\n\n" : "") + says.map((say) => AskAI.labeled(say)).join("\n\n");
     const turn_date = kept.reduce<string | null>((d, m) => (m.note === undefined ? Memory.at(mem, m.end - 1).date : m.date ?? d), null) ?? (mem.count > 0 ? Memory.at(mem, mem.count - 1).date : null);
     const turn = Prompts.prompt("turn") + (turn_date === null ? "" : " " + Memory.clock(turn_date));
     chat.stopped = false;
@@ -810,7 +812,20 @@ namespace Chat {
     chat.eye = Chat.eye(mem, from);
     chat.socks.forEach((sock) => Chat.show(chat, sock));
     const media = says.flatMap((say) => say.media ?? []);
-    const blocks = [...view, Tools.devices(chat.tools), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(chat.leader), { text: turn + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs), ...(media.length > 0 ? { media } : {}) }];
+    const devices = Tools.devices(chat.tools);
+    const skills = Tools.skills(chat.tools);
+    const at_work = Tools.at_work(chat.tools, chat.who);
+    const leader = Chat.leader_block(chat.leader);
+    const turn_block: Block = { text: turn + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs), ...(media.length > 0 ? { media } : {}) };
+    const blocks = [...view, devices, skills, at_work, ...leader, turn_block];
+    const warm: Warm = {
+      env   : [devices.text, skills.text, ...leader.map((b) => b.text)],
+      delta : [turn_block],
+      from  : start,
+      at    : () => chat.mem.count,
+      drain : () => Chat.drain(chat.main),
+      clean : !was_stopped && from === start && kept.every((m) => m.note === undefined),
+    };
     const model = chat.pick.model;
     const talking = snap.talk !== null;
     const session = snap.id;
@@ -820,7 +835,7 @@ namespace Chat {
       }
     };
     const context = talking ? { at: () => chat.mem.count, bytes: (from: number, to: number) => Memory.talk_size(chat.mem, to, from) } : undefined;
-    const ask = { ...Pick.ask(chat.pick, config.OFFER.catalog), ...Chat.system(chat), chat: chat.id, searches: true, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, used, context, minds: config.THINKING };
+    const ask = { ...Pick.ask(chat.pick, config.OFFER.catalog), ...Chat.system(chat), chat: chat.id, searches: true, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, warm, used, context, minds: config.THINKING };
     chat.model = model;
     chat.asked = true;
     return ask;
@@ -1144,6 +1159,7 @@ namespace Chat {
   }
 
   export function talk_off(chat: Chat, why: string): void {
+    Agy.drop(chat.id, false, chat.who);
     const from = chat.mem.talk;
     chat.mem.talk = null;
     chat.mem.talk_cuts = [];
@@ -1678,8 +1694,21 @@ namespace Chat {
     const turn_date = msgs.reduce<string | null>((d, m) => (m.note === undefined ? log[m.end - 1]?.date ?? d : m.date ?? d), null) ?? log.at(-1)?.date ?? null;
     const turn = turn_date === null ? [] : [{ text: Prompts.prompt("turn") + " " + Memory.clock(turn_date) + "\n\n", mark: false }];
     const starter = start?.note === undefined ? [] : [{ text: AskAI.labeled({ text: start.note, imgs: [], from: Prompts.sender("ki") }), mark: false }];
+    const devices = Tools.devices(chat.tools);
+    const skills = Tools.skills(chat.tools);
+    const at_work = Tools.at_work(chat.tools, sub.name);
     // (what is at work changes by the minute: it goes after the cached chat)
-    const blocks = [...sub.view, Tools.devices(chat.tools), Tools.skills(chat.tools), history, Tools.at_work(chat.tools, sub.name), ...turn, ...starter, ...(parts.after === "" ? [] : [{ text: parts.after, mark: false, ...(media.length > 0 ? { media } : {}) }])];
+    const blocks = [...sub.view, devices, skills, history, at_work, ...turn, ...starter, ...(parts.after === "" ? [] : [{ text: parts.after, mark: false, ...(media.length > 0 ? { media } : {}) }])];
+    const delta_text = Memory.agent_view([], log.filter((root) => taken.has(root.i))).after;
+    const delta: Block[] = [...turn, ...(delta_text === "" ? [] : [{ text: delta_text, mark: false, ...(media.length > 0 ? { media } : {}) }])];
+    const warm: Warm = {
+      env   : [devices.text, skills.text],
+      delta,
+      from  : msgs.length > 0 ? Math.min(...msgs.map((m) => m.id)) : log.length,
+      at    : () => (Memory.agent(chat.mem, sub.name) ?? []).length,
+      drain : () => Chat.drain(sub.run),
+      clean : start === undefined && msgs.length > 0 && msgs.every((m) => m.note === undefined),
+    };
     const used = (tokens: number, by: Pick, at?: number) => {
       if (Number.isFinite(tokens) && tokens > 0) {
         sub.used[Chat.used_key(by)] = { tokens: Math.round(tokens), at: Math.min(Math.max(0, at ?? sub.bytes), sub.bytes) };
@@ -1690,7 +1719,7 @@ namespace Chat {
     const pick = Chat.sub_pick(chat, sub);
     Chat.sub_picked(chat, sub, pick);
     const fresh = !log.some((root) => root.kind === "tool" || root.kind === "reply");
-    return { ...Pick.ask(pick, config.OFFER.catalog), system: Prompts.prompt("sub"), chat: chat.id, own, blocks, searches: true, server: Tools.at(chat.tools, sub.name), agent: true, who: sub.name, used, context, minds: config.THINKING, fresh };
+    return { ...Pick.ask(pick, config.OFFER.catalog), system: Prompts.prompt("sub"), chat: chat.id, own, blocks, searches: true, server: Tools.at(chat.tools, sub.name), agent: true, who: sub.name, warm, used, context, minds: config.THINKING, fresh };
   }
 
   export function sub_put(chat: Chat, run: Talk, msg: Log, sent: boolean): Msg {
@@ -1768,6 +1797,7 @@ namespace Chat {
     }
     sub.waiting = false;
     chat.subs.delete(sub.name);
+    Agy.drop(chat.id, true, sub.name);
     Tools.unseat(chat.tools, sub.name);
     chat.gone.set(sub.name, sub.why === null ? "finished" : "stopped");
     if (sweep) {
@@ -2655,6 +2685,7 @@ namespace Chat {
           if (mem.talk === null) {
             return {};
           }
+          Agy.drop(chat.id, false, chat.who);
           mem.talk_was = { talk: mem.talk, cuts: [...mem.talk_cuts], head: mem.talk_head, used: { ...mem.used } };
           chat.talk_was_id = chat.talk_id;
           mem.talk = null;
@@ -2670,6 +2701,7 @@ namespace Chat {
         if (mem.talk !== null) {
           return {};
         }
+        Agy.drop(chat.id, false, chat.who);
         if (mem.talk_was !== null) {
           mem.talk = mem.talk_was.talk;
           mem.talk_cuts = mem.talk_was.cuts;
@@ -2749,6 +2781,7 @@ namespace Chat {
           return await Chat.say(chat, id, msg.sizes.split(",").filter(Boolean).map(Number), body, typeof msg.cmd === "string" ? msg.cmd : null);
         }
         case "import": {
+          Agy.drop(chat.id, false, chat.who);
           return await Chat.writing(chat, () => Chat.ingest(chat, id, body));
         }
         case "voice": {
@@ -3422,6 +3455,7 @@ namespace Main {
       Run.stop(run, null);
     });
     Chat.stop(chat, null);
+    Agy.drop_chat(chat.id);
     clearTimeout(chat.bell);
     if (chat.draft_save !== null) {
       clearTimeout(chat.draft_save);
@@ -3924,6 +3958,7 @@ namespace Main {
         Run.stop(chat.main, null);
         Memory.stop(chat.mem);
       });
+      Agy.close_all();
     });
     console.log("ki: serving on port " + port + " (127.0.0.1), data in " + config.DIR);
     Service.ready("serve");

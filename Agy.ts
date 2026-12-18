@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Subprocess } from "bun";
-import { AskAI, type Ask, type Block, type End, type Event, type Img, type Media, type Say, type Try } from "./AskAI.ts";
+import { AskAI, is_compactor, type Ask, type Block, type End, type Event, type Img, type Media, type Say, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import { AGY_ITEM_MAX, Limit } from "./Limit.ts";
@@ -18,12 +18,55 @@ import * as Prompts from "./Prompts.ts";
 import { VERSION } from "./Update.ts";
 
 // the Google AI plan (google-sub, #202): Google's own Antigravity CLI as an
-// ACP server (agy acp), one for each call, in a folder of its own that holds
-// Ki's custom agent: Ki's system prompt, and of agy's tools only its web
-// search; Ki's tools come in as Ki's MCP server. Its session is closed and
-// its files deleted after the call
+// ACP server (agy acp), in a folder of its own that holds Ki's custom agent:
+// Ki's system prompt, and of agy's tools only its web search; Ki's tools come
+// in as Ki's MCP server. Active chat/subagent sessions stay warm across
+// consecutive turns for prompt caching (#331)
 
-type Session = { peer: Peer; proc: Subprocess; id: string; dir: string; size: number; models: unknown; tier: string };
+type Session = {
+  peer        : Peer;
+  proc        : Subprocess;
+  id          : string;
+  dir         : string;
+  size        : number;
+  models      : unknown;
+  tier        : string;
+  heard       : (m: Msg) => void;
+  hand_key    : string;
+  media_seq   : number;
+  used        : number;
+  turns       : number;
+  key         : string;
+  who         : string;
+  chat        : string;
+  at          : number;
+  busy        : boolean;
+  exited      : boolean;
+  closed      : boolean;
+  invalidated : boolean;
+  idle        : Timer | undefined;
+};
+
+const IDLE_EVICT = 5 * 60e3;
+const MAX_TURNS = 20;
+const NORMAL_CAP = 200_000;
+
+const POOL = new Map<string, Session>();
+const LIVE_SESSIONS = new Set<Session>();
+const LIVE_DIRS = new Set<string>();
+const LIVE_IDS = new Set<string>();
+
+function pool_who(chat: string | undefined, agent: boolean, who: string | undefined): string {
+  return JSON.stringify([chat ?? "", agent, who ?? ""]);
+}
+
+function over_ceiling(s: Session, talk: boolean, turns = s.turns): boolean {
+  if (talk) {
+    return s.size > 0 && s.used >= Math.floor(s.size * 0.9);
+  }
+  const cap = Math.min(NORMAL_CAP, Math.floor((s.size || 1_000_000) * 0.5));
+  return turns >= MAX_TURNS || s.used > cap;
+}
 
 // Ki's MCP server, whose tools agy names mcp_ki_<name>
 const MCP = "ki";
@@ -931,7 +974,7 @@ export namespace Agy {
     const calls = path.join(home, "calls");
     for (const dir of fs.existsSync(calls) ? fs.readdirSync(calls) : []) {
       const pid = Number(dir.split("-")[0]);
-      if (!(pid > 0 && pid !== process.pid && Machine.alive(pid))) {
+      if (!LIVE_DIRS.has(dir) && !(pid > 0 && pid !== process.pid && Machine.alive(pid))) {
         fs.rmSync(path.join(calls, dir), { recursive: true, force: true });
       }
     }
@@ -1033,18 +1076,52 @@ export namespace Agy {
   // it's up, halt (going quiet, a stop) ends it
   export async function start(system: string, search: boolean, heard: (m: Msg) => void, say?: (text: string) => void, halt: Promise<never> = new Promise(() => {})): Promise<Session> {
     const bin = await Harness.bin("agy", say);
+    const name = process.pid + "-" + crypto.randomUUID();
+    const dir = path.join(Agy.home(), "calls", name);
+    LIVE_DIRS.add(name);
     Agy.clean();
-    const dir = path.join(Agy.home(), "calls", process.pid + "-" + crypto.randomUUID());
-    fs.mkdirSync(path.join(dir, ".agents", "agents"), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(dir, ".agents", "agents", AGENT + ".md"), Agy.agent(system, search));
-    const proc = Bun.spawn([bin, "acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry", "--agent", AGENT], { cwd: dir, env: Agy.env(), stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
-    const s: Session = { peer: json_rpc(proc, (m) => {
-      const u = get(m.params, "update");
-      if (get(u, "sessionUpdate") === "usage_update") {
-        s.size = Number(get(u, "size")) || s.size;
+    try {
+      fs.mkdirSync(path.join(dir, ".agents", "agents"), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(dir, ".agents", "agents", AGENT + ".md"), Agy.agent(system, search));
+    } catch (err) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      LIVE_DIRS.delete(name);
+      throw err;
+    }
+    let proc: Subprocess;
+    try {
+      proc = Bun.spawn([bin, "acp", "--process-per-session", "--dangerously-skip-permissions", "--disable-telemetry", "--agent", AGENT], { cwd: dir, env: Agy.env(), stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
+    } catch (err) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      LIVE_DIRS.delete(name);
+      throw err;
+    }
+    const s: Session = {
+      peer: json_rpc(proc, (m) => {
+        const u = get(m.params, "update");
+        if (get(u, "sessionUpdate") === "usage_update") {
+          s.size = Number(get(u, "size")) || s.size;
+          const used = get(u, "used");
+          if (typeof used === "number" && Number.isFinite(used) && used > 0) {
+            s.used = used;
+          }
+        }
+        s.heard(m);
+      }, (m) => Agy.answer(m), { jsonrpc: "2.0" }),
+      proc, id: "", dir, size: 0, models: null, tier: "", heard,
+      hand_key: "", media_seq: 0, used: 0, turns: 0, key: "", who: "", chat: "", at: 0,
+      busy: false, exited: false, closed: false, invalidated: false, idle: undefined,
+    };
+    LIVE_SESSIONS.add(s);
+    void proc.exited.then(() => {
+      s.exited = true;
+      if (s.who !== "" && POOL.get(s.who) === s && !s.busy) {
+        clearTimeout(s.idle);
+        s.idle = undefined;
+        POOL.delete(s.who);
+        void Agy.close(s);
       }
-      heard(m);
-    }, (m) => Agy.answer(m), { jsonrpc: "2.0" }), proc, id: "", dir, size: 0, models: null, tier: "" };
+    });
     try {
       await Promise.race([s.peer.call("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "ki", title: "Ki", version: VERSION } }), halt]);
       return s;
@@ -1072,7 +1149,7 @@ export namespace Agy {
     }
   }
 
-  export async function warm(server: string, signal: AbortSignal, halted: Promise<never>): Promise<void> {
+  export async function warm(server: string, signal: AbortSignal, halted: Promise<never>): Promise<string | null> {
     const stop = new AbortController();
     const on_abort = () => stop.abort();
     signal.addEventListener("abort", on_abort, { once: true });
@@ -1080,13 +1157,13 @@ export namespace Agy {
       stop.abort();
     }
     try {
-      const req = fetch(server + "?warm=1", {
+      const req = fetch(server + "?warm=1&prefix=mcp_" + MCP + "_", {
         method  : "POST",
         headers : { "content-type": "application/json" },
         body    : JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
         signal  : stop.signal,
-      }).then((r) => r.text()).catch(() => {});
-      await Promise.race([req, halted]);
+      }).then(async (r) => (r.ok ? String(Bun.hash(await r.text())) : null)).catch(() => null);
+      return await Promise.race([req, halted]);
     } finally {
       signal.removeEventListener("abort", on_abort);
       stop.abort();
@@ -1100,7 +1177,11 @@ export namespace Agy {
       const mcpServers = server === "" ? [] : [{ type: "http", name: MCP, url: server, headers: [] }];
       const meta = mcpServers.length > 0 ? { _meta: { antigravity: { eagerMcpServers: [MCP] } } } : {};
       const made = await Promise.race([s.peer.call<unknown>("session/new", { cwd: s.dir, mcpServers, ...meta }), halt ?? new Promise<never>(() => {})]);
-      Object.assign(s, { id: str(get(made, "sessionId")) ?? "", models: made, tier: text_of(get(get(get(get(made, "_meta"), "antigravity"), "tier"), "name")) });
+      const sid = str(get(made, "sessionId")) ?? "";
+      Object.assign(s, { id: sid, models: made, tier: text_of(get(get(get(get(made, "_meta"), "antigravity"), "tier"), "name")), hand_key: verify ?? "" });
+      if (sid !== "") {
+        LIVE_IDS.add(sid);
+      }
       if (server !== "" && verify !== undefined && PRELOADED.get(verify)?.listed !== true) {
         throw new Preload("Antigravity CLI did not attach Ki's MCP server during session/new");
       }
@@ -1111,23 +1192,18 @@ export namespace Agy {
     }
   }
 
-  // the session closed, agy ended (killed, if it won't end), and what it
-  // kept of the session deleted, with the logs and other leavings of its
-  // runs a day old
-  export async function close(s: Session): Promise<void> {
+  export function remove_files(s: Session): void {
     if (s.id !== "") {
-      await Promise.race([s.peer.call("session/close", { sessionId: s.id }).catch(() => {}), Bun.sleep(5e3)]);
+      LIVE_IDS.delete(s.id);
     }
-    s.proc.kill();
-    if (!await Promise.race([s.proc.exited.then(() => true), Bun.sleep(5e3).then(() => false)])) {
-      s.proc.kill("SIGKILL");
-      await Promise.race([s.proc.exited, Bun.sleep(5e3)]);
-    }
-    await Promise.race([s.peer.exited, Bun.sleep(5e3)]);
     const state = path.join(Agy.home(), ".gemini", "antigravity-cli");
+    const kept = [...LIVE_IDS];
     for (const sub of ["conversations", "brain", "implicit", "log", "crashes"]) {
       const at = path.join(state, sub);
       for (const f of fs.existsSync(at) ? fs.readdirSync(at) : []) {
+        if (kept.some((id) => f.startsWith(id))) {
+          continue;
+        }
         const old = (fs.statSync(path.join(at, f), { throwIfNoEntry: false })?.mtimeMs ?? Infinity) < Date.now() - OLD;
         if ((s.id !== "" && f.startsWith(s.id)) || old) {
           fs.rmSync(path.join(at, f), { recursive: true, force: true });
@@ -1135,6 +1211,93 @@ export namespace Agy {
       }
     }
     fs.rmSync(s.dir, { recursive: true, force: true });
+    LIVE_DIRS.delete(path.basename(s.dir));
+  }
+
+  // the session closed, agy ended (killed, if it won't end), and what it
+  // kept of the session deleted, with the logs and other leavings of its
+  // runs a day old
+  export async function close(s: Session): Promise<void> {
+    if (s.closed) {
+      return;
+    }
+    s.closed = true;
+    clearTimeout(s.idle);
+    s.idle = undefined;
+    if (s.who !== "" && POOL.get(s.who) === s) {
+      POOL.delete(s.who);
+    }
+    LIVE_SESSIONS.delete(s);
+    if (s.id !== "" && !s.exited) {
+      await Promise.race([s.peer.call("session/close", { sessionId: s.id }).catch(() => {}), Bun.sleep(5e3)]);
+    }
+    if (!s.exited) {
+      try {
+        s.proc.kill();
+      } catch {}
+      if (!await Promise.race([s.proc.exited.then(() => true), Bun.sleep(5e3).then(() => false)])) {
+        try {
+          s.proc.kill("SIGKILL");
+        } catch {}
+        await Promise.race([s.proc.exited, Bun.sleep(5e3)]);
+      }
+    }
+    await Promise.race([s.peer.exited, Bun.sleep(5e3)]);
+    Agy.remove_files(s);
+  }
+
+  export function drop(chat: string | undefined, agent: boolean, who: string | undefined): void {
+    if (who === undefined || who === "") {
+      return;
+    }
+    const id = pool_who(chat, agent, who);
+    const cached = POOL.get(id);
+    if (cached !== undefined && !cached.busy) {
+      POOL.delete(id);
+      clearTimeout(cached.idle);
+      cached.idle = undefined;
+      void Agy.close(cached);
+    }
+    for (const s of LIVE_SESSIONS) {
+      if (s.who === id && s.busy) {
+        s.invalidated = true;
+      }
+    }
+  }
+
+  export function drop_chat(chat: string): void {
+    for (const [id, s] of [...POOL]) {
+      if (s.chat === chat && !s.busy) {
+        POOL.delete(id);
+        clearTimeout(s.idle);
+        s.idle = undefined;
+        void Agy.close(s);
+      }
+    }
+    for (const s of LIVE_SESSIONS) {
+      if (s.chat === chat && s.busy) {
+        s.invalidated = true;
+      }
+    }
+  }
+
+  export function close_all(): void {
+    for (const s of [...LIVE_SESSIONS]) {
+      if (s.closed) {
+        continue;
+      }
+      s.closed = true;
+      clearTimeout(s.idle);
+      s.idle = undefined;
+      if (s.who !== "" && POOL.get(s.who) === s) {
+        POOL.delete(s.who);
+      }
+      LIVE_SESSIONS.delete(s);
+      try {
+        s.proc.kill("SIGKILL");
+      } catch {}
+      Agy.remove_files(s);
+    }
   }
 
   // agy asks Ki for no permission (--dangerously-skip-permissions) and may
@@ -1199,17 +1362,22 @@ export namespace Agy {
     const say = await AskAI.steered(ask);
     const keep = (b: Block) => b.text !== "" || (b.imgs?.length ?? 0) > 0 || (b.media?.length ?? 0) > 0;
     const base = ask.blocks.filter(keep);
-    const extra_init = [...(ask.handoff ?? []), ...(say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs, ...(say.media === undefined ? {} : { media: say.media }) }])].filter(keep);
+    const start_extra: Block[] = (say === null ? [] : [{ text: say.text, mark: false, imgs: say.imgs, ...(say.media === undefined ? {} : { media: say.media }) }]).filter(keep);
     let ended_ok = false;
     let fail_why = "";
     let preload_retried = false;
+    let stale_retried = false;
     try {
       for (;;) {
         if (signal.aborted) {
           return {};
         }
-        const extra = [...extra_init, ...AskAI.handoff(done, started).filter(keep)];
-        const got = await Agy.call(ask, base, extra, emit, push_seen, log, signal, acted, () => (seen = []), steered);
+        const handoff_blocks = [...(ask.handoff ?? []), ...AskAI.handoff(done, started)].filter(keep);
+        const got = await Agy.call(ask, base, handoff_blocks, start_extra, emit, push_seen, log, signal, acted, () => (seen = []), steered);
+        if (got.stale === true && !stale_retried && !acted.v && !signal.aborted) {
+          stale_retried = true;
+          continue;
+        }
         if (got.preload === true && !preload_retried && !acted.v && !signal.aborted) {
           preload_retried = true;
           continue;
@@ -1248,7 +1416,7 @@ export namespace Agy {
   // one session: Ki's view as its prompt, at the model and thinking level
   // picked; quiet too long (Ki's tools running aside) or stopped, at any
   // step from agy's start on, it ends
-  export async function call(ask: Ask, blocks: Block[], extra: Block[], emit: Emit, push_seen: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string }; preload?: boolean }> {
+  export async function call(ask: Ask, blocks: Block[], handoff_blocks: Block[], start_extra: Block[], emit: Emit, push_seen: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string }; preload?: boolean; stale?: boolean }> {
     const start_at = ask.context?.at() ?? 0;
     const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, link: link_filter(), raw_len: 0, raw_trim: 0, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, handed: new Map() };
     let timer: Timer | undefined;
@@ -1284,22 +1452,55 @@ export namespace Agy {
     const modalities = Agy.modalities(ask.model);
     const accept = agy_media(modalities).map((s) => s.type);
     const eligible = (m: Media) => m.missing !== true && media_resolve(m.type, accept) !== undefined;
-    const max = Math.max(0, blocks.length - 1);
-    const img = blocks.findIndex((b) => (b.imgs?.length ?? 0) > 0 || (b.media ?? []).some(eligible));
-    const split = img < 0 ? max : Math.min(img, max);
-    const prefix = blocks.slice(0, split).map((b) => b.text).join("");
-    const tail = [...blocks.slice(split), ...extra];
-    const system = prefix === "" ? OpenAI.system(ask) : OpenAI.system(ask) + "\n\n" + prefix;
-    let media_seq = 0;
-    const next_id = () => "m" + (++media_seq);
-    const init_encoded = await Agy.encode(tail, modalities, next_id, "prompt", signal);
-    const key = crypto.randomUUID();
+    const keep = (b: Block) => b.text !== "" || (b.imgs?.length ?? 0) > 0 || (b.media?.length ?? 0) > 0;
+    const poolable = ask.who !== undefined && ask.who !== "" && !is_compactor(ask.who) && ask.server !== "" && ask.warm !== undefined;
+    const pool_id = poolable ? pool_who(ask.chat, ask.agent === true, ask.who) : null;
+    let key = "";
     let s: Session | null = null;
-    try {
-      if (ask.server !== "") {
-        await Agy.warm(ask.server, signal, halted);
-        PRELOADED.set(key, { route: new URL(ask.server).pathname, listed: false });
+    let reused = false;
+    let parked = false;
+    let media_seq = 0;
+    const next_id = () => {
+      media_seq += 1;
+      if (s !== null) {
+        s.media_seq = media_seq;
       }
+      return "m" + media_seq;
+    };
+    try {
+      const tools_sig = ask.server !== "" ? await Agy.warm(ask.server, signal, halted) : null;
+      const session_key = poolable && pool_id !== null && tools_sig !== null && ask.warm !== undefined
+        ? JSON.stringify([pool_id, ask.model, ask.effort, ask.searches, ask.server, ask.minds === true, ask.talk === true, OpenAI.system(ask), ask.warm.env, tools_sig])
+        : null;
+      if (pool_id !== null) {
+        const cached = POOL.get(pool_id);
+        if (cached !== undefined && !cached.busy) {
+          const can_reuse = !cached.exited
+            && !cached.invalidated
+            && cached.proc.exitCode === null
+            && cached.proc.signalCode === null
+            && handoff_blocks.length === 0
+            && ask.warm?.clean === true
+            && session_key !== null
+            && cached.key === session_key
+            && ask.warm.from === cached.at
+            && !over_ceiling(cached, ask.talk === true);
+          POOL.delete(pool_id);
+          clearTimeout(cached.idle);
+          cached.idle = undefined;
+          if (can_reuse) {
+            cached.busy = true;
+            s = cached;
+            reused = true;
+            media_seq = cached.media_seq;
+            key = cached.hand_key;
+          } else {
+            void Agy.close(cached);
+          }
+        }
+      }
+      const work_blocks = blocks.filter((b) => b.dynamic === true && b.text !== "");
+      const static_blocks = blocks.filter((b) => b.dynamic !== true);
       const handle_update = (m: Msg) => {
         if (closed || why !== null || signal.aborted) {
           return;
@@ -1346,14 +1547,40 @@ export namespace Agy {
         }
         handle_update(m);
       };
-      s = await Agy.open(system, ask.server === "" ? "" : Agy.mcp(ask.server, key, ask.model), ask.searches, on_msg, undefined, halted, ask.server === "" ? undefined : key);
+      let init_encoded: Awaited<ReturnType<typeof Agy.encode>>;
+      if (reused && s !== null) {
+        const delta_blocks = [...work_blocks, ...(ask.warm?.delta ?? []), ...start_extra].filter(keep);
+        init_encoded = await Agy.encode(delta_blocks, modalities, next_id, "prompt", signal);
+        s.heard = on_msg;
+      } else {
+        const max = Math.max(0, static_blocks.length - 1);
+        const img = static_blocks.findIndex((b) => (b.imgs?.length ?? 0) > 0 || (b.media ?? []).some(eligible));
+        const split = img < 0 ? max : Math.min(img, max);
+        const prefix = static_blocks.slice(0, split).map((b) => b.text).join("");
+        const rest = static_blocks.slice(split);
+        const tail = rest.length > 0
+          ? [...rest.slice(0, -1), ...work_blocks, rest[rest.length - 1], ...handoff_blocks, ...start_extra]
+          : [...work_blocks, ...handoff_blocks, ...start_extra];
+        const system = prefix === "" ? OpenAI.system(ask) : OpenAI.system(ask) + "\n\n" + prefix;
+        init_encoded = await Agy.encode(tail, modalities, next_id, "prompt", signal);
+        key = crypto.randomUUID();
+        if (ask.server !== "") {
+          PRELOADED.set(key, { route: new URL(ask.server).pathname, listed: false });
+        }
+        s = await Agy.open(system, ask.server === "" ? "" : Agy.mcp(ask.server, key, ask.model), ask.searches, on_msg, undefined, halted, ask.server === "" ? undefined : key);
+        s.media_seq = media_seq;
+        s.chat = ask.chat ?? "";
+        s.who = pool_id ?? "";
+        s.busy = true;
+        const opened = s;
+        const set = (configId: string, value: string) => Promise.race([opened.peer.call<unknown>("session/set_config_option", { sessionId: opened.id, configId, value }), halted]);
+        const options = await set("model", ask.model);
+        if (ask.effort !== "") {
+          await set("thought_level", Agy.level(options, ask.effort));
+        }
+      }
       const id = s.id;
       const peer = s.peer;
-      const set = (configId: string, value: string) => Promise.race([peer.call<unknown>("session/set_config_option", { sessionId: id, configId, value }), halted]);
-      const options = await set("model", ask.model);
-      if (ask.effort !== "") {
-        await set("thought_level", Agy.level(options, ask.effort));
-      }
       t.prompting = true;
       let seq = 0;
       const active = new Set<Promise<unknown>>();
@@ -1538,9 +1765,52 @@ export namespace Agy {
           Agy.filter_links(t, held);
         }
         Agy.flush_links(t);
+        const had_open_tools = t.tools.size > 0;
         Agy.close_tools(t, "tool call did not complete before turn ended");
         Agy.flush_mind(t);
         Agy.flush(t);
+        if (
+          pool_id !== null
+          && session_key !== null
+          && ask.warm !== undefined
+          && !had_open_tools
+          && !signal.aborted
+          && why === null
+          && s.id !== ""
+          && !s.exited
+          && !s.invalidated
+          && s.proc.exitCode === null
+          && s.proc.signalCode === null
+          && !over_ceiling(s, ask.talk === true, s.turns + 1)
+        ) {
+          await ask.warm.drain();
+          if (!signal.aborted && why === null && !s.exited && !s.invalidated && s.proc.exitCode === null && s.proc.signalCode === null) {
+            s.heard = () => {};
+            s.turns += 1;
+            s.key = session_key;
+            s.who = pool_id;
+            s.chat = ask.chat ?? "";
+            s.at = ask.warm.at();
+            s.busy = false;
+            const prev = POOL.get(pool_id);
+            if (prev !== undefined && prev !== s) {
+              clearTimeout(prev.idle);
+              prev.idle = undefined;
+              POOL.delete(pool_id);
+              void Agy.close(prev);
+            }
+            const parked_s = s;
+            parked_s.idle = setTimeout(() => {
+              if (POOL.get(pool_id) === parked_s && !parked_s.busy) {
+                POOL.delete(pool_id);
+                void Agy.close(parked_s);
+              }
+            }, IDLE_EVICT);
+            parked_s.idle.unref();
+            POOL.set(pool_id, parked_s);
+            parked = true;
+          }
+        }
         return { ok: true, text: t.replies.join("\n\n") };
       }
       return stopped === "cancelled" && (why === "stop" || signal.aborted) ? {} : { text: "Antigravity CLI stopped: " + text_of(stopped, "no reason given"), why: "stopReason " + text_of(stopped), stop: "down" };
@@ -1551,10 +1821,15 @@ export namespace Agy {
       if (why === "quiet") {
         return { text: t.spoke ? BUSY : "Antigravity CLI gave no word in " + FIRST / 60e3 + " minutes: Ki's agent file may name a tool it doesn't have", why: "agy was quiet", stop: "down", off: true };
       }
+      if (reused && err instanceof Gone && !t.spoke && !t.acted.v && !signal.aborted) {
+        return { stale: true };
+      }
       return Agy.failed(ask, err);
     } finally {
-      PRELOADED.delete(key);
-      HOOKS.delete(key);
+      if (key !== "") {
+        PRELOADED.delete(key);
+        HOOKS.delete(key);
+      }
       closed = true;
       t.prompting = false;
       await wait_commit();
@@ -1574,7 +1849,7 @@ export namespace Agy {
       Agy.flush_links(t);
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
-      if (s !== null) {
+      if (s !== null && !parked) {
         await Agy.close(s);
       }
     }

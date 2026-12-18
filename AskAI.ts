@@ -25,7 +25,16 @@ export type Say = { text: string; imgs: Img[]; media?: Media[] };
 // a message with who sent it, as the prompts name them (prompts/prompt.md)
 export type Said = Say & { from: string };
 
-export type Block = { text: string; mark: boolean; imgs?: Img[]; media?: Media[]; past?: boolean };
+export type Block = { text: string; mark: boolean; imgs?: Img[]; media?: Media[]; past?: boolean; dynamic?: true };
+
+export type Warm = {
+  env   : string[];
+  delta : Block[];
+  from  : number;
+  at    : () => number;
+  drain : () => Promise<void>;
+  clean : boolean;
+};
 
 type Context = {
   at    : () => number;
@@ -60,6 +69,7 @@ export type Ask = Pick & {
   limits?   : number;
   who?      : string;
   chat?     : string;
+  warm?     : Warm;
   // ask for the model's reasoning text, to show it (Show thinking as the
   // run starts); else the model reasons all the same, its text left out
   minds?    : boolean;
@@ -385,6 +395,9 @@ export namespace AskAI {
 
   export function start(ask: Ask, on: (ev: Event) => void): Try {
     try {
+      if (ask.vendor !== "google-sub" && ask.who !== undefined) {
+        Agy.drop(ask.chat, ask.agent === true, ask.who);
+      }
       if (ask.model === "") {
         const why = is_compactor(ask.who) && config.COMPACTOR_WHY !== null ? config.COMPACTOR_WHY : "No model is offered here: add one in Settings, under Models";
         throw new Error(why);
