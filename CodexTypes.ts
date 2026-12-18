@@ -1,4 +1,4 @@
-// Codex 0.178.0's app server protocol, the types Codex.ts uses: made by release/harnesses.js from `codex app-server generate-ts --experimental`
+// Codex 0.179.0's app server protocol, the types Codex.ts uses: made by release/harnesses.js from `codex app-server generate-ts --experimental`
 export type ClientInfo = { name: string, title: string | null, version: string, };
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 export type InitializeCapabilities = {
@@ -58,7 +58,8 @@ threadSource?: ThreadSource | null,
 projectId?: string | null,
 daybreakEnabled?: boolean | null,
 daybreakProgramPropagationEnrolled?: boolean | null,
-environments?: Array<TurnEnvironmentParams> | null, dynamicTools?: Array<DynamicToolSpec> | null,
+environments?: Array<TurnEnvironmentParams> | null,
+isolatedDynamicTools?: boolean, dynamicTools?: Array<DynamicToolSpec> | null,
 selectedCapabilityRoots?: Array<SelectedCapabilityRoot> | null,
 mockExperimentalField?: string | null,
 experimentalRawEvents?: boolean, };
@@ -221,7 +222,8 @@ name: string | null,
 daybreakEnabled: boolean | null,
 daybreakProgramPropagationEnrolled: boolean | null,
 turns: Array<Turn>, };
-export type ThreadStartResponse = { thread: Thread, model: string, modelProvider: string, serviceTier: string | null,
+export type ThreadStartResponse = {
+isolatedDynamicTools?: boolean, thread: Thread, model: string, modelProvider: string, serviceTier: string | null,
 disabledPluginIds: Array<string>, cwd: AbsolutePathBuf,
 runtimeWorkspaceRoots: Array<AbsolutePathBuf>,
 instructionSources: Array<LegacyAppPathString>, approvalPolicy: AskForApproval,

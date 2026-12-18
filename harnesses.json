@@ -1,247 +1,247 @@
 {
   "claude": {
-    "version": "2.1.348",
+    "version": "2.1.352",
     "files": {
       "linux-x64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/linux-x64/claude.zst",
-          "sha256": "c6fed7cb54db2fa631dda18c49fafbbc0bac80aaec97393d909357e9879c03f9",
-          "out": "4b9d91c439fe61367d06c797a894a59838b82b8b381425660361cf04cfcc5257"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.352/linux-x64/claude.zst",
+          "sha256": "300b913d935ff95808859086b1e9c5649cc1218ff62ec6922085f005719eb5db",
+          "out": "8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa"
         }
       ],
       "linux-arm64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/linux-arm64/claude.zst",
-          "sha256": "becd4eb79e3cf65d577c91cab45a61a590cccee9a3f3b8ca347abaea1a3fb6d2",
-          "out": "e39ac5dcb574a0bb2055c2e1b192f9ec81e4a2b9d42fd07e7fa119d04f06f8ee"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.352/linux-arm64/claude.zst",
+          "sha256": "1f3b1201fc96e87f68cb2653db49673242c8b1035b24847db9e0db0354316a2b",
+          "out": "c8cb45c2b0d99c8ff8c8d5c82bee3164a367da500de74635afb656278edf8588"
         }
       ],
       "linux-x64-musl": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/linux-x64-musl/claude.zst",
-          "sha256": "171aa6f862a56c0c895f3071e7d64d82894ab681a3e279b72c41cc85de88c3c0",
-          "out": "2d9b5290f3441c2d61791f203172c5691ab391b4b588feb3d41013863ab17351"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.352/linux-x64-musl/claude.zst",
+          "sha256": "133dc58f8d6c39185f0af661864c22aa0d473fca75fd67a3bf7138ef3511099c",
+          "out": "ab4bf3550a626975d2460a1f779ab86458cb953de7c54e7450af44dee4c5cfcb"
         }
       ],
       "linux-arm64-musl": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/linux-arm64-musl/claude.zst",
-          "sha256": "962a0bc75c68d0793ecf3483d7db544ace93f3984833d96ef9d07ea0e811a758",
-          "out": "cfbf983bece13475be52ac7867791a56a9c7f501f2b64f2bfab8f3a6fc461e73"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.352/linux-arm64-musl/claude.zst",
+          "sha256": "d224d6500c44b66e34b71734a03d51dee8e9b643c7588221cc5bf9ace20c6fd1",
+          "out": "25faf184d030daada8f53e358b7d54f6b1f57a2e0937d8d7f1423c9213caede4"
         }
       ],
       "darwin-x64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/darwin-x64/claude.zst",
-          "sha256": "a799966f5456222d83f5e01946d69cb2267deef96525d50c0d2cd452f3995c86",
-          "out": "45ed6967930db0554af970dd7685b489b8e3462bc819a1191a60efa050c495d9"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.352/darwin-x64/claude.zst",
+          "sha256": "5d8631896564231d878d7447690e082ce2bb88c98df8f66e3ecf5c780b9e13c0",
+          "out": "172c1ec0299008064dc4247800cdfa93099a24d820832b159ca30295f8e4bdc0"
         }
       ],
       "darwin-arm64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/darwin-arm64/claude.zst",
-          "sha256": "06e23f44928497e18570fab70873ab4f52f3ff7344cc3f19002d18dfac319b8c",
-          "out": "a95db1e78c6bc8c8554f5b88f3db8876b0990f60947bfc394bfd6aab237dedfc"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.352/darwin-arm64/claude.zst",
+          "sha256": "04078d14d71f7b91cac2d3b219c3b0cb2cb0e43e28e720d0655a689bd1b31a70",
+          "out": "366bea1a9845844a54b928f99fb746a1c1924c3eaceac684b9f601e7a65d5148"
         }
       ],
       "win32-x64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/win32-x64/claude.exe.zst",
-          "sha256": "da2f123c7c617fe010bba5a78a0e37301b5616429e8e0ebca85a00dd54381d41",
-          "out": "1884bd6f1669c573bb158d6ccb9561fbd0f041f24eb67fa0897cca8c02c8c3fa"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.352/win32-x64/claude.exe.zst",
+          "sha256": "5edfc5887702be4cb7896be314422926166aeff9ed65e49d45204c9a237e1f48",
+          "out": "4302cbd6697cfa9e0d91c268092968c0b1b0b4e4a3865000d87e0d8c8381a7e7"
         }
       ],
       "win32-arm64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.348/win32-arm64/claude.exe.zst",
-          "sha256": "30ed6effd2a155566066408f1d19213f65ac9c5a60d47ca91c7e1e976df81f22",
-          "out": "5aaf8838b2ac19bc2e09c11d82693e639b7256291fe7b8862d74fc2f3cdb345f"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.352/win32-arm64/claude.exe.zst",
+          "sha256": "b73e51cd9b707366d4d278826841b023af6a372aec0bb530f17ca90577c288f7",
+          "out": "5ef1ffd5b1f2db85d5e26724dfc2e931635e8c28be4782b21c3279ffe89f5a14"
         }
       ]
     }
   },
   "codex": {
-    "version": "0.178.0",
+    "version": "0.179.0",
     "files": {
       "linux-x64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-x86_64-unknown-linux-musl.zst",
-          "sha256": "cfa68af54749c63fab0063a5872cd1f2b58e556865539a5078666f9ac701a413",
-          "out": "e2f4b89238a89ef6ee6f9bf2ee2c03e3b60ed3a03d0c8e0144db9c40c3171503",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-x86_64-unknown-linux-musl.sigstore"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-x86_64-unknown-linux-musl.zst",
+          "sha256": "70e95cfce9d0a6807bfb30b165a84e4c710de6ef50f3d40f512f490ca95408e2",
+          "out": "fc4a57381c4b2b43cc8abb406bddd29e3498d2e4f9d8b5346b0e0bd8ad6dbbf3",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-x86_64-unknown-linux-musl.sigstore"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-x86_64-unknown-linux-musl.zst",
-          "sha256": "b9157f165e4cee652886fb9030db9995d7f512d7857f785ec03697ee7efb5636",
-          "out": "306aa18f40b8c03bf9198300eba0bc9f19c59db4303c68a469dfe4fcf4541f31",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-x86_64-unknown-linux-musl.sigstore",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-x86_64-unknown-linux-musl.zst",
+          "sha256": "1ea12a7def624b75325d7d9cb5daffbfe0476780205071b0d1159d8338c19227",
+          "out": "f7d8d2508f4c757b712ba736579b95d3249b602245136760cd95770cd21d9fec",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-x86_64-unknown-linux-musl.sigstore",
           "as": "codex-code-mode-host"
         }
       ],
       "linux-arm64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-aarch64-unknown-linux-musl.zst",
-          "sha256": "2c5b5cf46a82b9da4442680e2f03133ee7bd888401860dddfd9336354697b827",
-          "out": "1b67890c7141e7d976f355c9fcf7900a573a7d1c97669098c98e150a810e40aa",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-aarch64-unknown-linux-musl.sigstore"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-aarch64-unknown-linux-musl.zst",
+          "sha256": "ad49ad609b5f58befd540febe695b8248689d9505a9702c661919a42dd532af0",
+          "out": "36ad23715f073b10e8f94a232cf2f87209ed561e8900e9107b2887026961ff12",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-aarch64-unknown-linux-musl.sigstore"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-aarch64-unknown-linux-musl.zst",
-          "sha256": "dd8f992ca9e50704f7086ad530d5cc138c884113ee43bd45060658f11e55cfb1",
-          "out": "0773310dbad6a13077377004ce94bef1d9861ea27b4bb4b94cd9bb9c0fed6fa8",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-aarch64-unknown-linux-musl.sigstore",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-aarch64-unknown-linux-musl.zst",
+          "sha256": "f73a681bd7af079696b8684728d659d7159e4be003b71e24200ad29ec8633e80",
+          "out": "daaa67b565c1e8480b94f6f23565c1d7e4cb349f11cb8f63fff37f8cee8e6e84",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-aarch64-unknown-linux-musl.sigstore",
           "as": "codex-code-mode-host"
         }
       ],
       "linux-x64-musl": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-x86_64-unknown-linux-musl.zst",
-          "sha256": "cfa68af54749c63fab0063a5872cd1f2b58e556865539a5078666f9ac701a413",
-          "out": "e2f4b89238a89ef6ee6f9bf2ee2c03e3b60ed3a03d0c8e0144db9c40c3171503",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-x86_64-unknown-linux-musl.sigstore"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-x86_64-unknown-linux-musl.zst",
+          "sha256": "70e95cfce9d0a6807bfb30b165a84e4c710de6ef50f3d40f512f490ca95408e2",
+          "out": "fc4a57381c4b2b43cc8abb406bddd29e3498d2e4f9d8b5346b0e0bd8ad6dbbf3",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-x86_64-unknown-linux-musl.sigstore"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-x86_64-unknown-linux-musl.zst",
-          "sha256": "b9157f165e4cee652886fb9030db9995d7f512d7857f785ec03697ee7efb5636",
-          "out": "306aa18f40b8c03bf9198300eba0bc9f19c59db4303c68a469dfe4fcf4541f31",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-x86_64-unknown-linux-musl.sigstore",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-x86_64-unknown-linux-musl.zst",
+          "sha256": "1ea12a7def624b75325d7d9cb5daffbfe0476780205071b0d1159d8338c19227",
+          "out": "f7d8d2508f4c757b712ba736579b95d3249b602245136760cd95770cd21d9fec",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-x86_64-unknown-linux-musl.sigstore",
           "as": "codex-code-mode-host"
         }
       ],
       "linux-arm64-musl": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-aarch64-unknown-linux-musl.zst",
-          "sha256": "2c5b5cf46a82b9da4442680e2f03133ee7bd888401860dddfd9336354697b827",
-          "out": "1b67890c7141e7d976f355c9fcf7900a573a7d1c97669098c98e150a810e40aa",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-aarch64-unknown-linux-musl.sigstore"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-aarch64-unknown-linux-musl.zst",
+          "sha256": "ad49ad609b5f58befd540febe695b8248689d9505a9702c661919a42dd532af0",
+          "out": "36ad23715f073b10e8f94a232cf2f87209ed561e8900e9107b2887026961ff12",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-aarch64-unknown-linux-musl.sigstore"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-aarch64-unknown-linux-musl.zst",
-          "sha256": "dd8f992ca9e50704f7086ad530d5cc138c884113ee43bd45060658f11e55cfb1",
-          "out": "0773310dbad6a13077377004ce94bef1d9861ea27b4bb4b94cd9bb9c0fed6fa8",
-          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-aarch64-unknown-linux-musl.sigstore",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-aarch64-unknown-linux-musl.zst",
+          "sha256": "f73a681bd7af079696b8684728d659d7159e4be003b71e24200ad29ec8633e80",
+          "out": "daaa67b565c1e8480b94f6f23565c1d7e4cb349f11cb8f63fff37f8cee8e6e84",
+          "sigstore": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-aarch64-unknown-linux-musl.sigstore",
           "as": "codex-code-mode-host"
         }
       ],
       "darwin-x64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-x86_64-apple-darwin.zst",
-          "sha256": "d802fdf8acfa9bdfb68b52cd786e0b4ce9f68886fe985a2d53f2cbde3f5b5acc",
-          "out": "89f6b0c09bf637f6ddc2f1a64f2ac62d28eed55dd3b0c67ebc7aa859738197c8"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-x86_64-apple-darwin.zst",
+          "sha256": "46eb64607559cd69b9e2a4bbcdcef2616efd8aa12e03b0df11171545725efbb6",
+          "out": "65207af13e07a22152521673a562d15f822f0d1bc878c9900587f1a1abf252fe"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-x86_64-apple-darwin.zst",
-          "sha256": "84a9c9b9d2fb4967f7e8021843856dd7c339056dff39916cdd62be52bb5c8b2d",
-          "out": "94172f0e01acb246e85108651dbfc929f975a39e973a8bce18bb8790dfd3a952",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-x86_64-apple-darwin.zst",
+          "sha256": "01f91ce81e163d18fe3b451ced1cdbf9e683a6e30d6f663aa8981581aad36c99",
+          "out": "f8f8c538e8313af9db7c3957c24e0944ba393f961e011e61db2f7f8338d9bf0e",
           "as": "codex-code-mode-host"
         }
       ],
       "darwin-arm64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-aarch64-apple-darwin.zst",
-          "sha256": "d41cd9537ea0d4a44e2d82218d5124e6c8a839926450c815031ba992179cebe0",
-          "out": "ae0027678cf4826db96acec59acb31ecb2cb17aa20c574480cef985aa02a4c4d"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-aarch64-apple-darwin.zst",
+          "sha256": "20f95c3fd82eddcaa89dd3f315369dfc38fc2b39168d600031922dd2b7d215b8",
+          "out": "bdee884d9c391655f9b85034bf39774fe6abcdeb1ad2dc4d47a08524dcd13ef0"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-aarch64-apple-darwin.zst",
-          "sha256": "a1c85d98be9bcabe23e741ef73d6fb345ddcfa86363601bc2c07401d8db7e625",
-          "out": "80f713bb5e37e794bc2bc9cb3cc33c0919925d76cd745f8911de59d99582d6ff",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-aarch64-apple-darwin.zst",
+          "sha256": "1c393ef1dfa887669569e1b1718fac1c71a7d88e28c3b502062077e26d238d84",
+          "out": "688664cd7a94fd10e14f5620356fef2114141ddd419e0da50c7d6aacffd332cf",
           "as": "codex-code-mode-host"
         }
       ],
       "win32-x64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-x86_64-pc-windows-msvc.exe.zst",
-          "sha256": "d6b394ea47955a4797538eb5b1254eca22aaac51e300b991e8f4bdc944a2d802",
-          "out": "688b4328e649dd6885f31b16161bde27a26e0a58f4a992d0a696962c2b526c99"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-x86_64-pc-windows-msvc.exe.zst",
+          "sha256": "899aee261bab474be554e654b8ba1d991aba5f618437d69c426a40ad9588a572",
+          "out": "0b2fff4f7251cd133b451c667fe49f8e60d3d3f5f5b0b7493f128fa4869f68a1"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-x86_64-pc-windows-msvc.exe.zst",
-          "sha256": "697ea2fa559baf4c6d823fa8d5f5d5668c97afe13fe3ff690107da93c8ecff41",
-          "out": "47b2245aaa9355e89bd28c80d26b0039b5b34a5631385fecff5aba0cb6100af2",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-x86_64-pc-windows-msvc.exe.zst",
+          "sha256": "6a8fa15040cb4c8c1b407fcd8661608f59e89f43254057dfe38579155b476958",
+          "out": "99dda69333934211bbe36af14bd281dfd9627f82926bb383dd48d40758217cfa",
           "as": "codex-code-mode-host"
         }
       ],
       "win32-arm64": [
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-app-server-aarch64-pc-windows-msvc.exe.zst",
-          "sha256": "e4626726c1fe72813c36368a03082f52d440fbca4ba385b6ac5d99cc7e5bd09f",
-          "out": "0074c474cd4f0089c49a86be732a98a8d508acc8ad93cabffcdc5caf514745a3"
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-aarch64-pc-windows-msvc.exe.zst",
+          "sha256": "0b6ba35a2f2b2b37212de1bfe011afeef9b91674b99989d0a68f97b6a13318d2",
+          "out": "c1c479c9fe29ca4012ce49cfe90da6e1d0bb234de2d43d9758858f966b4ea358"
         },
         {
-          "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-code-mode-host-aarch64-pc-windows-msvc.exe.zst",
-          "sha256": "019edb6bc43df7c236cdac9bcd6069affb6481651fcb4068fa04e67188583a78",
-          "out": "b85ee6fc487ca20af41b7094114717aeb654530c8d59d7f847f99470bb58d81e",
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-code-mode-host-aarch64-pc-windows-msvc.exe.zst",
+          "sha256": "9188a8dc16199e89b8f717538e11181d213aef454ff2d4451223227b11cbe174",
+          "out": "8b8ddb7e6cb568dfa9933e60a8bc58c9455ede40df0c6839f9cc46741b7e23c4",
           "as": "codex-code-mode-host"
         }
       ]
     }
   },
   "agy": {
-    "version": "1.5.32",
+    "version": "1.6.0",
     "files": {
       "linux-x64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/linux-x64/cli_linux_x64.tar.gz",
-          "sha256": "e27ebe5049e0dd31d5d7340ac02375e15cacc892e879050343ad2446ffb35a5b",
-          "sha512": "f6ad9a71eaedf44327e9923336b5997566d2c42a960871b7dc900b38fd6a8087b37f5d2a69d155ef885292c76de655cd70d0c4c29c9e0f5592bb7f6895125545",
-          "out": "810cd92324540c2299b72c291ff4fb10c2f688aa7cfbd4291be5ec030aec41a0"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-6289397793030144/linux-x64/cli_linux_x64.tar.gz",
+          "sha256": "fa87f972d284c69cc2dad2ed3f080c7a3ef2293ab49798ac6f338acd7db8b4c6",
+          "sha512": "213ec4765c6d34a570a65755ab67ffb3f64888be7481e2359873aaaa828a99bda23e8b982375a560d05026b52fa12a4750e791b129b78659a35a4fc0669ca843",
+          "out": "46f8a7a8ecf450c1beab8af0efc0de1093f910f87eb057f650952a74ded674df"
         }
       ],
       "linux-arm64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/linux-arm/cli_linux_arm64.tar.gz",
-          "sha256": "81645d3773b58e47a172b714110cc86ac98ff3533d60bd6169b736234817fa32",
-          "sha512": "b70c88fcc428517080a2b3978b517a85bcbded6ce90d72feb7b377ee3561536fcb58a18e4a250cc853ca2ee06a338a592541c940ae51c905bf6beec41232ee16",
-          "out": "b84d0e9ee83d50bb920e4d8358f5027c765229cdf35b52374bb53b736af114fe"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-6289397793030144/linux-arm/cli_linux_arm64.tar.gz",
+          "sha256": "b638ca47e4d6accf481455061cd8108daea8b89ac92f76594aa06ded6a3b4ae8",
+          "sha512": "ca6f71b519e4d00c010dc15895c49eddf51cd7701cd2a8c2629b2fa29d5e5f383600988d18f240531cf4318561315e2f133e51cb92d6e7b28043a152de8a4564",
+          "out": "12ee72800aa6af34334db51f37603a50f4b04c009bb62b1933115978938695ae"
         }
       ],
       "linux-x64-musl": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/linux-x64-musl/cli_linux_x64_musl.tar.gz",
-          "sha256": "0c083a2d9686a8a765dd4b855739021449af76d77edd764b0ca83389503e8d8e",
-          "sha512": "91832081c5e07aaa699df01884afef7e86802e302499d9418197fb1c3efcdcc2b6eb6398d97cfef624701236bf3c92433b2934c7645dbfcb1e77cb7bbe29556f",
-          "out": "c182cbbc78b5c07469bc4a3bb3bee3c40f59440ecfb0a2010abd11335d563ff8"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-6289397793030144/linux-x64-musl/cli_linux_x64_musl.tar.gz",
+          "sha256": "891278f1bce9c0bf1940b2bb1710f73905c80ebee1b40304139ff0e81ae5874a",
+          "sha512": "4d24a41fa3bad8db9d303969db2004d6bd5bc9392747c27d8fe739f048fc59ffade4c66ab97ae84814b07de8d66ebd1cf97a07b1e084655532da2487ae6c3fbc",
+          "out": "208a552a0e560f64742ae4fc755f96158b68f62b69982e38763b2fc6d15f1b09"
         }
       ],
       "linux-arm64-musl": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/linux-arm-musl/cli_linux_arm64_musl.tar.gz",
-          "sha256": "10106a35c3f8bc5a70eebc2b24282d01b93b115d425867e095a5509dc51a5717",
-          "sha512": "78a311f74f2f0ed0f5e296329c885979d8ed9e2026cb95212b641c5d900d661cbcf29ef850c376da48d0dc611d282227fdd707119674a024ac240aad8d5f75c7",
-          "out": "1b6b444331ec6ae0233047b2ac96eda7b5d8485246e7e6740b8e48529f7b7f86"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-6289397793030144/linux-arm-musl/cli_linux_arm64_musl.tar.gz",
+          "sha256": "93e8f02faf9439705e0c347db66d9a6cdef6649596e4f1797ddc3360f48fe863",
+          "sha512": "b765827e9b8c57d50504959c69c263db94e11baa0f7be08c4cef823522a238a2e203de03130d7cfb53a31f4756c3cdb45d0d7440cfcdb8339bbbff698412e029",
+          "out": "9698c970d5b1a45e2a9ea2e1bd42b7ca9f5538ecad8f78cd0cb59404c2ed0108"
         }
       ],
       "darwin-x64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/darwin-x64/cli_mac_x64.tar.gz",
-          "sha256": "788ffe1d0044d2b927a3764d51abbc60d2a03cb45882489d4f149dfd473db992",
-          "sha512": "22b36c35b05a53ff6c1f5e3b9d078c9d8b868aba2d35130416baed8c66ec8d1105958cc2215453290f642bb080287da4a4858ba5ddcb94c114347c76b9212aa7",
-          "out": "5f83d858970591da146711de6df21ef4ae14ed92d4ab8cbcf6028121efa1c655"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-6289397793030144/darwin-x64/cli_mac_x64.tar.gz",
+          "sha256": "48ec5889ee33eddf43da9c7cd74b60765a68c367d1c38f9219b3111ba5177915",
+          "sha512": "c0e86507afb1d1e5d7bfafbda5d64c234c4aa93373b59c071c0d04555519616b1afc780436ad3fc7313a479a79f39b7cb466c57d4f2a12bf5a6ac5949e44e7a4",
+          "out": "f99210cc1d8c139a30b5140d833939fed56bb8d77a1061842a08315a6d783e3c"
         }
       ],
       "darwin-arm64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/darwin-arm/cli_mac_arm64.tar.gz",
-          "sha256": "635d63a0ef40890a9f5ed2079278925e3de568ae543e777309ead23b33699c82",
-          "sha512": "deb377d78df310c2a03dfa93092bc56f20db4152a14d9eda9f81615334a2808f3869e27b4ddc63985dcabc23e88169f5b4a73db9aa26f9b93a3a3069dca09ec6",
-          "out": "1eb7aa7b5e2129b4a4996fef0f45466c6e371a3745833c6e1a222c8116b4c2c5"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-6289397793030144/darwin-arm/cli_mac_arm64.tar.gz",
+          "sha256": "5830673a80a70354ac4138610536c99994973de7a2f7545a09ad975101bdeab0",
+          "sha512": "26c6467ccb35f97d8b23b42fd4aa2afe65d9dfa908126bfb7b8e3ef5f5b20ed4c19baa471a9c078c8ea9cf4f680b91fa5aa61414b825dcbe81e955054b3e6a4d",
+          "out": "9889c696113f356c7e76061a569c38a992d375c55b611a27b4081a3f8ca74a4f"
         }
       ],
       "win32-x64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/windows-x64/cli_windows_x64.exe",
-          "sha256": "bf14c83056131bbb96e0c33ce2596483664cfe94cd3702744f1644f41280902a",
-          "sha512": "4a5492fed2cf8ee1b1fd3918c8ea321652847832eacbe7140ae5a66f168303e5b9ed3da0383789e705b58c0048dd1f164839e26219a08e61e0c6670d16e3a3e9",
-          "out": "bf14c83056131bbb96e0c33ce2596483664cfe94cd3702744f1644f41280902a"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-6289397793030144/windows-x64/cli_windows_x64.exe",
+          "sha256": "74f83a9df9cfde4fa04a9c76fe60ab421bfc9f47d067bd0ca8d0b873f098a054",
+          "sha512": "46ee993d922181586014b1a216a3463fd7fab42e6d13403bd3a6211472284ba4ecf61bb6c7d26aa3fa1c5f885a2fcfb1e5c27e6886800a86a5ca782d3881d130",
+          "out": "74f83a9df9cfde4fa04a9c76fe60ab421bfc9f47d067bd0ca8d0b873f098a054"
         }
       ],
       "win32-arm64": [
         {
-          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/windows-arm/cli_windows_arm64.exe",
-          "sha256": "04dcd41f2356e2ce9f63b1735ea1f2c325dace717b5c1bbaa5666030db88baa0",
-          "sha512": "0d7e18c84e965b38e6644856b315245d50f6f98c713ce5b951bfc21a4ea7a13580658351598da1b205d2c4b61deb1a4381c3970e73dcaadeacf2993c5714c93f",
-          "out": "04dcd41f2356e2ce9f63b1735ea1f2c325dace717b5c1bbaa5666030db88baa0"
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-6289397793030144/windows-arm/cli_windows_arm64.exe",
+          "sha256": "5c8bf179a3604a484ef1e7510854f038a52658630d356aae29e13196d8c29c0c",
+          "sha512": "134d9edf4015079a233dd36b50b676b82a331d3abd8d97b7afdb98b830b9f85541ae1fd026d55d442e48872f122a3aed4ca6a831febab636ae8a95ca3e721a22",
+          "out": "5c8bf179a3604a484ef1e7510854f038a52658630d356aae29e13196d8c29c0c"
         }
       ]
     }
