@@ -134,7 +134,7 @@ const ROUTED_HOUR = /^anthropic\//;
 const PREFIXES = new Map<string, Prefix>();
 
 const UNLED: Flight = { begun: () => {}, end: () => {} };
-const is_compactor = (who?: string) => who === "compactor" || who === "import";
+export const is_compactor = (who?: string): boolean => who === "compactor" || who === "import";
 
 // a limit a model refused with: when it lifts, the vendor's reason, and how
 // many in a row
@@ -384,7 +384,7 @@ export namespace AskAI {
 
   export async function single_flight(ask: Ask): Promise<Flight> {
     const keys = AskAI.prefix_keys(ask);
-    const ttl = ask.vendor === "openrouter-api" && ROUTED_HOUR.test(ask.model) ? 3600e3 : TTL[ask.vendor] ?? 0;
+    const ttl = ask.vendor === "openrouter-api" && ROUTED_HOUR.test(ask.model) && !is_compactor(ask.who) ? 3600e3 : TTL[ask.vendor] ?? 0;
     for (;;) {
       const now = Date.now();
       const k = keys.findLastIndex((key) => AskAI.warm_or_writing(key, now));

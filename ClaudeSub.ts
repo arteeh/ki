@@ -2,7 +2,7 @@ import * as child from "node:child_process";
 import * as path from "node:path";
 import type { ModelInfo, Options, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage, SpawnOptions, SyncHookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import * as Prompts from "./Prompts.ts";
-import { AskAI, type Ask, type Cap, type End, type Event, type Img, type Say, type Try } from "./AskAI.ts";
+import { AskAI, is_compactor, type Ask, type Cap, type End, type Event, type Img, type Say, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit, type Entry } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import { CLAUDE_MEDIA, Limit, type Off } from "./Limit.ts";
@@ -22,14 +22,10 @@ const WEB = ["WebSearch"];
 
 const MORE = ["Task", "DesignSync"];
 
-// what turns off what Claude Code does beyond calling the model; its
-// prompt cache pinned to an hour (CLAUDE_CODE_PROMPT_CACHE_TTL comes
-// before its own choice, which is an hour on a plan but 5 minutes under
-// extra usage), as is our mark (ClaudeSub.inbox): the API refuses a 1h
-// mark after a 5m one
+// what turns off what Claude Code does beyond calling the model; cache TTL
+// is set per call in env() (5m for compactor/import, 1h otherwise) to match
+// ClaudeSub.inbox: the API refuses a 1h mark after a 5m one
 const ENV = {
-  CLAUDE_CODE_PROMPT_CACHE_TTL             : "1h",
-  CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL    : "1h", // its side requests too
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC : "1", // updates, telemetry, error reports
   DISABLE_AUTOUPDATER                      : "1", // Ki's release pins its version (Harness.ts)
   CLAUDE_CODE_DISABLE_AUTO_MEMORY          : "1",
@@ -47,7 +43,7 @@ const ENV = {
 // Claude Code's model slots, its side jobs' too: all the picked model
 const MODEL_SLOTS = ["ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"];
 
-const HOUR = { type: "ephemeral", ttl: "1h" };
+const cache_ttl = (who?: string): "5m" | "1h" => (is_compactor(who) ? "5m" : "1h");
 
 const OUTLASTS_CLAUDE_CODES_MCP_TIMEOUT = 2 ** 31 - 1;
 
@@ -108,10 +104,10 @@ export namespace ClaudeSub {
     return LOADED.sdk;
   }
 
-  export function env(): Record<string, string | undefined> {
+  export function env(ttl: "5m" | "1h" = "1h"): Record<string, string | undefined> {
     Harness.home("claude");
     const ours = Object.entries(process.env).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_|FORCE_PROMPT_CACHING)/.test(k));
-    return { ...Object.fromEntries(ours), ...ENV, CLAUDE_CONFIG_DIR: DIR };
+    return { ...Object.fromEntries(ours), ...ENV, CLAUDE_CODE_PROMPT_CACHE_TTL: ttl, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: ttl, CLAUDE_CONFIG_DIR: DIR };
   }
 
 
@@ -179,7 +175,7 @@ export namespace ClaudeSub {
     const deny = [...new Set([...builtin, ...MORE, ...WEB])].filter((t) => !tools.includes(t));
     return {
       abortController        : abort,
-      env                    : { ...ClaudeSub.env(), ...Object.fromEntries(MODEL_SLOTS.map((slot) => [slot, ask.model])) },
+      env                    : { ...ClaudeSub.env(cache_ttl(ask.who)), ...Object.fromEntries(MODEL_SLOTS.map((slot) => [slot, ask.model])) },
       cwd                    : DIR,
       model                  : ask.model,
       effort                 : ask.effort === "" ? undefined : ask.effort as Options["effort"],
@@ -255,7 +251,7 @@ export namespace ClaudeSub {
   }
 
   export function start(sdk: Sdk, bin: string, ask: Ask, held: boolean): Code {
-    const box = ClaudeSub.inbox();
+    const box = ClaudeSub.inbox(cache_ttl(ask.who));
     let gone = () => {};
     const exit = new Promise<void>((ok) => (gone = ok));
     if (held) {
@@ -610,12 +606,13 @@ export namespace ClaudeSub {
   }
 
   // the messages Claude Code reads, as they come; closed: it ends. A put's
-  // text `mark` (-1: none) ends a cache entry, an hour's (ENV): the view's
+  // text `mark` (-1: none) ends a cache entry, matching env's TTL: the view's
   // last whole block (Memory.view), so a turn reads the view the turn
   // before cached. One only: a request takes four, and Claude Code marks
   // three of its own: our system prompt's shared part, before the
   // boundary, its own part (ClaudeSub.options), and its last message
-  export function inbox() {
+  export function inbox(ttl: "5m" | "1h" = "1h") {
+    const mark_ctl = { type: "ephemeral", ttl };
     const queue: SDKUserMessage[] = [];
     let wake = () => {};
     let shut = false;
@@ -629,9 +626,9 @@ export namespace ClaudeSub {
         return [{ type: "text", text: p.text }, ...imgs];
       }
       if (imgs.length > 0) {
-        return [{ type: "text", text: p.text }, ...imgs.slice(0, -1), { ...imgs[imgs.length - 1], cache_control: HOUR }];
+        return [{ type: "text", text: p.text }, ...imgs.slice(0, -1), { ...imgs[imgs.length - 1], cache_control: mark_ctl }];
       }
-      return [{ type: "text", text: p.text, cache_control: HOUR }];
+      return [{ type: "text", text: p.text, cache_control: mark_ctl }];
     }));
     const close = () => {
       shut = true;

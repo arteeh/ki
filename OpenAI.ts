@@ -1,4 +1,4 @@
-import type { Ask, Img, Media } from "./AskAI.ts";
+import { is_compactor, type Ask, type Img, type Media } from "./AskAI.ts";
 import { Agent, type Emit, type Entry, type Item, type Step, type Tool, type Use, type Wire } from "./Agent.ts";
 import * as config from "./Config.ts";
 import { get, str, text_of } from "./Json.ts";
@@ -56,7 +56,7 @@ export namespace OpenAI {
       reasoning,
       session_id       : sid,
       prompt_cache_key : sid,
-      cache_control    : { type: "ephemeral", ttl: "1h" },
+      cache_control    : { type: "ephemeral", ttl: is_compactor(ask.who) ? "5m" : "1h" },
       provider         : config.ZDR ? { zdr: true } : undefined,
       input,
     };
