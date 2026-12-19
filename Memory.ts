@@ -136,6 +136,7 @@ type Tree = {
   wait   : Set<() => void>;
   again  : Again | null;
   burst  : (Picked & { reload: number }) | null;
+  pauses : number;
 };
 
 type Hooks = {
@@ -194,7 +195,7 @@ export namespace Memory {
     const mem: Memory = {
       dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, active_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, draft: "", queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: config.MEMORY_CONTEXT }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
-      leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null, burst: null,
+      leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null, burst: null, pauses: 0,
     };
     const saved = Memory.saved(dir);
     mem.pick = saved?.pick ?? null;
@@ -1492,6 +1493,7 @@ export namespace Memory {
 
   export function pause(mem: Memory): void {
     mem.burst = null;
+    mem.pauses += 1;
     mem.hold[1] = "paused";
     mem.calls.forEach((sum, call) => sum.kind === "import" && call.stop());
   }
@@ -1597,14 +1599,13 @@ export namespace Memory {
     const repick = () => Pick.ask(config.COMPACTOR, config.OFFER.catalog);
     const pick = repick();
     const reload = config.RELOAD;
-    if (mem.burst !== null && (mem.burst.reload !== reload || mem.burst.sig !== AskAI.sig(AskAI.falls(pick, who)))) {
-      mem.burst = null;
-    }
-    const start = mem.burst === null ? undefined : { sig: mem.burst.sig, k: mem.burst.k };
+    const pauses = mem.pauses;
+    const start = mem.burst !== null && mem.burst.reload === reload ? { sig: mem.burst.sig, k: mem.burst.k } : undefined;
+    mem.burst = null;
     const told: { again: Again | null } = { again: null };
     const call = AskAI.ask({ ...mem.share(), ...pick, blocks, patient: true, repick, start, yields: !own, who }, (ev) => Memory.heard(mem, own, ev, told));
     const done = call.done.then((end) => {
-      const picked = end.ok && !mem.done && (own || mem.hold[1] === null) && config.RELOAD === reload ? end.picked : undefined;
+      const picked = end.ok && !mem.done && mem.pauses === pauses && config.RELOAD === reload ? end.picked : undefined;
       mem.burst = picked !== undefined && picked.k > 0 ? { sig: picked.sig, k: picked.k, reload } : null;
       return end;
     });
