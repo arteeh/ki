@@ -3,9 +3,9 @@
 # one, from APKMirror (Google Play needs an account; its Cloudflare lets
 # this curl through, not Ubuntu's)
 FROM quay.io/centos/centos:stream10 AS chrome
-ARG CHROME=159.0.8154.107
-ARG CHROME_PAGE=/apk/google-inc/chrome/google-chrome-159-0-8154-107-release/google-chrome-159-0-8154-107-7-android-apk-download/
-ARG CHROME_SHA256=7d58e7664ccd66d32087f4cd409b1d25dfaf7d1235b855676cf496546014657b
+ARG CHROME=159.0.8154.112
+ARG CHROME_PAGE=/apk/google-inc/chrome/google-chrome-159-0-8154-112-release/google-chrome-159-0-8154-112-10-android-apk-download/
+ARG CHROME_SHA256=2a8d9b750ce331fb2aac1100e73cf26b064fdcf896bcb97dc0548188bfebf8b6
 RUN A="Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0" M=https://www.apkmirror.com \
     && no() { echo "Chrome $CHROME from APKMirror: $1. Find Google's x86_64 APK of a current Chrome on apkmirror.com and set CHROME, CHROME_PAGE (its download page) and CHROME_SHA256 here." >&2; exit 1; } \
     && k=$(curl -fsSA "$A" "$M$CHROME_PAGE" | grep -o 'href="[^"]*/download/?key=[^"]*"' | head -1 | cut -d'"' -f2 | sed 's/&amp;/\&/g') \
