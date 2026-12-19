@@ -29,6 +29,8 @@ set -euo pipefail
 export PATH=$PATH:/home/linuxbrew/.linuxbrew/bin
 GH=/home/linuxbrew/.linuxbrew/bin/gh
 PODMAN=/usr/bin/podman
+IMAGE=localhost/ki-test:latest
+UNSET=(--unsetenv NODE_EXTRA_CA_CERTS --unsetenv CODEX_CA_CERTIFICATE)
 DEV=~/Projects/uniichat-dev
 REL=${REL:-$(cd "$(dirname "$0")/.." && pwd)}
 HERE=$REL/release
@@ -61,8 +63,8 @@ fi
 HEAD=$(git rev-parse HEAD)
 
 if python3 -I -c 'import json, sys; sys.exit(0 if "check" in json.load(open(sys.argv[1])).get("scripts", {}) else 1)' "$REL/package.json"; then
-  flock $DEV/heavy.lock $PODMAN run --rm --memory 3g -v "$REL:/src:z" -w /src localhost/uniidev:latest bash -lc 'bun install --frozen-lockfile' || { echo "check: bun install --frozen-lockfile failed"; exit 1; }
-  flock $DEV/heavy.lock $PODMAN run --rm --memory 3g -v "$REL:/src:ro,z" -w /src localhost/uniidev:latest bash -lc 'bun run check' || { echo "check: bun run check failed"; exit 1; }
+  flock $DEV/heavy.lock $PODMAN run --rm --memory 3g "${UNSET[@]}" -v "$REL:/src:z" -w /src "$IMAGE" bash -lc 'bun install --frozen-lockfile' || { echo "check: bun install --frozen-lockfile failed"; exit 1; }
+  flock $DEV/heavy.lock $PODMAN run --rm --memory 3g "${UNSET[@]}" -v "$REL:/src:ro,z" -w /src "$IMAGE" bash -lc 'bun run check' || { echo "check: bun run check failed"; exit 1; }
   echo "check: passed"
 else
   T=$(REL=$REL flock $DEV/heavy.lock $DEV/work-release/tsc.sh); echo "$T"
@@ -75,7 +77,7 @@ B=$DEV/work-release/a$N/b$N
 if [ "${1:-}" = "--publish" ] && [ -f "$B/dist/install.sh" ]; then
   echo "== publishing the existing build in $B"
   [ "$(cat "$B/commit")" = "$HEAD" ] || { echo "$B is a build of another commit"; exit 1; }
-  SAYS=$($PODMAN run --rm -v "$B:/out:ro,z" localhost/uniidev:latest /out/linux-x64/ki version)
+  SAYS=$($PODMAN run --rm "${UNSET[@]}" -v "$B:/out:ro,z" "$IMAGE" /out/linux-x64/ki version)
   [ "$SAYS" = "ki $VER" ] || { echo "the build says '$SAYS', not 'ki $VER'"; exit 1; }
   [ -f "$B/dist/install.ps1" ] || { echo "$B has no install.ps1"; exit 1; }
   cd "$B/dist"; $HERE/sign.sh verify "$B/dist" "$PUB"; sha256sum -c --quiet SHA256SUMS
@@ -83,12 +85,12 @@ else
 echo "== build"
 [ ! -e "$B" ] || { echo "$B exists: remove it first"; exit 1; }
 mkdir -p "$B/dist"
-R=(flock $DEV/heavy.lock $PODMAN run --rm --memory 8g -e BUN_INSTALL_CACHE_DIR=/out/cache -v "$REL:/src:z" -v "$B:/out:z" -w /src localhost/uniidev:latest bash -lc)
+R=(flock $DEV/heavy.lock $PODMAN run --rm --memory 8g "${UNSET[@]}" -e BUN_INSTALL_CACHE_DIR=/out/cache -v "$REL:/src:z" -v "$B:/out:z" -w /src "$IMAGE" bash -lc)
 for t in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
-  "${R[@]}" "bun Build.ts bun-$t /out/$t/ki 2>&1 | tail -1 && tar -czf /out/dist/ki-$VER-$t.tar.gz -C /out/$t ki"
+  "${R[@]}" "set -o pipefail; bun Build.ts bun-$t /out/$t/ki 2>&1 | tail -1 && tar -czf /out/dist/ki-$VER-$t.tar.gz -C /out/$t ki"
 done
 for a in x64 arm64; do
-  "${R[@]}" "bun Build.ts bun-windows-$a /out/windows-$a/ki.exe 2>&1 | tail -1"
+  "${R[@]}" "set -o pipefail; bun Build.ts bun-windows-$a /out/windows-$a/ki.exe 2>&1 | tail -1"
 done
 SAYS=$("${R[@]}" "/out/linux-x64/ki version")
 $PODMAN unshare rm -rf "$B/cache"; $PODMAN unshare chown -R 0:0 "$B"
