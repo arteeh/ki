@@ -1530,8 +1530,8 @@ namespace Chat {
     // a name no other agent's subagent has, now or before: it keys the
     // seat at the tools, the jobs' reports and the scratch folder
     const it = name ?? Memory.agent_new(chat.mem, (n) => [...Main.chats.values()].some((c) => c.subs.has(n) || Memory.agent(c.mem, n) !== null));
-    const sub: Sub<Msg> = { name: it, role, pick: Memory.agent_pick(chat.mem, it), task, view, replies: [], why: null, run: Run.make<Told, Msg>(it, Chat.sub_kind(chat, () => sub)), doing: "starting", at: Date.now(), used: {}, bytes: 0, told: false, waiting: false, failed: false };
-    sub.bytes = (Memory.agent(chat.mem, it) ?? []).reduce((n, root) => n + Chat.sub_bytes(root), 0);
+    const existing = Memory.agent(chat.mem, it) ?? [];
+    const sub: Sub<Msg> = { name: it, role, pick: Memory.agent_pick(chat.mem, it), task, view, replies: [], why: null, run: Run.make<Told, Msg>(it, Chat.sub_kind(chat, () => sub)), doing: "starting", at: Date.now(), used: {}, bytes: existing.reduce((n, root) => n + Chat.sub_bytes(root), 0), count: existing.length, told: false, waiting: false, failed: false };
     chat.subs.set(it, sub);
     // a job's report reaches it while it runs, else its spawner
     const report = (text: string) => (Chat.sub_alive(sub) ? void Run.take(sub.run, { text, imgs: [] }) : Chat.report(chat, text.replace("] ", "] " + it + "'s job, "), true));
@@ -1684,6 +1684,7 @@ namespace Chat {
   export function sub_ask(chat: Chat, sub: Sub<Msg>, msgs: Msg[]): Asked {
     const start = msgs.find((m) => m.note !== undefined);
     const log = Memory.agent(chat.mem, sub.name) ?? [];
+    sub.count = log.length;
     const parts = Memory.agent_view(start === undefined ? log : log.filter((root) => root.i < start.id), start === undefined ? [] : log.filter((root) => root.i >= start.id));
     const taken = new Set(msgs.filter((m) => m.note === undefined).flatMap((m) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k)));
     const seen_media = new Set<string>();
@@ -1705,7 +1706,7 @@ namespace Chat {
       env   : [devices.text, skills.text],
       delta,
       from  : msgs.length > 0 ? Math.min(...msgs.map((m) => m.id)) : log.length,
-      at    : () => (Memory.agent(chat.mem, sub.name) ?? []).length,
+      at    : () => sub.count,
       drain : () => Chat.drain(sub.run),
       clean : start === undefined && msgs.length > 0 && msgs.every((m) => m.note === undefined),
     };
@@ -1728,6 +1729,7 @@ namespace Chat {
     const sub = chat.subs.get(run.name);
     if (sub !== undefined) {
       sub.bytes += Chat.sub_bytes(root);
+      sub.count = Math.max(sub.count + 1, root.i + 1);
     }
     const shown = Memory.shown_of(root);
     const dims = Chat.entry_dims(chat, [{ ...shown, media: root.media }]);
@@ -1893,7 +1895,9 @@ namespace Chat {
       void Run.take(chat.main, { kind: "work", text, images: [] });
       return Chat.change(chat);
     }
+    Agy.drop(chat.id, false, chat.who);
     Chat.hold(chat, () => Chat.behind(chat, chat.main, () => {
+      Agy.drop(chat.id, false, chat.who);
       Chat.log(chat, chat.main, { kind: "work", text }, false);
       Chat.change(chat);
     }, { kind: "work", text }));
@@ -3061,6 +3065,7 @@ namespace Main {
   let devices_done = () => {};
   let devices_timer: ReturnType<typeof setTimeout> | undefined;
   let devices_saved = "";
+  let google_auth = Agy.auth_sig();
 
   export function load_devices(): Set<string> {
     try {
@@ -4046,6 +4051,11 @@ namespace Main {
   }
 
   export function follow(): void {
+    const auth = Agy.auth_sig();
+    if (auth !== google_auth) {
+      google_auth = auth;
+      Agy.drop_all();
+    }
     if (config.config_follow()) {
       Main.offer();
     }

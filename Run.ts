@@ -204,8 +204,8 @@ export namespace Run {
     if (items.length === 0) {
       return null;
     }
-    items.forEach((x) => staged.add(x));
     const says = items.map((x) => run.kind.peek(x.q));
+    items.forEach((x) => staged.add(x));
     return {
       says,
       commit: async () => {

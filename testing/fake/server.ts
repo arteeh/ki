@@ -103,10 +103,10 @@ function said(vendor: Vendor, body: unknown): { system: string; said: Said[]; se
 
 // a prompt cache by prefix: each mark caches the request up to it; a later
 // request reads its longest cached prefix, and writes from there to its last mark
-function cache(segs: string[], marks: number[]): Used {
+function cache(segs: string[], marks: number[], scope = ""): Used {
   const at: number[] = [];
   const keys: string[] = [];
-  let h = "";
+  let h = scope;
   let chars = 0;
   for (const s of segs) {
     h = crypto.createHash("sha1").update(h + s).digest("hex");
@@ -182,9 +182,29 @@ function json(status: number, body: object, headers: Record<string, string> = {}
   return Response.json(body, { status, headers });
 }
 
-function anthropic(vendor: Vendor, model: string, sent: Sent, used: Used): Response {
+function anthropic_ttl(body: unknown): "5m" | "1h" {
+  const seen: string[] = [];
+  const check = (x: unknown) => {
+    const t = str(get(get(x, "cache_control"), "ttl"));
+    if (t !== undefined) {
+      seen.push(t);
+    }
+  };
+  check(body);
+  list(get(body, "tools")).forEach(check);
+  list(get(body, "system")).forEach(check);
+  for (const m of list(get(body, "messages"))) {
+    if (Array.isArray(get(m, "content"))) {
+      list(get(m, "content")).forEach(check);
+    }
+  }
+  return seen.includes("1h") ? "1h" : "5m";
+}
+
+function anthropic(vendor: Vendor, model: string, sent: Sent, used: Used, ttl: "5m" | "1h"): Response {
   const events: Array<[string, object]> = [];
-  const usage = { input_tokens: used.input, cache_creation_input_tokens: used.write, cache_read_input_tokens: used.read, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: used.write }, output_tokens: 1, service_tier: "standard" };
+  const cache_creation = ttl === "1h" ? { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: used.write } : { ephemeral_5m_input_tokens: used.write, ephemeral_1h_input_tokens: 0 };
+  const usage = { input_tokens: used.input, cache_creation_input_tokens: used.write, cache_read_input_tokens: used.read, cache_creation, output_tokens: 1, service_tier: "standard" };
   events.push(["message_start", { type: "message_start", message: { model, id: id("msg_01"), type: "message", role: "assistant", content: [], stop_reason: null, stop_sequence: null, usage } }]);
   let out = 0;
   sent.blocks.forEach((b, index) => {
@@ -542,8 +562,9 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
   const code = list(get(body, "input")).some((i) => get(i, "type") === "additional_tools" && JSON.stringify(i).includes('"name":"exec"'));
   const coded = order.what === "tool" && code ? order.calls.filter(([n]) => n !== "web_search") : [];
   const one_js = ([n, input]: [string, unknown]) => "(async () => { const r = await tools[" + JSON.stringify(n) + "](" + JSON.stringify(input) + "); if (typeof r === \"string\" && /(?:^|\\n)data:(?:image|audio)\\//.test(r)) { for (const line of r.split(\"\\n\")) { if (line.startsWith(\"data:image/\")) image(line); else if (line.startsWith(\"data:audio/\")) audio(line); else if (line !== \"\") text(line); } } else { text(JSON.stringify(r)); } })()";
-  const js = coded.length === 0 ? "" : coded.length === 1 ? "await " + one_js(coded[0]) + ";" : "await Promise.all([" + coded.map(one_js).join(", ") + "]);";
-  const calls: Sent["blocks"] = order.what === "tool" ? [...(js === "" ? [] : [{ code: { id: id("call_"), js } }]), ...order.calls.filter((c) => !coded.includes(c)).flatMap(([n, input]): Sent["blocks"] => (hosted(n) ? [{ search: rec(input) ? input : {} }] : [{ id: claude ? id("toolu_01") : id("call_"), name: named(n), json: JSON.stringify(input) }]))] : [];
+  const paced = order.what === "tool" && (order.pace ?? 0) > 0;
+  const code_blocks: Sent["blocks"] = coded.length === 0 ? [] : paced ? coded.map((c) => ({ code: { id: id("call_"), js: "await " + one_js(c) + ";" } })) : [{ code: { id: id("call_"), js: coded.length === 1 ? "await " + one_js(coded[0]) + ";" : "await Promise.all([" + coded.map(one_js).join(", ") + "]);" } }];
+  const calls: Sent["blocks"] = order.what === "tool" ? [...code_blocks, ...order.calls.filter((c) => !coded.includes(c)).flatMap(([n, input]): Sent["blocks"] => (hosted(n) ? [{ search: rec(input) ? input : {} }] : [{ id: claude ? id("toolu_01") : id("call_"), name: named(n), json: JSON.stringify(input) }]))] : [];
   // a response of hosted calls only goes on to its answer, as the vendors' do
   const answer = calls.length > 0 && calls.every((b) => "search" in b) ? [{ text: "ok" }] : [];
   const blocks: Sent["blocks"] = order.what === "tool" ? [...calls, ...answer] : [...think, { text: order.what === "reply" ? order.text : "ok" }];
@@ -551,7 +572,7 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
   const sources = list(get(body, "include")).includes("web_search_call.action.sources");
   const sent: Sent = { blocks, stall: order.what === "stall" ? order.ms : 0, cut: order.what === "cut", pace: order.what === "tool" || order.what === "reply" ? order.pace ?? 0 : 0, minds, sources };
   const used = cache(got.segs, got.marks);
-  return claude ? anthropic(vendor, name, sent, used) : openai(vendor, name, sent, used);
+  return claude ? anthropic(vendor, name, sent, used, anthropic_ttl(body)) : openai(vendor, name, sent, used);
 }
 
 // a call of agy's (agy.ts), which asks the fake for its next answer here,
@@ -566,7 +587,7 @@ function agy(asked: unknown): Response {
   }
   LOG.push({ n: LOG.length + 1, at: new Date().toISOString(), vendor: "google-sub", path: "agy acp", model, answer: JSON.stringify(order), system, tools: list(get(asked, "tools")).map(String), said: [], latest, headers: {}, body: asked });
   LOG.splice(0, LOG.length - 200);
-  return json(200, { order, used: cache(segs, segs.map((_, k) => k)) });
+  return json(200, { order, used: cache(segs, segs.map((_, k) => k), str(get(asked, "sessionId")) ?? "") });
 }
 
 async function control(req: Request): Promise<Response> {

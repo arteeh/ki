@@ -23,8 +23,10 @@ const WEB = ["WebSearch"];
 const MORE = ["Task", "DesignSync"];
 
 // what turns off what Claude Code does beyond calling the model; cache TTL
-// is set per call in env() (5m for compactor/import, 1h otherwise) to match
-// ClaudeSub.inbox: the API refuses a 1h mark after a 5m one
+// is set per call in env() (CLAUDE_CODE_PROMPT_CACHE_TTL overrides Claude
+// Code's own default of 1h on a plan vs 5m under extra usage: 5m for
+// compactor/import, 1h otherwise) to match ClaudeSub.inbox: the API refuses
+// a 1h mark after a 5m one
 const ENV = {
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC : "1", // updates, telemetry, error reports
   DISABLE_AUTOUPDATER                      : "1", // Ki's release pins its version (Harness.ts)

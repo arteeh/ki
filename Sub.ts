@@ -41,6 +41,7 @@ export type Sub<M> = {
   at      : number;
   used    : Record<string, Used>;
   bytes   : number;
+  count   : number;
   told    : boolean;
   waiting : boolean;
   failed  : boolean;

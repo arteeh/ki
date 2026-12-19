@@ -138,7 +138,8 @@ const WEEK = 7 * 86400e3;
 
 // how long OpenRouter keeps a cache entry unused, in ms, as single flight
 // counts it (the plans' harnesses cache on their own): an hour for
-// Anthropic's models (OpenAI.ts body), five minutes at least for others
+// Anthropic's models on chat/subagent calls (5m for compactor/import,
+// OpenAI.ts body), five minutes at least for others
 const TTL: Partial<Record<Vendor, number>> = {
   "openrouter-api" : 300e3,
 };

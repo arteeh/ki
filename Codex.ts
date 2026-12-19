@@ -532,6 +532,7 @@ export namespace Codex {
     const calls = new AbortController();
     const running = new Set<Promise<unknown>>();
     let pending = 0;
+    let steering = false;
     let idle: Timer | undefined;
     const quiet = () => {
       clearTimeout(idle);
@@ -571,106 +572,126 @@ export namespace Codex {
         };
         const job = (async (): Promise<DynamicToolCallResponse> => {
           try {
-          acted.v = true;
-          const args = p.arguments !== null && typeof p.arguments === "object" ? p.arguments : {};
-          log({ $: "Entry", kind: "tool", text: p.tool + " " + JSON.stringify(args), of: p.callId });
-          log({ $: "Start", of: p.callId });
-          fresh();
-          const stop = AbortSignal.any([signal, calls.signal]);
-          const out = await Agent.call(ask.server + "?vendor=openai-sub&model=" + encodeURIComponent(ask.model), stop, p.tool, args).catch((err: unknown) => ({ text: stop.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [], media: [] }));
-          const modalities = Pick.modalities(ask, config.OFFER.catalog);
-          const raw_media = out.fail || stop.aborted ? [] : out.media ?? [];
-          const attached: Media[] = [];
-          const audio_items: DynamicToolCallOutputContentItem[] = [];
-          const notes: string[] = [];
-          const seen = new Set<string>();
-          const strict = p.tool === "view_media";
-          let audio_bytes = 0;
-          let media_error: string | null = null;
-          for (const m of raw_media) {
-            if (stop.aborted) {
-              break;
-            }
-            if (seen.has(m.path)) {
-              continue;
-            }
-            seen.add(m.path);
-            if (m.missing === true) {
-              if (strict) {
-                media_error = m.name + ": missing or unreadable media file.";
+            acted.v = true;
+            const args = p.arguments !== null && typeof p.arguments === "object" ? p.arguments : {};
+            log({ $: "Entry", kind: "tool", text: p.tool + " " + JSON.stringify(args), of: p.callId });
+            log({ $: "Start", of: p.callId });
+            fresh();
+            const stop = AbortSignal.any([signal, calls.signal]);
+            const out = await Agent.call(ask.server + "?vendor=openai-sub&model=" + encodeURIComponent(ask.model), stop, p.tool, args).catch((err: unknown) => ({ text: stop.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [], media: [] }));
+            const modalities = Pick.modalities(ask, config.OFFER.catalog);
+            const raw_media = out.fail || stop.aborted ? [] : out.media ?? [];
+            const attached: Media[] = [];
+            const audio_items: DynamicToolCallOutputContentItem[] = [];
+            const notes: string[] = [];
+            const seen = new Set<string>();
+            const strict = p.tool === "view_media";
+            let audio_bytes = 0;
+            let media_error: string | null = null;
+            for (const m of raw_media) {
+              if (stop.aborted) {
                 break;
               }
-              notes.push("[" + m.name + " was not attached because the stored file is missing.]");
-              continue;
-            }
-            const spec = media_by_type(m.type);
-            if (spec?.codex !== true || !modalities.includes(spec.kind)) {
-              if (strict) {
-                media_error = media_unsupported(m.kind, m.type, codex_media(modalities).map((s) => s.type), ask.model);
-                break;
+              if (seen.has(m.path)) {
+                continue;
               }
-              notes.push("[" + m.name + " (" + m.type + ") was not attached because " + ask.model + " does not accept " + m.type + " natively; use download to fetch it to a device.]");
-              continue;
-            }
-            const got = await read_media_file(m, {
-              max_bytes       : CODEX_AUDIO_MAX,
-              remaining_bytes : CODEX_AUDIO_TOTAL_MAX - audio_bytes,
-              total_budget    : CODEX_AUDIO_TOTAL_MAX,
-              vendor          : "openai-sub",
-              signal          : stop,
-            });
-            if (!got.ok) {
-              if (got.reason === "aborted") {
-                break;
-              }
-              if (strict) {
-                media_error = got.error;
-                break;
-              }
-              notes.push(media_note(m, got));
-              continue;
-            }
-            if (spec.kind === "audio") {
-              audio_bytes += got.size;
-              attached.push(m);
-              audio_items.push({ type: "inputAudio", audioUrl: "data:" + spec.type + ";base64," + got.data });
-            }
-          }
-          if (audio_items.length > 0) {
-            thread.had_audio = true;
-          }
-          const fail = out.fail || media_error !== null;
-          const base = media_error ?? (out.text || "(no output)");
-          const text = !fail && notes.length > 0 ? base + "\n" + notes.join("\n") : base;
-          log({ $: "Entry", kind: "echo", text: (fail ? "error: " : "") + text, of: p.callId, imgs: media_error !== null ? undefined : out.imgs, ...(!fail && attached.length > 0 ? { media: attached } : {}) });
-          done_call();
-          if (!stop.aborted && pending === 0 && ask.steer?.pending() === true) {
-            const say = await AskAI.steered(ask);
-            if (say !== null && !stop.aborted) {
-              const steer = await Codex.input([{ text: say.text, mark: false, imgs: say.imgs, ...(say.media === undefined ? {} : { media: say.media }) }], modalities, ask.model, stop);
-              if (!stop.aborted && steer.length > 0) {
-                if (has_audio(steer)) {
-                  thread.had_audio = true;
+              seen.add(m.path);
+              if (m.missing === true) {
+                if (strict) {
+                  media_error = m.name + ": missing or unreadable media file.";
+                  break;
                 }
-                await app.call("turn/steer", { threadId: thread.id, expectedTurnId: id, input: steer }).catch((err: unknown) => {
-                  if (!stop.aborted) {
-                    console.error("openai-sub: turn/steer failed: " + err_why(err));
-                  }
-                });
+                notes.push("[" + m.name + " was not attached because the stored file is missing.]");
+                continue;
+              }
+              const spec = media_by_type(m.type);
+              if (spec?.codex !== true || !modalities.includes(spec.kind)) {
+                if (strict) {
+                  media_error = media_unsupported(m.kind, m.type, codex_media(modalities).map((s) => s.type), ask.model);
+                  break;
+                }
+                notes.push("[" + m.name + " (" + m.type + ") was not attached because " + ask.model + " does not accept " + m.type + " natively; use download to fetch it to a device.]");
+                continue;
+              }
+              const got = await read_media_file(m, {
+                max_bytes       : CODEX_AUDIO_MAX,
+                remaining_bytes : CODEX_AUDIO_TOTAL_MAX - audio_bytes,
+                total_budget    : CODEX_AUDIO_TOTAL_MAX,
+                vendor          : "openai-sub",
+                signal          : stop,
+              });
+              if (!got.ok) {
+                if (got.reason === "aborted") {
+                  break;
+                }
+                if (strict) {
+                  media_error = got.error;
+                  break;
+                }
+                notes.push(media_note(m, got));
+                continue;
+              }
+              if (spec.kind === "audio") {
+                audio_bytes += got.size;
+                attached.push(m);
+                audio_items.push({ type: "inputAudio", audioUrl: "data:" + spec.type + ";base64," + got.data });
               }
             }
-          }
-          if (media_error !== null) {
-            return { contentItems: [{ type: "inputText", text: media_error }], success: false };
-          }
-          return {
-            contentItems: [
-              { type: "inputText", text },
-              ...(out.imgs ?? []).map((img): DynamicToolCallOutputContentItem => ({ type: "inputImage", imageUrl: "data:" + img.type + ";base64," + img.data })),
-              ...audio_items,
-            ],
-            success: !out.fail,
-          };
+            if (audio_items.length > 0) {
+              thread.had_audio = true;
+            }
+            const fail = out.fail || media_error !== null;
+            const base = media_error ?? (out.text || "(no output)");
+            const text = !fail && notes.length > 0 ? base + "\n" + notes.join("\n") : base;
+            log({ $: "Entry", kind: "echo", text: (fail ? "error: " : "") + text, of: p.callId, imgs: media_error !== null ? undefined : out.imgs, ...(!fail && attached.length > 0 ? { media: attached } : {}) });
+            done_call();
+            if (!stop.aborted && !steering && pending === 0 && ask.steer?.pending() === true) {
+              steering = true;
+              try {
+                while (!stop.aborted && pending === 0 && ask.steer.pending()) {
+                  const staged = AskAI.stage_steer(ask);
+                  if (staged === null) {
+                    break;
+                  }
+                  let committed = false;
+                  try {
+                    const steer = await Codex.input([{ text: staged.say.text, mark: false, imgs: staged.say.imgs, ...(staged.say.media === undefined ? {} : { media: staged.say.media }) }], modalities, ask.model, stop);
+                    if (stop.aborted || pending > 0 || steer.length === 0) {
+                      break;
+                    }
+                    const steered_audio = has_audio(steer);
+                    await app.call("turn/steer", { threadId: thread.id, expectedTurnId: id, input: steer });
+                    if (steered_audio) {
+                      thread.had_audio = true;
+                    }
+                    await staged.commit();
+                    committed = true;
+                  } catch (err: unknown) {
+                    if (!stop.aborted) {
+                      console.error("openai-sub: turn/steer failed: " + err_why(err));
+                    }
+                    break;
+                  } finally {
+                    if (!committed) {
+                      staged.release();
+                    }
+                  }
+                }
+              } finally {
+                steering = false;
+              }
+            }
+            if (media_error !== null) {
+              return { contentItems: [{ type: "inputText", text: media_error }], success: false };
+            }
+            return {
+              contentItems: [
+                { type: "inputText", text },
+                ...(out.imgs ?? []).map((img): DynamicToolCallOutputContentItem => ({ type: "inputImage", imageUrl: "data:" + img.type + ";base64," + img.data })),
+                ...audio_items,
+              ],
+              success: !out.fail,
+            };
           } finally {
             done_call();
           }

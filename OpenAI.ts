@@ -33,10 +33,11 @@ const LOOSE = ["zoom", "search_memory", "spawn", "schedule", "view_media", "down
 export namespace OpenAI {
 
   // OpenRouter's Responses API (#229): no speeds, no search; the most it
-  // writes is its provider's own; its cache an hour where the model's
-  // provider keeps one that long; one session for a conversation and role,
-  // which OpenRouter routes to the provider that has its cache, unless that
-  // one fails; with Zero Data Retention on, only endpoints that keep nothing
+  // writes is its provider's own; its cache 5m for compactor/import and 1h
+  // for chat/subagents where the model's provider keeps one that long; one
+  // session for a conversation and role, which OpenRouter routes to the
+  // provider that has its cache, unless that one fails; with Zero Data
+  // Retention on, only endpoints that keep nothing
   export async function body(ask: Ask, items: Item[], tools: Tool[], cache: MediaCache) {
     const defs: object[] = tools.map((t) => ({ type: "function", name: t.name, description: t.info, parameters: t.schema, ...(LOOSE.includes(t.name) ? { strict: false } : {}) }));
     const system = { role: "developer", content: [{ type: "input_text", text: OpenAI.system(ask) }] };

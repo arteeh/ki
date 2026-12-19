@@ -331,8 +331,9 @@ export namespace Tools {
 
   // prefix: what the caller puts before each tool's name for the model,
   // in the same NAME_MOST characters (#190); drop: an argument the caller
-  // adds to every call of its own (Antigravity's toolSummary); hand: where
-  // a tool's images go instead of its result (Antigravity's, #264)
+  // adds to every call of its own (Antigravity's toolSummary); hook: tool
+  // start/end steer hooks and where tool media goes instead of its result
+  // (Antigravity's, #264, #330)
   export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hook?: Hook, vendor = "", model = "", input = Infinity, claude: { imgs: number; bytes: number } = { imgs: 0, bytes: 0 }, warm = false, hand_key = "", route = ""): Promise<object | null> {
     switch (method) {
       case "initialize": {
@@ -349,7 +350,7 @@ export namespace Tools {
           Tools.shortened(tools, who, all.filter((t) => !theirs.includes(t)).map((t) => t.name), prefix);
         }
         if (!warm && hand_key !== "" && !signal.aborted) {
-          Agy.listed(hand_key, route);
+          Agy.listed(hand_key, route, String(Bun.hash(JSON.stringify(list))));
         }
         return { tools: list };
       }
@@ -368,7 +369,13 @@ export namespace Tools {
             return;
           }
           ended = true;
-          await hook?.end(can_steer, signal);
+          try {
+            await hook?.end(can_steer, signal);
+          } catch (err) {
+            if (!signal.aborted) {
+              console.error("tools: hook.end failed: " + err_why(err));
+            }
+          }
         };
         try {
           const out = has ? await Tools.call(tools, who, name, args, signal, id, vendor, model) : mcp !== null ? await Mcp.call(tools.mcp, mcp, name, args, signal) : no;
