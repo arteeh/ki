@@ -194,6 +194,7 @@ export namespace ClaudeSub {
       skills                 : [],
       persistSession         : false,
       includePartialMessages : true,
+      settingsDelivery       : "initialize",
       settings               : {
         disableBundledSkills      : true,
         disableWorkflows          : true,
