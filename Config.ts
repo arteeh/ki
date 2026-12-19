@@ -501,11 +501,26 @@ export function config_usable(): Vendor[] {
     return at;
   };
   const home = HARNESSES + "/claude/home";
-  const claude = field(home + "/.credentials.json", "claudeAiOauth") != null || field(home + "/.claude.json", "oauthAccount") != null;
+  const claude = config_claude_usable(home, field);
   const chatgpt = field(HARNESSES + "/codex/home/auth.json", "tokens") != null;
   const google = fs.existsSync(HARNESSES + "/agy/home/.ki-signed-in");
   const has: Record<Vendor, boolean> = { "claude-sub": claude, "openai-sub": chatgpt, "google-sub": google, "openrouter-api": KEYS.openrouter !== "" };
   return (Object.keys(has) as Vendor[]).filter((v) => has[v]);
+}
+
+function config_claude_usable(home: string, field: (file: string, ...keys: string[]) => unknown): boolean {
+  const creds = home + "/.credentials.json";
+  if (!fs.existsSync(creds)) {
+    return process.platform === "darwin" && field(home + "/.claude.json", "oauthAccount") != null;
+  }
+  const oauth = field(creds, "claudeAiOauth");
+  if (!rec(oauth) || Boolean(oauth.loginEnded)) {
+    return false;
+  }
+  const now = Date.now();
+  const valid = (tok: unknown, exp: unknown): boolean =>
+    typeof tok === "string" && tok !== "" && (exp === undefined || exp === null || (typeof exp === "number" && Number.isFinite(exp) && exp > now));
+  return valid(oauth.accessToken, oauth.expiresAt) || valid(oauth.refreshToken, oauth.refreshTokenExpiresAt);
 }
 
 export function config_none(): string | null {

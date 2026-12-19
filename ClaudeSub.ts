@@ -325,6 +325,9 @@ export namespace ClaudeSub {
   }
 
   export async function run(ask: Ask, on: (ev: Event) => void, signal: AbortSignal, limit: Limit): Promise<Partial<End>> {
+    if (!config.config_usable().includes("claude-sub")) {
+      return { text: SIGN_IN, stop: "down", off: true };
+    }
     const bin = await ClaudeSub.bin();
     const sdk = await ClaudeSub.sdk();
     let seen: Live[] = [];
