@@ -391,6 +391,8 @@ async function call(m: Rpc): Promise<void> {
       fs.mkdirSync(path.join(STATE, "conversations"), { recursive: true });
       fs.writeFileSync(path.join(STATE, "conversations", sid + ".db"), "");
       fs.mkdirSync(path.join(STATE, "brain", sid), { recursive: true });
+      fs.mkdirSync(path.join(STATE, "annotations"), { recursive: true });
+      fs.writeFileSync(path.join(STATE, "annotations", sid + ".pbtxt"), "");
       const available = MODELS.flatMap(([model, name, levels]) => (levels.length === 0 ? [{ modelId: model, name }] : levels.map((l) => ({ modelId: model + "-" + l, name: name + " (" + LEVEL[l] + ")" }))));
       send({ id, result: { sessionId: sid, models: { availableModels: available, currentModelId: "gemini-3.8-flash-high" }, configOptions: options("gemini-3.8-flash", "high"), _meta: { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier" } } } } });
       update(sid, { sessionUpdate: "usage_update", used: 0, size: ROOM });

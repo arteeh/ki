@@ -1243,7 +1243,7 @@ export namespace Agy {
       }
       const state = path.join(Agy.home(), ".gemini", "antigravity-cli");
       const kept = [...LIVE_IDS];
-      for (const sub of ["conversations", "brain", "implicit", "log", "crashes"]) {
+      for (const sub of ["conversations", "brain", "annotations", "implicit", "log", "crashes"]) {
         const at = path.join(state, sub);
         let entries: string[] = [];
         try {
