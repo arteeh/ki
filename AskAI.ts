@@ -75,7 +75,9 @@ export type Ask = Pick & {
   minds?    : boolean;
 };
 
-export type Asked = Omit<Ask, "used"> & { used?: (tokens: number, by: Pick, at?: number) => void };
+export type Picked = { sig: string; k: number };
+
+export type Asked = Omit<Ask, "used"> & { used?: (tokens: number, by: Pick, at?: number) => void; start?: Picked };
 
 type Prefix = { warm_until: number; writing: Promise<void> | null };
 
@@ -119,6 +121,7 @@ export type End = {
   long?  : boolean;
   limits?: number;
   vendor?: Vendor;
+  picked?: Picked;
 };
 
 export type Try = {
@@ -165,6 +168,7 @@ export namespace AskAI {
     };
     const { promise, resolve } = Promise.withResolvers<End>();
     const out: Call = { wake, stop, done: promise };
+    const { start, ...base } = ask;
     let picks = AskAI.falls(ask, ask.who);
     let whys: (string | null)[] = picks.map(() => null);
     let served: Pick | null = null;
@@ -194,9 +198,13 @@ export namespace AskAI {
         held = { ...reset, pick, vendor: pick.vendor };
       }
     };
-    let k = 0;
+    const order_of = (len: number, offset = 0): number[] => Array.from({ length: len }, (_, i) => (offset + i) % len);
+    const offset = start !== undefined && start.sig === AskAI.sig(picks) && Number.isInteger(start.k) && start.k > 0 && start.k < picks.length ? start.k : 0;
+    let order = order_of(picks.length, offset);
+    let step = 0;
     let limits = ask.limits ?? 0;
     const go = (): Try => {
+      const k = order[step];
       const run = picks[k];
       const named = Pick.named(run, config.OFFER.catalog);
       const first = Pick.named(picks[0], config.OFFER.catalog);
@@ -216,14 +224,15 @@ export namespace AskAI {
         }
         on(ev);
       };
-      const fallback = k < picks.length - 1;
+      const fallback = step < order.length - 1;
       const used = ask.used === undefined ? undefined : (tokens: number, at?: number) => ask.used?.(tokens, named, at);
-      return AskAI.start({ ...ask, ...run, handoff, taken, fallback, limits, fresh: ask.fresh && !acted, used }, hear);
+      return AskAI.start({ ...base, ...run, handoff, taken, fallback, limits, fresh: ask.fresh && !acted, used }, hear);
     };
     let call = go();
     const run = async (): Promise<End> => {
       let end = await call.done;
       for (;;) {
+        const k = order[step];
         const failed = !end.ok && end.stop !== "fail" && end.stop !== "lost" && !halt.signal.aborted;
         const off = failed && end.off === true;
         const unset = failed && end.stop === undefined;
@@ -237,7 +246,7 @@ export namespace AskAI {
         }
         const moved = failed && ask.patient === true && ask.repick !== undefined ? AskAI.falls(ask.repick(), ask.who) : picks;
         const repicked = !AskAI.same(moved, picks);
-        const next = !repicked && (off || unset) && (cap !== null || end.acted !== true) && k < picks.length - 1;
+        const next = !repicked && (off || unset) && (cap !== null || end.acted !== true) && step < order.length - 1;
         const wait = failed && !repicked && !next && ask.patient === true;
         if (repicked || next || wait) {
           carry();
@@ -267,14 +276,22 @@ export namespace AskAI {
         if (halt.signal.aborted || (!repicked && !next && !wait)) {
           const all = whys.flatMap((why, i) => (why === null ? [] : [picks[i].vendor + ":" + Pick.named(picks[i], config.OFFER.catalog).model + ": " + why]));
           const limit = failed && limited && held !== undefined ? { until: held.until, vendor: held.vendor, why: held.why, limits: held.limits } : {};
-          return failed && all.length > 1 ? { ...end, ...limit, text: "no model answered; " + all.join("; ") } : { ...end, ...limit };
+          const picked = end.ok ? { sig: AskAI.sig(picks), k } : undefined;
+          return failed && all.length > 1
+            ? { ...end, ...limit, text: "no model answered; " + all.join("; ") }
+            : { ...end, ...limit, ...(picked === undefined ? {} : { picked }) };
         }
         const was = held;
         if (wait) {
           held = undefined;
         }
-        k = next ? k + 1 : 0;
-        limits = wait && limited && was !== undefined && picks[k] === was.pick ? was.limits : 0;
+        if (next) {
+          step += 1;
+        } else {
+          order = order_of(picks.length);
+          step = 0;
+        }
+        limits = wait && limited && was !== undefined && picks[order[step]] === was.pick ? was.limits : 0;
         call = go();
         end = await call.done;
       }
@@ -367,8 +384,12 @@ export namespace AskAI {
     return Pick.falls(pick, list, config.OFFER.catalog, is_compactor(who) ? {} : config.OFFER.efforts);
   }
 
+  export function sig(picks: Pick[]): string {
+    return picks.map(Pick.label).join();
+  }
+
   export function same(a: Pick[], b: Pick[]): boolean {
-    return a.map(Pick.label).join() === b.map(Pick.label).join();
+    return AskAI.sig(a) === AskAI.sig(b);
   }
 
   export async function nap_till_woken(ask: { repick?: () => Pick; who?: string }, picks: Pick[], ms: number, stopped: AbortSignal): Promise<void> {

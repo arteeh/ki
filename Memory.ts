@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import { basename } from "node:path";
-import { AskAI, type Again, type Asked, type Block, type Call, type End as Answered, type Event, type Img, type Kind, type Media, type Say } from "./AskAI.ts";
+import { AskAI, type Again, type Asked, type Block, type Call, type End as Answered, type Event, type Img, type Kind, type Media, type Picked, type Say } from "./AskAI.ts";
 import { call_parse, report_read, tool_name } from "./Call.ts";
 import { CAP, clip_page, text_pages } from "./Clip.ts";
 import * as config from "./Config.ts";
@@ -135,6 +135,7 @@ type Tree = {
   done   : boolean;
   wait   : Set<() => void>;
   again  : Again | null;
+  burst  : (Picked & { reload: number }) | null;
 };
 
 type Hooks = {
@@ -193,7 +194,7 @@ export namespace Memory {
     const mem: Memory = {
       dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, active_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, draft: "", queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: config.MEMORY_CONTEXT }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
-      leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null,
+      leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null, burst: null,
     };
     const saved = Memory.saved(dir);
     mem.pick = saved?.pick ?? null;
@@ -1402,6 +1403,7 @@ export namespace Memory {
     while (!mem.done && !mem.busy) {
       const one = Memory.next(mem);
       if (one === null) {
+        mem.burst = null;
         if (stored) {
           Memory.fit(mem);
         }
@@ -1489,6 +1491,7 @@ export namespace Memory {
   }
 
   export function pause(mem: Memory): void {
+    mem.burst = null;
     mem.hold[1] = "paused";
     mem.calls.forEach((sum, call) => sum.kind === "import" && call.stop());
   }
@@ -1525,6 +1528,7 @@ export namespace Memory {
 
   export function stop(mem: Memory): void {
     mem.done = true;
+    mem.burst = null;
     mem.calls.forEach((_, call) => call.stop());
     mem.fds.forEach((fd) => fs.closeSync(fd));
     mem.fds.clear();
@@ -1589,9 +1593,22 @@ export namespace Memory {
 
   export function ask(mem: Memory, l: number, i: number, blocks: Block[]): Call {
     const own = Memory.served(mem, l, i) === "compactor";
+    const who = own ? "compactor" : "import";
     const repick = () => Pick.ask(config.COMPACTOR, config.OFFER.catalog);
+    const pick = repick();
+    const reload = config.RELOAD;
+    if (mem.burst !== null && (mem.burst.reload !== reload || mem.burst.sig !== AskAI.sig(AskAI.falls(pick, who)))) {
+      mem.burst = null;
+    }
+    const start = mem.burst === null ? undefined : { sig: mem.burst.sig, k: mem.burst.k };
     const told: { again: Again | null } = { again: null };
-    return AskAI.ask({ ...mem.share(), ...repick(), blocks, patient: true, repick, yields: !own, who: own ? "compactor" : "import" }, (ev) => Memory.heard(mem, own, ev, told));
+    const call = AskAI.ask({ ...mem.share(), ...pick, blocks, patient: true, repick, start, yields: !own, who }, (ev) => Memory.heard(mem, own, ev, told));
+    const done = call.done.then((end) => {
+      const picked = end.ok && !mem.done && (own || mem.hold[1] === null) && config.RELOAD === reload ? end.picked : undefined;
+      mem.burst = picked !== undefined && picked.k > 0 ? { sig: picked.sig, k: picked.k, reload } : null;
+      return end;
+    });
+    return { ...call, done };
   }
 
   export function heard(mem: Memory, own: boolean, ev: Event, told: { again: Again | null }): void {

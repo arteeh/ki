@@ -367,6 +367,7 @@ export const EFFORTS: Efforts = config_efforts_read();
 let KEPT: string[] = [];
 
 export const RELOADED = new Set<() => void>();
+export let RELOAD = 0;
 
 // what config_said told already
 const SAID = new Set<string>();
@@ -957,6 +958,7 @@ export function config_reload(): void {
   THINKING = made.thinking;
   MCP_OFF = made.off;
   Object.assign(KEYS, keys);
+  RELOAD++;
   RELOADED.forEach((f) => f());
 }
 
