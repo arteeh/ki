@@ -421,7 +421,7 @@ export function config_value(file: Record<string, unknown>, key: string): string
 export function config_default(file: Record<string, unknown>, key: string): string {
   const def = SETTINGS.find((s) => s.key === key)?.def ?? "";
   if (key === "models") {
-    return config_default_models();
+    return config_default_models(file);
   }
   if (key !== "vendors" && key !== "compactor") {
     return def;
@@ -449,11 +449,12 @@ function config_default_compactor(file: Record<string, unknown>, def: string, us
   return [vendor, model.label, model.effort, "slow"].join(":");
 }
 
-// the models of the lists of the plans signed in to here and of the APIs
-// with a key set, till the user picks their own
-function config_default_models(): string {
+// the models of the lists of the plans signed in to here, the APIs with a
+// key set, and any vendor already named, till the user picks their own
+function config_default_models(file: Record<string, unknown>): string {
   const usable = config_usable();
-  return [...new Set(VENDORS.filter((v) => usable.includes(v)).flatMap((v) => LISTS.own[v] ?? []).map((m) => m.label))].join();
+  const named = config_named(file);
+  return [...new Set(VENDORS.filter((v) => usable.includes(v) || named.includes(v)).flatMap((v) => LISTS.own[v] ?? []).map((m) => m.label))].join();
 }
 
 function config_models(text: string): string[] {

@@ -453,6 +453,11 @@ const SIGN_IN: Partial<Record<Vendor, string>> = {
   "google-sub" : "ki serve google login",
 };
 
+export function sign_in_html(v: Vendor, signed: boolean): string {
+  const login = SIGN_IN[v];
+  return signed ? "Signed in" : login === undefined ? "" : "<code>" + esc(login) + "</code>";
+}
+
 const VENDOR_KEY: Record<string, string> = { "openrouter-api": "openrouter" };
 
 // the server's settings, each saved as it's changed (#125); what the
@@ -507,7 +512,7 @@ function company_html(b: (typeof COMPANIES)[number], page: Page, all: Map<string
   const login = SIGN_IN[v];
   const how = key !== undefined
     ? (key.from === "env" ? `<p class="meta">Set by ${esc(key.env)}</p>` : key_html(key))
-    : login === undefined ? "" : `<p class="meta">${page.usable.includes(v) ? "Signed in" : "<code>" + esc(login) + "</code>"}</p>`;
+    : login === undefined ? "" : `<p class="meta" data-sign-in="${v}">${sign_in_html(v, page.usable.includes(v))}</p>`;
   const zdr_box = b.company !== "openrouter" || zdr === undefined ? "" : `<div class="set zdr" data-key="zdr"><label class="opt"><span>Zero Data Retention</span><input type="checkbox" role="switch" class="switch" name="zdr" value="on"${zdr.value === "off" ? "" : " checked"}${locked(zdr)}></label>${set_by(zdr)}<p class="err"></p></div>`;
   const warn = b.company === "openrouter" ? `<p class="warn" role="status"></p>` : "";
   return `<div class="card set block" data-key="vendors models" data-company="${b.company}">${head}${set_by(vendors)}${how}${zdr_box}<div class="mwrap" data-l="m:${b.company}"></div>${set_by(all.get("models"))}${warn}<p class="err"></p></div>`;

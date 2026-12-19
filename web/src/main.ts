@@ -3817,6 +3817,12 @@ function settings_draw(page: Page): void {
         if (from) from.outerHTML = Html.key_from(k);
       }
     }
+    if (previous.usable.join() !== page.usable.join()) {
+      for (const c of Html.COMPANIES) {
+        const el = form.querySelector<HTMLElement>(`[data-sign-in="${c.vendor}"]`);
+        if (el !== null) el.innerHTML = Html.sign_in_html(c.vendor, page.usable.includes(c.vendor));
+      }
+    }
     const now = blocks_of();
     const models_changed = [...now].some(([c, models]) => models.join() !== (blocks.get(c) ?? []).join());
     const zdr_changed = previous.settings.find((r) => r.key === "zdr")?.value !== row("zdr")?.value;
