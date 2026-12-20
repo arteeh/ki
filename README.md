@@ -27,11 +27,15 @@ Install
 
 Linux, macOS or WSL:
 
-`curl -fsSL https://github.com/arteeh/ki/releases/latest/download/install.sh | sh`
+```sh
+curl -fsSL https://github.com/arteeh/ki/releases/latest/download/install.sh | sh
+```
 
 Windows (PowerShell, no admin needed):
 
-`irm https://github.com/arteeh/ki/releases/latest/download/install.ps1 | iex`
+```powershell
+irm https://github.com/arteeh/ki/releases/latest/download/install.ps1 | iex
+```
 
 Either way you get one `ki` program (in `~/.local/bin`, or `%LOCALAPPDATA%\Programs\ki` on Windows). `ki update` installs the newest release and restarts the background services on it.
 
