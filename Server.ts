@@ -389,8 +389,11 @@ namespace Chat {
           return [];
         }
         seen.add(a.id);
+        if (a.temp !== 0) {
+          return walk(a.id, depth, seen);
+        }
         return [
-          "  ".repeat(depth) + "- " + a.name + (a.temp !== 0 ? " (temp)" : "") + ": " + a.about,
+          "  ".repeat(depth) + "- " + a.name + ": " + a.about,
           ...walk(a.id, depth + 1, seen),
         ];
       });
@@ -400,9 +403,9 @@ namespace Chat {
   export function system(chat: Chat): { system: string; own: string } {
     const agent = Team.get(chat.id);
     const name = agent?.name ?? "";
-    const active = Team.active();
+    const permanent = Team.active().filter((a) => a.temp === 0);
     const shared = [Prompts.prompt("prompt", { Name: name })];
-    if (active.length > 1) {
+    if (permanent.length > 1) {
       shared.push(Prompts.prompt("team", { Name: name, tree: Chat.team_tree() }));
     }
     return { system: shared.join("\n\n"), own: Chat.you(chat, agent) };
@@ -1800,7 +1803,8 @@ namespace Chat {
       }
       const bg = Tools.bg(chat.tools, (a) => a === child.id);
       const parked = c.main.limit;
-      if (!c.main.busy && !Chat.has_deferred_turn(c) && parked === null && bg.length === 0) {
+      const deferred = Chat.has_deferred_turn(c);
+      if (!c.main.busy && !deferred && parked === null && bg.length === 0 && child.temp === 0) {
         continue;
       }
       const status = parked !== null
@@ -1809,7 +1813,9 @@ namespace Chat {
           ? "working"
           : bg.length > 0
             ? "waiting on " + bg.map((j) => j.id).join(", ")
-            : "starting";
+            : deferred
+              ? "starting"
+              : "idle";
       out.push(child.name + " (" + child.id + ": " + status + ")");
     }
     return out;
