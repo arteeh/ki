@@ -178,11 +178,13 @@ body.list > :is(header, #log) { display: none; }
 .chev { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .18s cubic-bezier(.2,.8,.2,1); }
 .cluster.open .chev { transform: rotate(90deg); }
 #list .node.is-dragging { opacity: .24; }
-.mate.drop-into { background: var(--hover) !important; box-shadow: inset 0 0 0 2px var(--frame); }
+#list .rows.spin-reset :is(.pic-wrap.busy, .mini.busy, .cluster.busy-inside .more-count.busy)::after { animation: none; }
+.mate.drop-into { background: var(--hover) !important; box-shadow: inset 0 0 0 2px var(--mid); }
+.mate[aria-current="page"].drop-into { background: color-mix(in srgb, var(--hover) 86%, var(--mid)) !important; box-shadow: inset 0 0 0 2px var(--mid); }
 .ghost { position: fixed; z-index: 100; pointer-events: none; border-radius: 12px; background: var(--lift); box-shadow: var(--shadow); outline: 1px solid var(--hair); transform: scale(1.02); opacity: 1; will-change: left, top; }
 .ghost.has-team::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -5px; height: 6px; border-radius: 0 0 10px 10px; background: var(--block); border: 1px solid var(--hair); border-top: 0; z-index: -1; }
-.drop-line { position: absolute; height: 2.5px; border-radius: 2px; background: var(--frame); pointer-events: none; z-index: 20; display: none; transform: translateY(-50%); transition: top 70ms ease-out, left 90ms ease-out; }
-.drop-line::before { content: ""; position: absolute; left: -4px; top: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--frame); transform: translateY(-50%); }
+.drop-line { position: absolute; height: 2.5px; border-radius: 2px; background: var(--mid); pointer-events: none; z-index: 20; display: none; transform: translateY(-50%); transition: top 70ms ease-out, left 90ms ease-out; }
+.drop-line::before { content: ""; position: absolute; left: -4px; top: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--mid); transform: translateY(-50%); }
 .faces { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 8px; }
 .faces .face { display: grid; place-items: center; justify-self: center; padding: 3px; border-radius: 50%; cursor: pointer; }
 .faces input { position: absolute; opacity: 0; pointer-events: none; }

@@ -7,14 +7,14 @@ const OVERRIDES_KEY = "ki.tree.overrides";
 const TOUCH_MOVE_PX = 8;
 const BUSY_PERIOD_MS = 3000;
 const MOVE_HOLD_MS = 5000;
+const BUSY_SEL = ".pic-wrap.busy, .mini.busy, .more-count.busy";
 
 type PendingMove = {
-  id          : string;
-  parent_id   : string | null;
-  index       : number;
-  base_struct : string;
-  settled     : boolean;
-  timer       : ReturnType<typeof setTimeout> | null;
+  id        : string;
+  parent_id : string | null;
+  index     : number;
+  settled   : boolean;
+  timer     : ReturnType<typeof setTimeout> | null;
 };
 
 type DropTarget =
@@ -54,8 +54,8 @@ let on_move: OnMove = () => Promise.resolve(true);
 
 let active_agents: View.Mate[] = [];
 let last_server_team: View.Mate[] = [];
-let last_raw_struct = "";
 let pending_moves: PendingMove[] = [];
+let move_chain: Promise<void> = Promise.resolve();
 let selected_id: string | null = null;
 let overrides = new Map<string, boolean>();
 let auto_expanded = new Set<string>();
@@ -64,9 +64,31 @@ let last_render_key = "";
 let drag: DragState | null = null;
 let pending_draw: { team: View.Mate[]; here: string | null } | null = null;
 let suppress_click_until = 0;
+let was_visible = false;
 
-function sync_spinner(el: HTMLElement): void {
-  el.style.setProperty("--spin-delay", "-" + (performance.now() % BUSY_PERIOD_MS).toFixed(1) + "ms");
+function sync_spinner(el: HTMLElement, phase_ms = performance.now() % BUSY_PERIOD_MS): void {
+  el.style.setProperty("--spin-delay", "-" + phase_ms.toFixed(1) + "ms");
+}
+
+function sync_spinners_in(container: HTMLElement): void {
+  const phase_ms = performance.now() % BUSY_PERIOD_MS;
+  for (const el of container.querySelectorAll<HTMLElement>(BUSY_SEL)) {
+    sync_spinner(el, phase_ms);
+  }
+}
+
+function resync_spinners(container: HTMLElement): void {
+  const busy = [...container.querySelectorAll<HTMLElement>(BUSY_SEL)];
+  if (busy.length === 0) {
+    return;
+  }
+  container.classList.add("spin-reset");
+  void container.offsetWidth;
+  const phase_ms = performance.now() % BUSY_PERIOD_MS;
+  for (const el of busy) {
+    sync_spinner(el, phase_ms);
+  }
+  container.classList.remove("spin-reset");
 }
 
 function set_busy_state(el: HTMLElement, busy: boolean): void {
@@ -106,10 +128,14 @@ function by_id(id: string | null): View.Mate | undefined {
   return id === null ? undefined : active_agents.find((a) => a.id === id);
 }
 
-function kids_of(parent_id: string | null): View.Mate[] {
-  return active_agents
+function kids_in(list: View.Mate[], parent_id: string | null): View.Mate[] {
+  return list
     .filter((a) => a.parent === parent_id)
     .sort((a, b) => a.ord - b.ord || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+function kids_of(parent_id: string | null): View.Mate[] {
+  return kids_in(active_agents, parent_id);
 }
 
 function depth_of(id: string): number {
@@ -250,6 +276,103 @@ function mini_face_html(picture: string): string {
   return src === "" ? `<span class="pic"></span>` : `<img src="${Html.esc(src)}" alt="" draggable="false">`;
 }
 
+function sync_pic_wrap(pic_wrap: HTMLElement, a: View.Mate): void {
+  set_busy_state(pic_wrap, a.busy);
+  const pic_key = a.picture + ":" + (a.temp ? 1 : 0);
+  if (pic_wrap.dataset.pic !== pic_key) {
+    pic_wrap.dataset.pic = pic_key;
+    pic_wrap.innerHTML = Html.face_html(a.picture, a.temp);
+    const img = pic_wrap.querySelector("img");
+    if (img !== null) {
+      img.draggable = false;
+    }
+  }
+}
+
+function sync_mini(m: HTMLElement, kid: View.Mate): void {
+  const k_busy = kid.busy || subtree_stats(kid.id).busy;
+  m.classList.toggle("temp", Boolean(kid.temp));
+  set_busy_state(m, k_busy);
+  if (m.dataset.pic !== kid.picture) {
+    m.dataset.pic = kid.picture;
+    m.innerHTML = mini_face_html(kid.picture);
+  }
+}
+
+function sync_pill(end: HTMLElement, a: View.Mate, is_open: boolean, unread_sub: number): void {
+  const pill_want = a.unread > 0
+    ? { cls: "pill", text: String(a.unread) }
+    : !is_open && unread_sub > 0
+      ? { cls: "pill soft", text: String(unread_sub) }
+      : null;
+  const pill = end.querySelector<HTMLElement>(":scope > .pill");
+  if (pill_want === null) {
+    pill?.remove();
+  } else if (pill !== null) {
+    if (pill.className !== pill_want.cls) {
+      pill.className = pill_want.cls;
+    }
+    if (pill.textContent !== pill_want.text) {
+      pill.textContent = pill_want.text;
+    }
+  } else {
+    const made = document.createElement("span");
+    made.className = pill_want.cls;
+    made.textContent = pill_want.text;
+    end.prepend(made);
+  }
+}
+
+function sync_cluster(btn: HTMLElement, a: View.Mate, kids: View.Mate[], is_open: boolean, busy_sub: boolean): void {
+  btn.classList.toggle("open", is_open);
+  btn.classList.toggle("busy-inside", !is_open && busy_sub);
+  btn.setAttribute("aria-expanded", String(is_open));
+  btn.setAttribute("aria-label", is_open ? "Collapse " + a.name : "Expand " + a.name);
+  if (!is_open) {
+    const minis = btn.querySelectorAll<HTMLElement>(":scope > .minis > .mini");
+    for (let k = 0; k < Math.min(3, kids.length); k++) {
+      sync_mini(minis[k], kids[k]);
+    }
+    const more = btn.querySelector<HTMLElement>(":scope > .more-count");
+    if (more !== null) {
+      const overflow_busy = kids.slice(3).some((k) => k.busy || subtree_stats(k.id).busy);
+      set_busy_state(more, overflow_busy);
+      const txt = "+" + (kids.length - 3);
+      if (more.textContent !== txt) {
+        more.textContent = txt;
+      }
+    }
+  }
+}
+
+function sync_row(row: HTMLElement, a: View.Mate, kids: View.Mate[], is_open: boolean, stats: { busy: boolean; unread: number }): void {
+  if (a.id === selected_id) {
+    row.setAttribute("aria-current", "page");
+  } else {
+    row.removeAttribute("aria-current");
+  }
+  const pic_wrap = row.querySelector<HTMLElement>(":scope > .pic-wrap");
+  if (pic_wrap !== null) {
+    sync_pic_wrap(pic_wrap, a);
+  }
+  const b = row.querySelector<HTMLElement>(":scope > .text > b");
+  if (b !== null && b.textContent !== a.name) {
+    b.textContent = a.name;
+  }
+  const sm = row.querySelector<HTMLElement>(":scope > .text > small");
+  if (sm !== null && sm.textContent !== a.last) {
+    sm.textContent = a.last;
+  }
+  const end = row.querySelector<HTMLElement>(":scope > .end");
+  if (end !== null) {
+    sync_pill(end, a, is_open, stats.unread);
+    const btn = end.querySelector<HTMLElement>(":scope > .cluster");
+    if (btn !== null) {
+      sync_cluster(btn, a, kids, is_open, stats.busy);
+    }
+  }
+}
+
 function render_node(a: View.Mate, depth: number): HTMLElement {
   const kids = kids_of(a.id);
   const is_open = kids.length > 0 && is_expanded(a.id);
@@ -267,79 +390,36 @@ function render_node(a: View.Mate, depth: number): HTMLElement {
   row.dataset.id = a.id;
   row.dataset.depth = String(depth);
   row.draggable = false;
-  if (a.id === selected_id) {
-    row.setAttribute("aria-current", "page");
-  }
 
   const pic_wrap = document.createElement("span");
-  pic_wrap.className = "pic-wrap" + (a.busy ? " busy" : "");
-  pic_wrap.dataset.pic = a.picture + ":" + (a.temp ? 1 : 0);
-  if (a.busy) {
-    sync_spinner(pic_wrap);
-  }
-  pic_wrap.innerHTML = Html.face_html(a.picture, a.temp);
-  const img = pic_wrap.querySelector("img");
-  if (img !== null) {
-    img.draggable = false;
-  }
+  pic_wrap.className = "pic-wrap";
 
   const text = document.createElement("span");
   text.className = "text";
-  const b = document.createElement("b");
-  b.textContent = a.name;
-  const sm = document.createElement("small");
-  sm.textContent = a.last;
-  text.append(b, sm);
+  text.append(document.createElement("b"), document.createElement("small"));
 
   const end = document.createElement("span");
   end.className = "end";
 
-  if (a.unread > 0) {
-    const pill = document.createElement("span");
-    pill.className = "pill";
-    pill.textContent = String(a.unread);
-    end.appendChild(pill);
-  } else if (!is_open && stats.unread > 0) {
-    const pill = document.createElement("span");
-    pill.className = "pill soft";
-    pill.textContent = String(stats.unread);
-    end.appendChild(pill);
-  }
-
   if (kids.length > 0) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "cluster" + (is_open ? " open" : "") + (!is_open && stats.busy ? " busy-inside" : "");
-    btn.setAttribute("aria-expanded", String(is_open));
-    btn.setAttribute("aria-label", is_open ? "Collapse " + a.name : "Expand " + a.name);
-
+    btn.className = "cluster";
     if (!is_open) {
       const minis = document.createElement("span");
       minis.className = "minis";
-      for (const k of kids.slice(0, 3)) {
-        const k_busy = k.busy || subtree_stats(k.id).busy;
+      for (let k = 0; k < Math.min(3, kids.length); k++) {
         const m = document.createElement("span");
-        m.className = "mini" + (k.temp ? " temp" : "") + (k_busy ? " busy" : "");
-        m.dataset.pic = k.picture;
-        if (k_busy) {
-          sync_spinner(m);
-        }
-        m.innerHTML = mini_face_html(k.picture);
+        m.className = "mini";
         minis.appendChild(m);
       }
       btn.appendChild(minis);
       if (kids.length > 3) {
-        const overflow_busy = kids.slice(3).some((k) => k.busy || subtree_stats(k.id).busy);
         const more = document.createElement("span");
-        more.className = "more-count" + (overflow_busy ? " busy" : "");
-        if (overflow_busy) {
-          sync_spinner(more);
-        }
-        more.textContent = "+" + (kids.length - 3);
+        more.className = "more-count";
         btn.appendChild(more);
       }
     }
-
     btn.insertAdjacentHTML("beforeend", `<svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>`);
     btn.addEventListener("pointerdown", (e) => e.stopPropagation());
     btn.addEventListener("click", (e) => {
@@ -351,6 +431,7 @@ function render_node(a: View.Mate, depth: number): HTMLElement {
   }
 
   row.append(pic_wrap, text, end);
+  sync_row(row, a, kids, is_open, stats);
   node_el.appendChild(row);
 
   if (is_open) {
@@ -437,86 +518,7 @@ function reconcile_nodes(container: HTMLElement, list: View.Mate[], depth: numbe
 
     const row = node_el.querySelector<HTMLElement>(":scope > .mate");
     if (row !== null) {
-      if (a.id === selected_id) {
-        row.setAttribute("aria-current", "page");
-      } else {
-        row.removeAttribute("aria-current");
-      }
-      const pic_wrap = row.querySelector<HTMLElement>(":scope > .pic-wrap");
-      if (pic_wrap !== null) {
-        set_busy_state(pic_wrap, a.busy);
-        const pic_key = a.picture + ":" + (a.temp ? 1 : 0);
-        if (pic_wrap.dataset.pic !== pic_key) {
-          pic_wrap.dataset.pic = pic_key;
-          pic_wrap.innerHTML = Html.face_html(a.picture, a.temp);
-          const img = pic_wrap.querySelector("img");
-          if (img !== null) {
-            img.draggable = false;
-          }
-        }
-      }
-      const b = row.querySelector<HTMLElement>(":scope > .text > b");
-      if (b !== null && b.textContent !== a.name) {
-        b.textContent = a.name;
-      }
-      const sm = row.querySelector<HTMLElement>(":scope > .text > small");
-      if (sm !== null && sm.textContent !== a.last) {
-        sm.textContent = a.last;
-      }
-      const end = row.querySelector<HTMLElement>(":scope > .end");
-      if (end !== null) {
-        const pill_want = a.unread > 0
-          ? { cls: "pill", text: String(a.unread) }
-          : !is_open && stats.unread > 0
-            ? { cls: "pill soft", text: String(stats.unread) }
-            : null;
-        const pill = end.querySelector<HTMLElement>(":scope > .pill");
-        if (pill_want === null) {
-          pill?.remove();
-        } else if (pill !== null) {
-          if (pill.className !== pill_want.cls) {
-            pill.className = pill_want.cls;
-          }
-          if (pill.textContent !== pill_want.text) {
-            pill.textContent = pill_want.text;
-          }
-        } else {
-          const made = document.createElement("span");
-          made.className = pill_want.cls;
-          made.textContent = pill_want.text;
-          end.prepend(made);
-        }
-        const btn = end.querySelector<HTMLElement>(":scope > .cluster");
-        if (btn !== null) {
-          btn.classList.toggle("open", is_open);
-          btn.classList.toggle("busy-inside", !is_open && stats.busy);
-          btn.setAttribute("aria-expanded", String(is_open));
-          btn.setAttribute("aria-label", is_open ? "Collapse " + a.name : "Expand " + a.name);
-          if (!is_open) {
-            const minis = btn.querySelectorAll<HTMLElement>(":scope > .minis > .mini");
-            for (let k = 0; k < Math.min(3, kids.length); k++) {
-              const kid = kids[k];
-              const m = minis[k];
-              const k_busy = kid.busy || subtree_stats(kid.id).busy;
-              m.classList.toggle("temp", Boolean(kid.temp));
-              set_busy_state(m, k_busy);
-              if (m.dataset.pic !== kid.picture) {
-                m.dataset.pic = kid.picture;
-                m.innerHTML = mini_face_html(kid.picture);
-              }
-            }
-            const more = btn.querySelector<HTMLElement>(":scope > .more-count");
-            if (more !== null) {
-              const overflow_busy = kids.slice(3).some((k) => k.busy || subtree_stats(k.id).busy);
-              set_busy_state(more, overflow_busy);
-              const txt = "+" + (kids.length - 3);
-              if (more.textContent !== txt) {
-                more.textContent = txt;
-              }
-            }
-          }
-        }
-      }
+      sync_row(row, a, kids, is_open, stats);
     }
     if (is_open) {
       const kids_el = node_el.querySelector<HTMLElement>(":scope > .kids");
@@ -648,6 +650,7 @@ function begin_drag(): void {
   ghost.style.width = rect.width + "px";
   ghost.style.left = rect.left + "px";
   ghost.style.top = rect.top + "px";
+  sync_spinners_in(ghost);
   document.body.appendChild(ghost);
   drag.ghost = ghost;
 
@@ -832,12 +835,6 @@ function update_drop_target(client_x: number, client_y: number): void {
   }
 }
 
-function kids_in(list: View.Mate[], parent_id: string | null): View.Mate[] {
-  return list
-    .filter((a) => a.parent === parent_id)
-    .sort((a, b) => a.ord - b.ord || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-}
-
 function struct_of(list: View.Mate[]): string {
   return list.map((m) => m.id + ":" + (m.parent ?? "") + ":" + m.ord).join("|");
 }
@@ -890,6 +887,40 @@ function drop_pending(m: PendingMove): void {
   pending_moves = pending_moves.filter((x) => x !== m);
 }
 
+function prune_settled(raw_active: View.Mate[]): boolean {
+  let last_matched = -1;
+  for (let i = 0; i < pending_moves.length; i++) {
+    if (!pending_moves[i].settled) {
+      break;
+    }
+    if (matches_move(raw_active, pending_moves[i])) {
+      last_matched = i;
+    }
+  }
+  if (last_matched < 0) {
+    return false;
+  }
+  for (let i = 0; i <= last_matched; i++) {
+    const m = pending_moves[i];
+    if (m.timer !== null) {
+      clearTimeout(m.timer);
+      m.timer = null;
+    }
+  }
+  pending_moves.splice(0, last_matched + 1);
+  return true;
+}
+
+function reconcile_after_move(): void {
+  const team = pending_draw !== null ? pending_draw.team : last_server_team;
+  const here = pending_draw !== null ? pending_draw.here : selected_id;
+  if (drag === null || !drag.active) {
+    last_struct_key = "";
+    last_render_key = "";
+  }
+  list_draw(team, here);
+}
+
 function commit_drop(): boolean {
   if (drag === null || !drag.active || !drag.moved || drag.target === null) {
     return false;
@@ -928,7 +959,7 @@ function commit_drop(): boolean {
     return false;
   }
 
-  const move: PendingMove = { id: item.id, parent_id: t.parent_id, index, base_struct: last_raw_struct, settled: false, timer: null };
+  const move: PendingMove = { id: item.id, parent_id: t.parent_id, index, settled: false, timer: null };
   pending_moves.push(move);
   apply_move_in(active_agents, item.id, t.parent_id, index);
 
@@ -945,22 +976,22 @@ function commit_drop(): boolean {
   last_struct_key = struct_of(active_agents);
   last_render_key = "";
 
-  void on_move(item.id, t.parent_id, index).then((ok) => {
+  move_chain = move_chain.then(async () => {
+    const ok = await on_move(move.id, move.parent_id, move.index).catch(() => false);
     if (!ok) {
       drop_pending(move);
-      last_struct_key = "";
-      last_render_key = "";
-      apply_team(last_server_team, selected_id, true);
+      reconcile_after_move();
       return;
     }
     move.settled = true;
-    const raw_active = last_server_team.filter((a) => a.archived === 0);
-    if (last_raw_struct !== move.base_struct || matches_move(raw_active, move)) {
-      drop_pending(move);
+    const latest = (pending_draw !== null ? pending_draw.team : last_server_team).filter((a) => a.archived === 0);
+    if (prune_settled(latest)) {
+      reconcile_after_move();
       return;
     }
     move.timer = setTimeout(() => {
       drop_pending(move);
+      reconcile_after_move();
     }, MOVE_HOLD_MS);
   });
   return true;
@@ -988,7 +1019,7 @@ function cleanup_drag(committed: boolean): void {
       last_struct_key = "";
       last_render_key = "";
     }
-    apply_team(queued.team, queued.here, true);
+    apply_team(queued.team, queued.here);
     return;
   }
   if (committed) {
@@ -996,17 +1027,11 @@ function cleanup_drag(committed: boolean): void {
   }
 }
 
-function apply_team(team: View.Mate[], here: string | null, draw_now: boolean): void {
+function apply_team(team: View.Mate[], here: string | null): void {
   last_server_team = team.map((m) => ({ ...m }));
   const raw_active = team.filter((m) => m.archived === 0).map((m) => ({ ...m }));
-  const raw_struct = struct_of(raw_active);
-  last_raw_struct = raw_struct;
 
-  for (const m of [...pending_moves]) {
-    if (m.settled && (raw_struct !== m.base_struct || matches_move(raw_active, m))) {
-      drop_pending(m);
-    }
-  }
+  prune_settled(raw_active);
 
   const active = raw_active;
   for (const m of pending_moves) {
@@ -1027,7 +1052,7 @@ function apply_team(team: View.Mate[], here: string | null, draw_now: boolean): 
 
   const struct_key = struct_of(active);
   const render_key = struct_key + "#" + (here ?? "") + "#" + active.map((m) => [m.name, m.picture, m.last, m.unread, m.busy ? 1 : 0, m.temp ? 1 : 0].join(",")).join("|");
-  if (draw_now && render_key === last_render_key) {
+  if (render_key === last_render_key) {
     return;
   }
   active_agents = active;
@@ -1035,12 +1060,10 @@ function apply_team(team: View.Mate[], here: string | null, draw_now: boolean): 
   const struct_changed = struct_key !== last_struct_key;
   last_struct_key = struct_key;
   last_render_key = render_key;
-  if (draw_now) {
-    if (!struct_changed && reconcile_in_place()) {
-      return;
-    }
-    render(struct_changed);
+  if (!struct_changed && reconcile_in_place()) {
+    return;
   }
+  render(struct_changed);
 }
 
 export function list_init(rows: HTMLElement, move: OnMove): void {
@@ -1061,9 +1084,17 @@ export function list_init(rows: HTMLElement, move: OnMove): void {
     rows_inner_el.appendChild(drop_line_el);
   }
 
+  was_visible = rows.clientWidth > 0 && rows.clientHeight > 0;
   list_sync_margin();
 
   const ro = new ResizeObserver(() => {
+    const visible = rows.clientWidth > 0 && rows.clientHeight > 0;
+    if (!visible) {
+      was_visible = false;
+      return;
+    }
+    const became_visible = !was_visible;
+    was_visible = true;
     if (drag !== null && drag.active) {
       return;
     }
@@ -1074,6 +1105,9 @@ export function list_init(rows: HTMLElement, move: OnMove): void {
     }
     if (!reconcile_in_place()) {
       render(false);
+    }
+    if (became_visible) {
+      resync_spinners(rows);
     }
   });
   ro.observe(rows);
@@ -1193,5 +1227,5 @@ export function list_draw(team: View.Mate[], here: string | null): void {
     pending_draw = { team: team.map((m) => ({ ...m })), here };
     return;
   }
-  apply_team(team, here, true);
+  apply_team(team, here);
 }
