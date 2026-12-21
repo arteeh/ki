@@ -2,6 +2,7 @@ import type { Vendor } from "../../AskAI.ts";
 import * as Call from "../../Call.ts";
 import * as Md from "../../Md.ts";
 import { Pick, VENDORS, type Catalog, type Company } from "../../Pick.ts";
+import type { Peer } from "../../Peers.ts";
 import type { Sender } from "../../Senders.ts";
 import type { Key, Page, Row } from "../../Settings.ts";
 import * as Theme from "../../Theme.ts";
@@ -391,7 +392,7 @@ export function archived_html(team: View.Mate[]): string {
 // are no settings to show
 export function account_html(): string {
   const foot = `<div class="foot"><button class="chip out">Sign out</button><span class="ver"></span></div>`;
-  return `<div class="owned"></div><div class="notify-slot"></div>` + section_html("MCP servers", `<div class="mcp"></div>`) + section_html("Senders", `<div class="senders"></div>`) + `<div class="archived"></div>` + foot;
+  return `<div class="owned"></div><div class="notify-slot"></div>` + section_html("MCP servers", `<div class="mcp"></div>`) + section_html("Senders", `<div class="senders"></div>`) + section_html("Peers", `<div class="peers"></div>`) + `<div class="archived"></div>` + foot;
 }
 
 export function senders_html(senders: Sender[], agents: Array<{ id: string; name: string }>, created: { name: string; token: string } | null, editing: string | null): string {
@@ -411,6 +412,19 @@ export function senders_html(senders: Sender[], agents: Array<{ id: string; name
   const list = senders.length === 0 ? `<p class="muted">No senders configured. External requests to <code>POST /api/message/&lt;agent&gt;</code> are refused until you add one.</p>` : senders.map(row).join("");
   const add = `<form class="card sender-add"><p class="card-head">Add sender</p><div class="set"><label>Name</label><div class="field"><input name="name" placeholder="unattended-upgrades" required></div></div><div class="set"><label>Allowed agents</label>${checks(agents.length === 1 ? [agents[0].id] : [])}</div><p class="err"></p><div class="actions"><button type="submit" class="chip">Create sender</button></div></form>`;
   return banner + list + add;
+}
+
+export function peers_html(peers: Peer[], editing: string | null): string {
+  const row = (x: Peer) => {
+    if (editing === x.id) {
+      return `<form class="card peer-edit" data-id="${esc(x.id)}"><div class="set"><label>Name</label><div class="field"><input name="name" value="${esc(x.name)}" required></div></div><div class="set"><label>URL</label><div class="field"><input name="url" value="${esc(x.url)}" required></div></div><div class="set"><label>Token</label><div class="field"><input name="token" type="password" placeholder="Leave blank to keep current token"></div></div><p class="err"></p><div class="actions"><button type="submit" class="chip">Save</button><button type="button" class="chip cancel-edit">Cancel</button></div></form>`;
+    }
+    const tok = x.tail === "" ? "Token set" : "Token …" + x.tail;
+    return `<div class="card peer-row" data-id="${esc(x.id)}"><div class="item"><p><b>${esc(x.name)}</b><small>${esc(x.url)} · ${esc(tok)}</small></p><div class="actions"><button type="button" class="chip" data-edit="${esc(x.id)}">Edit</button><button type="button" class="chip red" data-remove="${esc(x.id)}">Remove</button></div></div></div>`;
+  };
+  const list = peers.length === 0 ? `<p class="muted">No outbound peers configured. Add a remote Ki server to let agents message <code>agent@peer</code>.</p>` : peers.map(row).join("");
+  const add = `<form class="card peer-add"><p class="card-head">Add peer</p><div class="set"><label>Name</label><div class="field"><input name="name" placeholder="work" required></div></div><div class="set"><label>URL</label><div class="field"><input name="url" placeholder="https://ki.example.ts.net" required></div></div><div class="set"><label>Token</label><div class="field"><input name="token" type="password" placeholder="Sender token from remote server" required></div></div><p class="err"></p><div class="actions"><button type="submit" class="chip">Add peer</button></div></form>`;
+  return list + add;
 }
 
 export function notify_html(notify: Notify): string {

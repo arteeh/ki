@@ -108,14 +108,14 @@ const OWN: Spec[] = [
     at      : { type: "string", description: "For add (once): YYYY-MM-DD HH:MM in zone." },
     cron    : { type: "string", description: "For add (recurring): 5-field cron in zone." },
     zone    : { type: "string", description: "For add: IANA time zone (e.g. Europe/Amsterdam, UTC)." },
-    to      : { type: "string", description: "For add: target agent name/ID to message instead of prompting yourself (0 tokens on you)." },
+    to      : { type: "string", description: "For add: target agent name/ID (or agent@peer) to message instead of prompting yourself (0 tokens on you)." },
     device  : { type: "string", description: "For add (with command): device name to run a shell command on." },
     command : { type: "string", description: "For add (with device): shell command to run (0 tokens when silent)." },
     when    : { type: "string", enum: ["fail", "output"], description: "For device+command: wake on non-zero exit only (\"fail\", default) or also non-empty trimmed output (\"output\")." },
     offline : { type: "string", enum: ["fail", "defer", "skip"], description: "For device+command when device is offline: \"fail\" (~60s grace then wake, default), \"defer\" (run once on reconnect), or \"skip\"." },
     timeout : { type: "integer", minimum: 1, description: "For device+command: hard timeout in seconds (default 60; kills process tree instead of backgrounding)." },
   }, ["action"]),
-  spec("message", "Message any active agent by name or ID: starts an idle agent, queues/steers a busy agent, or wakes a limit-parked agent (no ack-only messages).", { agent: STR, text: STR }, ["agent", "text"]),
+  spec("message", "Message any active agent by name or ID, or a remote agent as agent@peer: starts an idle agent, queues/steers a busy agent, or wakes a limit-parked agent (no ack-only messages).", { agent: STR, text: STR }, ["agent", "text"]),
 ];
 
 // built at each listing: agent names the configured models offered now

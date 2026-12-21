@@ -16,6 +16,7 @@ import { media_dims } from "./Media.ts";
 import { Memory, type Msg as Log, type Pair, type Room } from "./Memory.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Owner } from "./Owner.ts";
+import { Peers } from "./Peers.ts";
 import { Catalog } from "./Catalog.ts";
 import { Pick } from "./Pick.ts";
 import { ACTIVE_MS, Push } from "./Push.ts";
@@ -197,7 +198,8 @@ const PAGE_CSP   = "default-src 'none'; script-src 'unsafe-inline'; style-src 'u
 const PAGE_BASE  = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>:root { color-scheme: light dark; } body { margin: 10px 12px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color: #111111; background: #ffffff; } a { color: inherit; } @media (prefers-color-scheme: dark) { body { color: #e3e3e6; background: #171719; } }</style><script>(()=>{const w=window,p=w.parent;if(p===w)return;const post=p.postMessage.bind(p),d=document,RO=w.ResizeObserver,MO=w.MutationObserver,raf=w.requestAnimationFrame.bind(w),cs=w.getComputedStyle.bind(w),ceil=Math.ceil,max=Math.max,min=Math.min,now=Date.now,seen=new Set(),clip=/^(hidden|clip|scroll|auto)$/;let h=-1,lastW=w.innerWidth,lastAt=0,burst=0,queued=false;const reset=()=>{seen.clear();burst=0};const measure=(r)=>{const b=r.getBoundingClientRect().height,sh=r.scrollHeight,ih=w.innerHeight;if(sh>ih)return max(b,sh);if(b<sh){let mb=b;const body=d.body;if(body){const sy=w.scrollY||0,st=[];for(let c=body.firstElementChild;c;c=c.nextElementSibling)st.push(c);while(st.length){const el=st.pop(),s=cs(el);if(s.display==="none")continue;const bt=el.getBoundingClientRect().bottom+sy;if(bt>mb)mb=bt;if(!clip.test(s.overflowY)){for(let c=el.firstElementChild;c;c=c.nextElementSibling)st.push(c)}}}return min(sh,max(b,mb))}return b};const send=()=>{const r=d.documentElement;if(!r)return;const n=ceil(measure(r));if(n===h)return;const iw=w.innerWidth,t=now();if(iw!==lastW||t-lastAt>250){lastW=iw;reset()}else if(seen.has(n)||burst>=6)return;seen.add(n);burst++;lastAt=t;h=n;post({ki_page:true,height:n},"*")};const sched=()=>{if(queued)return;queued=true;raf(()=>{queued=false;send()})};const watch=()=>{const r=d.documentElement;if(typeof RO==="function"&&r){const o=new RO(send);o.observe(r);if(d.body)o.observe(d.body)}if(typeof MO==="function"&&r){new MO(sched).observe(r,{subtree:true,childList:true,attributes:true,characterData:true})}send()};for(const ev of["pointerdown","keydown","click","input","change"])w.addEventListener(ev,reset,true);w.addEventListener("transitionend",sched,true);w.addEventListener("animationend",sched,true);d.readyState==="loading"?w.addEventListener("DOMContentLoaded",watch):watch();w.addEventListener("load",send)})()</script>\n`;
 
 const READ        = 2 ** 20;
-const INBOUND_MAX = 2 ** 20;
+const INBOUND_MAX  = 2 ** 20;
+const PEER_TIMEOUT = 15_000;
 
 // what a socket may hold unsent (Bun's default, 16 MiB, drops the rest)
 const BUFFER     = 2 ** 31 - 1;
@@ -1116,6 +1118,9 @@ namespace Chat {
   // another agent's message, as it lands in that one's chat: a turn there,
   // one hop on from this turn's
   export async function message(chat: Chat, to: string, text: string, base_hop = chat.mem.hop, origin = chat.mem.origin ?? chat.id): Promise<Done> {
+    if (to.includes("@")) {
+      return await Chat.message_peer(chat, to, text, base_hop);
+    }
     const name = Chat.name(chat);
     const them = Team.resolve(to, true) ?? Team.by_name(to);
     const hop = base_hop + 1;
@@ -1147,6 +1152,44 @@ namespace Chat {
       ? "Sent to " + them.name + " (" + them.id + "). It will report back when done."
       : "Sent to " + them.name + " (" + them.id + "). It doesn't answer by itself: a reply comes only if it messages you.";
     return { text: note, fail: false };
+  }
+
+  export async function message_peer(chat: Chat, to: string, text: string, base_hop: number): Promise<Done> {
+    const at = to.indexOf("@");
+    const remote = to.slice(0, at).trim();
+    const peer_name = to.slice(at + 1).trim();
+    if (remote === "" || peer_name === "" || peer_name.includes("@") || remote.includes("/")) {
+      return { text: "Invalid remote agent address " + to + ": use agent@peer.", fail: true };
+    }
+    const hop = base_hop + 1;
+    if (hop > config.HOPS) {
+      return { text: "hop limit reached, wait for the user", fail: true };
+    }
+    const peer = Peers.by_name(peer_name);
+    if (peer === null) {
+      const known = Peers.list().map((p) => p.name);
+      return { text: "No peer " + peer_name + "." + (known.length === 0 ? " No outbound peers are configured." : " Peers: " + known.join(", ") + "."), fail: true };
+    }
+    const local_name = Chat.name(chat);
+    const from = !/[@\s\]\x00-\x1f\x7f]/.test(local_name) ? local_name : chat.id;
+    let res: Response;
+    try {
+      res = await fetch(peer.url + "/api/message/" + encodeURIComponent(remote), {
+        method   : "POST",
+        headers  : { authorization: "Bearer " + peer.token, "content-type": "application/json" },
+        body     : JSON.stringify({ text, from, hop }),
+        signal   : AbortSignal.timeout(PEER_TIMEOUT),
+        redirect : "error",
+      });
+    } catch (err) {
+      return { text: "Couldn't reach peer " + peer.name + ": " + err_why(err), fail: true };
+    }
+    if (!res.ok) {
+      const body: unknown = await res.json().catch(() => null);
+      const why = rec(body) && typeof body.error === "string" ? body.error.slice(0, 200) : "";
+      return { text: "Peer " + peer.name + " rejected the message (HTTP " + res.status + (why === "" ? "" : ": " + why) + ").", fail: true };
+    }
+    return { text: "Sent to " + remote + "@" + peer.name + ".", fail: false };
   }
 
   export function failed(chat: Chat, why: string): void {
@@ -3935,6 +3978,13 @@ namespace Main {
     if (sender_one !== null) {
       return await Main.senders(req, sender_one[1]);
     }
+    if (p === "/api/peers") {
+      return await Main.peers(req, null);
+    }
+    const peer_one = /^\/api\/peers\/(r[a-z0-9]{7})$/.exec(p);
+    if (peer_one !== null) {
+      return await Main.peers(req, peer_one[1]);
+    }
     switch (p) {
       case "/api/settings": {
         return await Main.settings(req);
@@ -4413,6 +4463,39 @@ namespace Main {
       return Response.json({ error: out }, { status: 400, headers: fresh });
     }
     return Response.json({ sender: out }, { headers: fresh });
+  }
+
+  export async function peers(req: Request, id: string | null): Promise<Response> {
+    const fresh = { "cache-control": "no-store" };
+    if (id === null) {
+      if (req.method === "GET") {
+        return Response.json({ peers: Peers.list() }, { headers: fresh });
+      }
+      if (req.method !== "POST") {
+        return new Response("peers are listed or created", { status: 405 });
+      }
+      const out = Peers.create(await req.json().catch(() => null));
+      if (typeof out === "string") {
+        return Response.json({ error: out }, { status: 400, headers: fresh });
+      }
+      return Response.json({ peer: out }, { status: 201, headers: fresh });
+    }
+    if (req.method === "DELETE") {
+      return Peers.remove(id)
+        ? Response.json({ ok: true }, { headers: fresh })
+        : Response.json({ error: "No peer " + id + "." }, { status: 404, headers: fresh });
+    }
+    if (req.method !== "POST") {
+      return new Response("a peer is edited with POST or removed with DELETE", { status: 405 });
+    }
+    const out = Peers.update(id, await req.json().catch(() => null));
+    if (out === null) {
+      return Response.json({ error: "No peer " + id + "." }, { status: 404, headers: fresh });
+    }
+    if (typeof out === "string") {
+      return Response.json({ error: out }, { status: 400, headers: fresh });
+    }
+    return Response.json({ peer: out }, { headers: fresh });
   }
 
   export async function settings(req: Request): Promise<Response> {

@@ -56,7 +56,7 @@ Use
 - **Agents:** **+** in the chat list makes another agent, with its own chat, memory and editable system prompt.
 - **Leader:** If you want an agent that automatically knows where the other agents are at, go to the agent's settings and enable Leader Mode. A leader will see the most recent memory of each agent.
 - **Conversation mode:** the mode menu left of the model picker. From then on, your and the agent's messages stay word for word in its context, for a real back-and-forth. It costs more per turn and turns itself off when the model's context window fills up.
-- **Inbound messages:** add a **Sender** in Settings to let external tools or webhooks message selected agents via `POST /api/message/<agent>`:
+- **Inbound messages & peers:** add a **Sender** in Settings to let external tools or another Ki server message selected agents via `POST /api/message/<agent>`, and add outbound **Peers** in Settings to let agents message `agent@peer`:
 
 ```sh
 curl -X POST https://your-server/api/message/ops \
