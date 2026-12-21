@@ -28,7 +28,7 @@
 # stopped and become ki's (ki-serve, ki-device, same settings), %USERPROFILE%\.unii
 # moves to .ki and .config\unii to .config\ki (unless those exist
 # already: then it changes nothing and says so), the data in it is given
-# ki's names (by the new ki.exe, run as bun: BUN_BE_BUN=1), and unii's
+# ki's names (by the new ki.exe, run with KI_RUN=1), and unii's
 # exe and its PATH entry go (once the `unii update` that ran this has
 # quit). `unii update` runs this from inside a unii task, whose stop would
 # end it: then this starts itself again outside it and says where its
@@ -279,8 +279,8 @@
     $upgrade = Join-Path $tmp 'upgrade.js'
     [IO.File]::WriteAllText($upgrade, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@UPGRADE_JS_B64@')))
     $named = {
-      $env:BUN_BE_BUN = '1'
-      try { & $exe $rename $dir $conf } finally { Remove-Item Env:\BUN_BE_BUN -ErrorAction SilentlyContinue }
+      $env:KI_RUN = '1'
+      try { & $exe $rename $dir $conf } finally { Remove-Item Env:\KI_RUN -ErrorAction SilentlyContinue }
       if ($LASTEXITCODE -ne 0) { throw "giving your data in $dir ki's names stopped halfway (see above): run this again. ki $Ver was not installed." }
     }
 
@@ -291,8 +291,8 @@
     $copying = (Test-Path -LiteralPath $chat) -and -not (Test-Path -LiteralPath (Join-Path $cur 'agents\unii'))
     $upgrading = $false
     if (Test-Path -LiteralPath $cur -PathType Container) {
-      $env:BUN_BE_BUN = '1'
-      try { & $exe $upgrade check $cur } finally { Remove-Item Env:\BUN_BE_BUN -ErrorAction SilentlyContinue }
+      $env:KI_RUN = '1'
+      try { & $exe $upgrade check $cur } finally { Remove-Item Env:\KI_RUN -ErrorAction SilentlyContinue }
       if ($LASTEXITCODE -eq 3) { $upgrading = $true } elseif ($LASTEXITCODE -ne 0) { throw "nothing changed; ki $Ver was not installed." }
     }
     if ($renaming -or $copying -or $upgrading) {
@@ -423,8 +423,8 @@
     }
     # every time: older data to this version's layout, each step once
     if (Test-Path -LiteralPath $dir -PathType Container) {
-      $env:BUN_BE_BUN = '1'
-      try { & $exe $upgrade $dir } finally { Remove-Item Env:\BUN_BE_BUN -ErrorAction SilentlyContinue }
+      $env:KI_RUN = '1'
+      try { & $exe $upgrade $dir } finally { Remove-Item Env:\KI_RUN -ErrorAction SilentlyContinue }
       if ($LASTEXITCODE -ne 0) { throw "bringing your data in $dir to ki $Ver's layout stopped halfway (see above): run this again. ki $Ver was not installed." }
     }
     Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'unii') -Recurse -Force -ErrorAction SilentlyContinue

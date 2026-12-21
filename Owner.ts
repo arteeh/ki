@@ -46,13 +46,20 @@ export namespace Owner {
   export function open(): Database {
     if (DB === null) {
       fs.mkdirSync(config.DIR, { recursive: true, mode: 0o700 });
-      DB = Disk.db(FILE);
       if (process.platform !== "win32") {
         try {
-          fs.chmodSync(FILE, 0o600);
+          fs.closeSync(fs.openSync(FILE, "a", 0o600));
         } catch {}
       }
+      DB = Disk.db(FILE);
       DB.run(SCHEMA);
+      if (process.platform !== "win32") {
+        for (const p of [FILE, FILE + "-wal", FILE + "-shm"]) {
+          try {
+            fs.chmodSync(p, 0o600);
+          } catch {}
+        }
+      }
     }
     return DB;
   }

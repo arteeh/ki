@@ -1,4 +1,4 @@
-// The installers run this every time, with the new ki as bun (BUN_BE_BUN=1),
+// The installers run this every time, with the new ki (KI_RUN=1),
 // after unii's data was moved and given ki's names (rename.js): it brings
 // the data in DIR to this version's layout, and then writes DIR/layout,
 // without which a ki finding agents there won't start. A step done is

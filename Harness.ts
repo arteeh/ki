@@ -356,9 +356,6 @@ export namespace Harness {
       throw new Error("archive has no " + member);
     }
     await Bun.write(to, entry);
-    if (!WIN) {
-      fs.chmodSync(to, 0o755);
-    }
     fs.rmSync(archive, { force: true });
   }
 

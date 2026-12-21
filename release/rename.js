@@ -1,4 +1,4 @@
-// The installers run this with the new ki as bun (BUN_BE_BUN=1), with no
+// The installers run this with the new ki (KI_RUN=1), with no
 // server on DIR, after unii's data moved there: it gives the data ki's
 // names. unii.db becomes ki.db; the main agent keeps its id unii and its
 // folder agents/unii, and its picture "unii" becomes "logo"; in every

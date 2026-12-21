@@ -4,9 +4,19 @@ import * as child from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as url from "node:url";
 import { err_why } from "./Err.ts";
 import type { Part } from "./Service.ts";
 import * as Update from "./Update.ts";
+
+// installer script runner (upgrade.js, rename.js, migrate.js) under --trim
+if (process.env.KI_RUN === "1" && process.argv[2] !== undefined) {
+  delete process.env.KI_RUN;
+  const file = path.resolve(process.argv[2]);
+  process.argv = [process.argv[0], file, ...process.argv.slice(3)];
+  await import(url.pathToFileURL(file).href);
+  process.exit(process.exitCode ?? 0);
+}
 
 // a call's relay on Windows (#228)
 if (process.env.KI_RELAY !== undefined) {
