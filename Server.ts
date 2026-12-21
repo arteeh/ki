@@ -1794,6 +1794,24 @@ namespace Chat {
     }
   }
 
+  export function live_status(chat: Chat): string {
+    const bg = Tools.bg(chat.tools, (a) => a === chat.id);
+    const parked = chat.main.limit;
+    if (parked !== null) {
+      return limit_note({ ...parked, until: parked.known ? parked.until : null }, "resets");
+    }
+    if (chat.main.busy) {
+      return "working";
+    }
+    if (bg.length > 0) {
+      return "waiting on " + bg.map((j) => j.id).join(", ");
+    }
+    if (Chat.has_deferred_turn(chat)) {
+      return "starting";
+    }
+    return "idle";
+  }
+
   export function working_reports(chat: Chat): string[] {
     const out: string[] = [];
     for (const child of Team.children(chat.id)) {
@@ -1801,21 +1819,10 @@ namespace Chat {
       if (c === undefined) {
         continue;
       }
-      const bg = Tools.bg(chat.tools, (a) => a === child.id);
-      const parked = c.main.limit;
-      const deferred = Chat.has_deferred_turn(c);
-      if (!c.main.busy && !deferred && parked === null && bg.length === 0 && child.temp === 0) {
+      const status = Chat.live_status(c);
+      if (status === "idle" && child.temp === 0) {
         continue;
       }
-      const status = parked !== null
-        ? limit_note({ ...parked, until: parked.known ? parked.until : null }, "resets")
-        : c.main.busy
-          ? "working"
-          : bg.length > 0
-            ? "waiting on " + bg.map((j) => j.id).join(", ")
-            : deferred
-              ? "starting"
-              : "idle";
       out.push(child.name + " (" + child.id + ": " + status + ")");
     }
     return out;
@@ -2020,7 +2027,7 @@ namespace Chat {
           const prof = p.profile === undefined ? undefined : (Pick.profile_of(p.profile, config.OFFER)?.name ?? config.PROFILE_NAMES.get(p.profile) ?? p.profile);
           model_line = prof !== undefined ? base + " (profile: " + prof + ")" : base;
         }
-        const status = hit.archived !== 0 ? "archived" : target_chat?.main.busy ? "busy" : "idle";
+        const status = hit.archived !== 0 ? "archived" : target_chat === undefined ? "idle" : Chat.live_status(target_chat);
         const lines = [
           "Name: " + hit.name,
           "ID: " + hit.id,
