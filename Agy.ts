@@ -42,7 +42,7 @@ type Session = {
   at          : number;
   busy        : boolean;
   exited      : boolean;
-  closing     : boolean;
+  closing     : Promise<void> | null;
   removed     : boolean;
   invalidated : boolean;
   tools_sig   : string;
@@ -119,6 +119,7 @@ const OFF_TOOLS = ["manage_task", "list_resources", "read_resource"];
 // tools runs for it, is given up
 const FIRST = 180e3;
 const IDLE = 1200e3;
+const STEER_ACK_MEDIA_WAIT = FIRST;
 
 const SIGN_IN = "google-sub is not signed in, or its sign-in expired: run `ki serve google login` on the server";
 
@@ -1137,7 +1138,7 @@ export namespace Agy {
       }, (m) => Agy.answer(m), { jsonrpc: "2.0" }),
       proc, id: "", dir, size: 0, models: null, tier: "", heard,
       hand_key: "", media_seq: 0, used: 0, turns: 0, key: "", who: "", chat: "", at: 0,
-      busy: false, exited: false, closing: false, removed: false, invalidated: false, tools_sig: "", idle: undefined,
+      busy: false, exited: false, closing: null, removed: false, invalidated: false, tools_sig: "", idle: undefined,
     };
     LIVE_SESSIONS.add(s);
     void proc.exited.then(() => {
@@ -1281,33 +1282,35 @@ export namespace Agy {
   // the session closed, agy ended (killed, if it won't end), and what it
   // kept of the session deleted, with the logs and other leavings of its
   // runs a day old
-  export async function close(s: Session): Promise<void> {
-    if (s.closing) {
-      return;
+  export function close(s: Session): Promise<void> {
+    if (s.closing !== null) {
+      return s.closing;
     }
-    s.closing = true;
-    clearTimeout(s.idle);
-    s.idle = undefined;
-    if (s.who !== "" && POOL.get(s.who) === s) {
-      POOL.delete(s.who);
-    }
-    try {
-      if (s.id !== "" && !s.exited) {
-        await Promise.race([s.peer.call("session/close", { sessionId: s.id }).catch(() => {}), Bun.sleep(5e3)]);
+    s.closing = (async () => {
+      clearTimeout(s.idle);
+      s.idle = undefined;
+      if (s.who !== "" && POOL.get(s.who) === s) {
+        POOL.delete(s.who);
       }
-      if (!s.exited) {
-        kill_tree(s.proc, "SIGTERM");
-        if (!await Promise.race([s.proc.exited.then(() => true), Bun.sleep(5e3).then(() => false)])) {
-          kill_tree(s.proc, "SIGKILL");
-          await Promise.race([s.proc.exited, Bun.sleep(5e3)]);
+      try {
+        if (s.id !== "" && !s.exited) {
+          await Promise.race([s.peer.call("session/close", { sessionId: s.id }).catch(() => {}), Bun.sleep(5e3)]);
         }
+        if (!s.exited) {
+          kill_tree(s.proc, "SIGTERM");
+          if (!await Promise.race([s.proc.exited.then(() => true), Bun.sleep(5e3).then(() => false)])) {
+            kill_tree(s.proc, "SIGKILL");
+            await Promise.race([s.proc.exited, Bun.sleep(5e3)]);
+          }
+        }
+        await Promise.race([s.peer.exited, Bun.sleep(5e3)]);
+      } catch (err) {
+        console.error("google-sub: close failed: " + err_why(err));
+      } finally {
+        Agy.remove_files(s);
       }
-      await Promise.race([s.peer.exited, Bun.sleep(5e3)]);
-    } catch (err) {
-      console.error("google-sub: close failed: " + err_why(err));
-    } finally {
-      Agy.remove_files(s);
-    }
+    })();
+    return s.closing;
   }
 
   export function drop(chat: string | undefined, agent: boolean, who: string | undefined): void {
@@ -1380,7 +1383,7 @@ export namespace Agy {
         LIVE_SESSIONS.delete(s);
         continue;
       }
-      s.closing = true;
+      s.closing = Promise.resolve();
       clearTimeout(s.idle);
       s.idle = undefined;
       if (s.who !== "" && POOL.get(s.who) === s) {
@@ -1531,7 +1534,7 @@ export namespace Agy {
     const start_at = ask.context?.at() ?? 0;
     const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, link: link_filter(), raw_len: 0, raw_trim: 0, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, handed: new Map() };
     let timer: Timer | undefined;
-    let why: "quiet" | "stop" | null = null;
+    let why: "quiet" | "stop" | "steer" | null = null;
     let closed = false;
     let mcp_in_flight = 0;
     let mcp_returning = 0;
@@ -1546,7 +1549,7 @@ export namespace Agy {
         }
       }
     };
-    let halt = (_: "quiet" | "stop") => {};
+    let halt = (_: "quiet" | "stop" | "steer") => {};
     const halted = new Promise<never>((_, fail) => (halt = (w) => {
       why ??= w;
       fail(new Halted(w));
@@ -1795,17 +1798,38 @@ export namespace Agy {
         );
         return prev === null ? Promise.resolve(true) : prev.then(() => true, () => false);
       };
-      const wait_ack = async (ack: Promise<boolean>, call_signal: AbortSignal): Promise<boolean> => {
+      type Ack = "ok" | "closed" | "timeout";
+      const wait_ack = async (ack: Promise<boolean>, call_signal: AbortSignal, ms: number): Promise<Ack> => {
+        if (closed || why !== null || call_signal.aborted) {
+          return "closed";
+        }
         const timer_stop = new AbortController();
+        const on_abort = new Promise<Ack>((resolve) => {
+          call_signal.addEventListener("abort", () => resolve("closed"), { once: true, signal: timer_stop.signal });
+        });
         try {
-          return await Promise.race([
-            ack,
-            Machine.nap(STEER_ACK_WAIT, AbortSignal.any([call_signal, timer_stop.signal])).then(() => false),
-            finished.then(() => false, () => false),
-            halted.then(() => false, () => false),
+          return await Promise.race<Ack>([
+            ack.then((ok): Ack => (ok ? "ok" : "closed")),
+            on_abort,
+            Machine.nap(ms, timer_stop.signal).then((): Ack => (closed || why !== null || call_signal.aborted ? "closed" : "timeout")),
+            finished.then((): Ack => "closed", (): Ack => "closed"),
+            halted.then((): Ack => "closed", (): Ack => "closed"),
           ]);
         } finally {
           timer_stop.abort();
+        }
+      };
+      const steer_timeout = () => {
+        if (s !== null) {
+          s.invalidated = true;
+        }
+        token.invalidated = true;
+        closed = true;
+        t.prompting = false;
+        peer.notify("session/cancel", { sessionId: id });
+        halt("steer");
+        if (s !== null) {
+          void Agy.close(s);
         }
       };
       // (sent alongside the prompt as a steer is: agy takes it before the
@@ -1835,8 +1859,12 @@ export namespace Agy {
         const items = hand_label(enc.imgs, enc.media);
         const mark = crypto.randomUUID().slice(0, 8);
         const ack = send([{ type: "text", text: Prompts.prompt("tool-media", { tool, items, mark }) }, ...enc.parts]);
-        const acked = await wait_ack(ack, call_signal);
-        if (!acked || closed || why !== null || call_signal.aborted) {
+        arm(IDLE);
+        const res = await wait_ack(ack, call_signal, enc.media.length > 0 || enc.imgs.length > 0 ? STEER_ACK_MEDIA_WAIT : STEER_ACK_WAIT);
+        if (res === "timeout") {
+          steer_timeout();
+        }
+        if (res !== "ok" || closed || why !== null || call_signal.aborted) {
           return strict && ok_media.length > 0 ? { error: "google-sub session did not accept media." } : null;
         }
         const note = Prompts.prompt("tool-media-next", { items, mark });
@@ -1874,8 +1902,11 @@ export namespace Agy {
             }
             const ack = send(enc.parts);
             arm(IDLE);
-            const acked = await wait_ack(ack, call_signal);
-            if (acked && !closed && why === null && !call_signal.aborted) {
+            const res = await wait_ack(ack, call_signal, enc.media.length > 0 || enc.imgs.length > 0 ? STEER_ACK_MEDIA_WAIT : STEER_ACK_WAIT);
+            if (res === "timeout") {
+              steer_timeout();
+            }
+            if (res === "ok" && !closed && why === null && !call_signal.aborted) {
               sent = true;
               pending_steers.push({ say: staged.say, commit: staged.commit, release: staged.release });
             }
@@ -1899,7 +1930,7 @@ export namespace Agy {
       const got = await Promise.race([finished, halted]).catch(async (err: unknown) => {
         closed = true;
         t.prompting = false;
-        if (err instanceof Halted) {
+        if (err instanceof Halted && why !== "steer") {
           peer.notify("session/cancel", { sessionId: id });
           await Promise.race([Promise.allSettled([...active]), Bun.sleep(5e3)]);
         }
@@ -1998,6 +2029,9 @@ export namespace Agy {
       if (why === "quiet") {
         return { text: t.spoke ? BUSY : "Antigravity CLI gave no word in " + FIRST / 60e3 + " minutes: Ki's agent file may name a tool it doesn't have", why: "agy was quiet", stop: "down", off: true };
       }
+      if (why === "steer") {
+        return { text: "Antigravity CLI did not accept a mid-turn update in time.", why: "agy steer timed out", stop: "down" };
+      }
       if (reused && !t.spoke && !t.acted.v && !signal.aborted) {
         const msg = err_why(err);
         if (err instanceof Gone || (err instanceof Refused && !QUOTA.test(msg) && msg !== SIGN_IN && !SIGNED_OUT.test(msg))) {
@@ -2018,7 +2052,7 @@ export namespace Agy {
         item.release();
       }
       if (t.tools.size > 0) {
-        Agy.close_tools(t, why === "stop" || signal.aborted ? "tool call cancelled (turn stopped)" : why === "quiet" ? "tool call did not complete (timed out)" : "tool call did not complete before turn ended");
+        Agy.close_tools(t, why === "stop" || signal.aborted ? "tool call cancelled (turn stopped)" : why === "quiet" || why === "steer" ? "tool call did not complete (timed out)" : "tool call did not complete before turn ended");
       }
       const warned = Agy.quota_warning(t.held);
       const combined = t.quota !== null && t.held !== "" ? Agy.quota_warning(t.held + t.quota_say) : null;

@@ -32,7 +32,7 @@ const ROOM = 1048576;
 const INLINE = 10240;
 const ITEM_MAX = 20 * 1024 * 1024;
 
-type Live = { id: number; steers: unknown[]; cancel: () => void };
+type Live = { id: number; steers: unknown[]; cancel: () => void; signal: AbortSignal };
 
 const sessions = new Map<string, { cwd: string; mcp: string; eager: string[]; tools: string[]; model: string; level: string; live: Live | null; history: string[]; prompts: number }>();
 const PRELOAD_MS = 5000;
@@ -104,15 +104,49 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
   }
   const texts = parts.map((p) => str(get(p, "text")) ?? "").filter((t) => t !== "");
   if (s.live !== null) {
+    const live = s.live;
+    const cfg_file = path.join(HOME, ".gemini", "steer-ack.json");
+    let cfg: { delay_ms?: number; wedge?: boolean; media_only?: boolean } | null = null;
+    if (fs.existsSync(cfg_file)) {
+      try {
+        const parsed: unknown = JSON.parse(fs.readFileSync(cfg_file, "utf8"));
+        if (rec(parsed)) {
+          cfg = {
+            delay_ms: typeof parsed.delay_ms === "number" ? parsed.delay_ms : undefined,
+            wedge: parsed.wedge === true,
+            media_only: parsed.media_only === true,
+          };
+        }
+      } catch {}
+    }
+    if (cfg !== null && (cfg.media_only !== true || checked.items.length > 0)) {
+      if (cfg.wedge === true) {
+        return;
+      }
+      if ((cfg.delay_ms ?? 0) > 0) {
+        const ms = cfg.delay_ms ?? 0;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, ms);
+          live.signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            resolve();
+          }, { once: true });
+        });
+        if (live.signal.aborted || s.live !== live) {
+          send({ id, result: { stopReason: "cancelled" } });
+          return;
+        }
+      }
+    }
     // real agy 1.5.21+ resolves the superseded session/prompt immediately with
     // end_turn and hands the rest of the turn to the latest prompt id
-    send({ id: s.live.id, result: { stopReason: "end_turn" } });
-    s.live.id = id;
-    s.live.steers.push(...parts);
+    send({ id: live.id, result: { stopReason: "end_turn" } });
+    live.id = id;
+    live.steers.push(...parts);
     return;
   }
   const stop = new AbortController();
-  const live: Live = { id, steers: [], cancel: () => stop.abort() };
+  const live: Live = { id, steers: [], cancel: () => stop.abort(), signal: stop.signal };
   s.live = live;
   const agent = fs.readFileSync(path.join(s.cwd, ".agents", "agents", "ki.md"), "utf8");
   const system = agent.replace(/^---[\s\S]*?\n---\n/, "");
