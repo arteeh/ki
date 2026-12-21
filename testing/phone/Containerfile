@@ -30,13 +30,13 @@ ARG REPO=https://dl.google.com/android/repository
 RUN get() { curl -fsSLo /t.zip "$REPO/$1" && echo "$2  /t.zip" | sha256sum -c - >/dev/null && mkdir -p "$3" && unzip -q /t.zip -d "$3" && rm /t.zip; } \
     && get emulator-linux_x64-16970787.zip a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26 /sdk \
     && get platform-tools_r37.0.3-linux.zip 214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1 /sdk \
-    && get sys-img/google_apis/x86_64-37.0_r08.zip 75ed072b88f9bb7edde0e3d22427deddbdad8be168b058a79269b55de40f6f25 /sdk/system-images/android-37.0/google_apis
+    && get sys-img/google_apis/x86_64-37.2_r08.zip a32a005a723d11a22994b3593650eae23d3faaa6040a6ae57d037b523a2f725a /sdk/system-images/android-37.2/google_apis
 COPY --from=chrome /chrome.apk /chrome.version /
 COPY --from=touch /touch /
 RUN mkdir -p /root/.android/avd/phone.avd \
-    && printf 'avd.ini.encoding=UTF-8\npath=/root/.android/avd/phone.avd\ntarget=android-37.0\n' > /root/.android/avd/phone.ini \
+    && printf 'avd.ini.encoding=UTF-8\npath=/root/.android/avd/phone.avd\ntarget=android-37.2\n' > /root/.android/avd/phone.ini \
     && printf '%s\n' avd.ini.encoding=UTF-8 abi.type=x86_64 hw.cpu.arch=x86_64 hw.cpu.ncore=4 hw.ramSize=2560 \
-       image.sysdir.1=system-images/android-37.0/google_apis/x86_64/ tag.id=google_apis PlayStore.enabled=no \
+       image.sysdir.1=system-images/android-37.2/google_apis/x86_64/ tag.id=google_apis PlayStore.enabled=no \
        hw.lcd.width=1080 hw.lcd.height=2400 hw.lcd.density=420 hw.screen=multi-touch hw.keyboard=yes \
        hw.audioInput=no hw.audioOutput=no hw.gsmModem=no disk.dataPartition.size=6G \
        > /root/.android/avd/phone.avd/config.ini
