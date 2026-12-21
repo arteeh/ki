@@ -84,7 +84,7 @@ type Tracked = { g: Group; job: Bg; kept: Kept; stopping?: Promise<boolean>; sto
 // a job object; job: once it moved to the background, named: its log renamed
 // for that; report: once it ended, till the server has it; reported: the
 // server had it while what the job started still ran
-type Kept = { mark: string; agent: string; command: string; pid: number; began: number; win: boolean; job?: Bg; named?: boolean; report?: { id: string; text: string }; reported?: true };
+type Kept = { mark: string; agent: string; command: string; pid: number; began: number; win: boolean; deadline?: number; job?: Bg; named?: boolean; report?: { id: string; text: string }; reported?: true };
 
 // every shell's group, by its agent, while it may hold processes
 const SHELLS = new Map<Group, string>();
@@ -198,7 +198,8 @@ export namespace Machine {
     }
     const proc = Machine.spawn_in_group_marked(cwd, command, mark, log.file, exit, scoped);
     const group: Group = { pid: proc.pid, proc, mark, win: WIN ? Win.job(proc.pid, mark) : null, busy: true };
-    let kept: Kept = { mark, agent, command, pid: proc.pid, began: Date.now(), win: group.win !== null };
+    const began = Date.now();
+    let kept: Kept = { mark, agent, command, pid: proc.pid, began, win: group.win !== null, ...(hard ? { deadline: began + ms } : {}) };
     try {
       Machine.keep(kept);
     } catch (err) {
@@ -358,17 +359,18 @@ export namespace Machine {
     try {
       x = MARK.test(mark) ? JSON.parse(fs.readFileSync(path.join(Machine.records(), mark + ".json"), "utf8")) : null;
     } catch {}
-    const [agent, command, pid, began, win, job, report] = ["agent", "command", "pid", "began", "win", "job", "report"].map((k) => get(x, k));
+    const [agent, command, pid, began, win, job, report, raw_deadline] = ["agent", "command", "pid", "began", "win", "job", "report", "deadline"].map((k) => get(x, k));
     const named = (s: unknown) => typeof s === "string" && s !== "" && s !== "." && s !== ".." && s === path.basename(s);
     const bg = job === undefined ? undefined : { id: text_of(get(job, "id")), agent: text_of(get(job, "agent")), command: text_of(get(job, "command")), since: Number(get(job, "since")) };
     const told = report === undefined ? undefined : { id: text_of(get(report, "id")), text: text_of(get(report, "text")) };
+    const deadline = typeof raw_deadline === "number" && Number.isFinite(raw_deadline) && raw_deadline > 0 ? raw_deadline : undefined;
     const ok = get(x, "mark") === mark && named(agent) && typeof command === "string" && typeof pid === "number" && Number.isInteger(pid) && pid > 0 && typeof began === "number" && typeof win === "boolean"
       && (bg === undefined || (/^j\d+$/.test(bg.id) && bg.agent === agent && bg.command === command && Number.isFinite(bg.since)))
       && (told === undefined || (MARK.test(told.id) && typeof get(report, "text") === "string"));
     if (!ok || typeof agent !== "string" || typeof command !== "string" || typeof pid !== "number" || typeof began !== "number" || typeof win !== "boolean") {
       return null;
     }
-    return { mark, agent, command, pid, began, win, ...(bg === undefined ? {} : { job: bg, named: get(x, "named") === true }), ...(told === undefined ? {} : { report: told }), ...(get(x, "reported") === true ? { reported: true as const } : {}) };
+    return { mark, agent, command, pid, began, win, ...(deadline === undefined ? {} : { deadline }), ...(bg === undefined ? {} : { job: bg, named: get(x, "named") === true }), ...(told === undefined ? {} : { report: told }), ...(get(x, "reported") === true ? { reported: true as const } : {}) };
   }
 
   // a record gone, with its exit file, and a call's log no job named
@@ -545,14 +547,29 @@ export namespace Machine {
         TRACKED.set(kept.job.id, { g, job: kept.job, kept });
       } else {
         g.busy = true;
-        void Machine.watch(g).then(async () => {
-          try {
-            await Machine.settle(g);
-          } finally {
-            g.busy = false;
-            if (Machine.held(g) === "none" || (WIN && g.win === null && Machine.gone(g))) {
-              Machine.let_go(g);
+        const done = Machine.watch(g);
+        const run = async () => {
+          if (kept.deadline !== undefined) {
+            const rem = Math.max(0, kept.deadline - Date.now());
+            const res = rem === 0 ? "late" : await Machine.within(done, rem);
+            if (res === "late") {
+              const until = Date.now() + GONE;
+              while (Date.now() <= until && Machine.end_own(g)) {
+                if (await Machine.within(done, 100) !== "late") {
+                  break;
+                }
+              }
+              await Machine.within(done, GONE);
             }
+          } else {
+            await done;
+          }
+          await Machine.settle(g);
+        };
+        void run().finally(() => {
+          g.busy = false;
+          if (Machine.held(g) === "none" || (WIN && g.win === null && Machine.gone(g))) {
+            Machine.let_go(g);
           }
         });
       }

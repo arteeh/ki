@@ -161,6 +161,12 @@ export namespace Owner {
     db.query("insert or ignore into acts values (?, ?, ?)").run(id, JSON.stringify(ans), Date.now());
   }
 
+  export function act_set(id: string, ans: object): void {
+    const db = Owner.open();
+    db.query("update acts set ans = '{}' where at < ? and ans <> '{}'").run(Date.now() - ACTS);
+    db.query("insert or replace into acts values (?, ?, ?)").run(id, JSON.stringify(ans), Date.now());
+  }
+
   export function act_get(id: string): object | null {
     const row = Owner.open().query("select ans from acts where id = ?").get(id) as { ans: string } | null;
     return row === null ? null : (JSON.parse(row.ans) as object);

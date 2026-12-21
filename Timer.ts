@@ -105,19 +105,36 @@ export function timer_new(args: Record<string, unknown>, now: number): Timer | s
   const text = text_of(args.message).trim();
   const zone = text_of(args.zone);
   const [at, cron] = [args.at, args.cron].map((x) => (x === undefined || x === null || x === "" ? null : text_of(x)));
-  const has = (v: unknown) => v !== undefined && v !== null;
-  const to = has(args.to) ? (typeof args.to === "string" ? args.to.trim() : "") : null;
-  const device = has(args.device) ? (typeof args.device === "string" ? args.device.trim() : "") : null;
-  const command = has(args.command) ? (typeof args.command === "string" ? args.command.trim() : "") : null;
-  if (to === "") {
+  const opt_str = (v: unknown): { ok: true; val: string | null } | { ok: false } => {
+    if (v === undefined || v === null) {
+      return { ok: true, val: null };
+    }
+    if (typeof v !== "string") {
+      return { ok: false };
+    }
+    const s = v.trim();
+    return { ok: true, val: s === "" ? null : s };
+  };
+  const to_opt = opt_str(args.to);
+  const dev_opt = opt_str(args.device);
+  const cmd_opt = opt_str(args.command);
+  const when_opt = opt_str(args.when);
+  const off_opt = opt_str(args.offline);
+  const has_timeout = args.timeout !== undefined && args.timeout !== null && !(typeof args.timeout === "string" && args.timeout.trim() === "");
+  if (!to_opt.ok) {
     return "to must be a non-empty agent name or ID.";
   }
-  if (device === "") {
+  if (!dev_opt.ok) {
     return "device must be a non-empty device name.";
   }
-  if (command === "") {
+  if (!cmd_opt.ok) {
     return "command must be a non-empty shell command.";
   }
+  const to = to_opt.val;
+  const device = dev_opt.val;
+  const command = cmd_opt.val;
+  const when_raw = when_opt.ok ? when_opt.val : undefined;
+  const offline_raw = off_opt.ok ? off_opt.val : undefined;
   const is_to = to !== null;
   const is_cmd = device !== null || command !== null;
   if (is_to && is_cmd) {
@@ -126,26 +143,26 @@ export function timer_new(args: Record<string, unknown>, now: number): Timer | s
   if ((device === null) !== (command === null)) {
     return "device and command must be provided together.";
   }
-  if (!is_cmd && (has(args.when) || has(args.offline) || has(args.timeout))) {
+  if (!is_cmd && (!when_opt.ok || when_raw !== null || !off_opt.ok || offline_raw !== null || has_timeout)) {
     return "when, offline, and timeout are only valid with device and command.";
   }
   let when: TimerWhen | undefined;
   let offline: TimerOffline | undefined;
   let timeout: number | undefined;
   if (is_cmd) {
-    if (has(args.when)) {
-      if (args.when !== "fail" && args.when !== "output") {
+    if (!when_opt.ok || when_raw !== null) {
+      if (when_raw !== "fail" && when_raw !== "output") {
         return 'when must be "fail" or "output".';
       }
-      when = args.when;
+      when = when_raw;
     }
-    if (has(args.offline)) {
-      if (args.offline !== "fail" && args.offline !== "defer" && args.offline !== "skip") {
+    if (!off_opt.ok || offline_raw !== null) {
+      if (offline_raw !== "fail" && offline_raw !== "defer" && offline_raw !== "skip") {
         return 'offline must be "fail", "defer", or "skip".';
       }
-      offline = args.offline;
+      offline = offline_raw;
     }
-    if (has(args.timeout)) {
+    if (has_timeout) {
       if (typeof args.timeout !== "number" || !Number.isInteger(args.timeout) || args.timeout < 1) {
         return "timeout must be a whole number >= 1 (seconds).";
       }

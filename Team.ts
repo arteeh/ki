@@ -284,6 +284,11 @@ export namespace Team {
     return { name, about, picture, prompt };
   }
 
+  // an agent name (or id) that can legally travel as the local part of agent@peer
+  export function peer_name_ok(s: string): boolean {
+    return s !== "" && s.length <= 64 && !/[@/\s\]\x00-\x1f\x7f]/.test(s);
+  }
+
   export function picture_ok(picture: string): boolean {
     const head = /^head-(\d\d)$/.exec(picture);
     return (head !== null && Number(head[1]) >= 1 && Number(head[1]) <= HEADS) || /^\/media\/(?:[a-z0-9]{1,16}\/)?[0-9a-f]{16}\.(png|jpeg|webp)$/.test(picture) || picture === LOGO;

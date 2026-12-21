@@ -198,8 +198,9 @@ const PAGE_CSP   = "default-src 'none'; script-src 'unsafe-inline'; style-src 'u
 const PAGE_BASE  = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>:root { color-scheme: light dark; } body { margin: 10px 12px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color: #111111; background: #ffffff; } a { color: inherit; } @media (prefers-color-scheme: dark) { body { color: #e3e3e6; background: #171719; } }</style><script>(()=>{const w=window,p=w.parent;if(p===w)return;const post=p.postMessage.bind(p),d=document,RO=w.ResizeObserver,MO=w.MutationObserver,raf=w.requestAnimationFrame.bind(w),cs=w.getComputedStyle.bind(w),ceil=Math.ceil,max=Math.max,min=Math.min,now=Date.now,seen=new Set(),clip=/^(hidden|clip|scroll|auto)$/;let h=-1,lastW=w.innerWidth,lastAt=0,burst=0,queued=false;const reset=()=>{seen.clear();burst=0};const measure=(r)=>{const b=r.getBoundingClientRect().height,sh=r.scrollHeight,ih=w.innerHeight;if(sh>ih)return max(b,sh);if(b<sh){let mb=b;const body=d.body;if(body){const sy=w.scrollY||0,st=[];for(let c=body.firstElementChild;c;c=c.nextElementSibling)st.push(c);while(st.length){const el=st.pop(),s=cs(el);if(s.display==="none")continue;const bt=el.getBoundingClientRect().bottom+sy;if(bt>mb)mb=bt;if(!clip.test(s.overflowY)){for(let c=el.firstElementChild;c;c=c.nextElementSibling)st.push(c)}}}return min(sh,max(b,mb))}return b};const send=()=>{const r=d.documentElement;if(!r)return;const n=ceil(measure(r));if(n===h)return;const iw=w.innerWidth,t=now();if(iw!==lastW||t-lastAt>250){lastW=iw;reset()}else if(seen.has(n)||burst>=6)return;seen.add(n);burst++;lastAt=t;h=n;post({ki_page:true,height:n},"*")};const sched=()=>{if(queued)return;queued=true;raf(()=>{queued=false;send()})};const watch=()=>{const r=d.documentElement;if(typeof RO==="function"&&r){const o=new RO(send);o.observe(r);if(d.body)o.observe(d.body)}if(typeof MO==="function"&&r){new MO(sched).observe(r,{subtree:true,childList:true,attributes:true,characterData:true})}send()};for(const ev of["pointerdown","keydown","click","input","change"])w.addEventListener(ev,reset,true);w.addEventListener("transitionend",sched,true);w.addEventListener("animationend",sched,true);d.readyState==="loading"?w.addEventListener("DOMContentLoaded",watch):watch();w.addEventListener("load",send)})()</script>\n`;
 
 const READ        = 2 ** 20;
-const INBOUND_MAX  = 2 ** 20;
-const PEER_TIMEOUT = 15_000;
+const INBOUND_MAX     = 2 ** 20;
+const INBOUND_TIMEOUT = 15_000;
+const PEER_TIMEOUT    = 15_000;
 
 // what a socket may hold unsent (Bun's default, 16 MiB, drops the rest)
 const BUFFER     = 2 ** 31 - 1;
@@ -1158,7 +1159,7 @@ namespace Chat {
     const at = to.indexOf("@");
     const remote = to.slice(0, at).trim();
     const peer_name = to.slice(at + 1).trim();
-    if (remote === "" || peer_name === "" || peer_name.includes("@") || remote.includes("/")) {
+    if (!Team.peer_name_ok(remote) || peer_name === "" || peer_name.includes("@")) {
       return { text: "Invalid remote agent address " + to + ": use agent@peer.", fail: true };
     }
     const hop = base_hop + 1;
@@ -1171,7 +1172,14 @@ namespace Chat {
       return { text: "No peer " + peer_name + "." + (known.length === 0 ? " No outbound peers are configured." : " Peers: " + known.join(", ") + "."), fail: true };
     }
     const local_name = Chat.name(chat);
-    const from = !/[@\s\]\x00-\x1f\x7f]/.test(local_name) ? local_name : chat.id;
+    const from = Team.peer_name_ok(local_name) ? local_name : chat.id;
+    const redact = (s: string): string => {
+      let out = s.replace(/\bBearer\s+\S+/gi, "Bearer [redacted]");
+      if (peer.token !== "") {
+        out = out.split(peer.token).join("[redacted]");
+      }
+      return out;
+    };
     let res: Response;
     try {
       res = await fetch(peer.url + "/api/message/" + encodeURIComponent(remote), {
@@ -1182,11 +1190,17 @@ namespace Chat {
         redirect : "error",
       });
     } catch (err) {
-      return { text: "Couldn't reach peer " + peer.name + ": " + err_why(err), fail: true };
+      return { text: "Couldn't reach peer " + peer.name + ": " + redact(err_why(err)), fail: true };
     }
+    await res.body?.cancel().catch(() => {});
     if (!res.ok) {
-      const body: unknown = await res.json().catch(() => null);
-      const why = rec(body) && typeof body.error === "string" ? body.error.slice(0, 200) : "";
+      const why = res.status === 401 ? "unauthorized"
+        : res.status === 404 ? "remote agent not found or not allowed"
+        : res.status === 413 ? "message too long"
+        : res.status === 429 ? "rate limit exceeded"
+        : res.status === 400 ? "bad request or hop limit reached"
+        : res.status === 507 ? "remote disk full"
+        : "";
       return { text: "Peer " + peer.name + " rejected the message (HTTP " + res.status + (why === "" ? "" : ": " + why) + ").", fail: true };
     }
     return { text: "Sent to " + remote + "@" + peer.name + ".", fail: false };
@@ -2425,18 +2439,26 @@ namespace Chat {
     if (Chat.archived(chat)) {
       return;
     }
-    const launches: Array<() => void> = [];
     Chat.hold(chat, () => {
+      if (Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
+        return;
+      }
       const mem = chat.mem;
       const at = Math.max(now, Date.now());
       const dues = mem.timers.filter((t) => !(t.cron === null && t.pending === true) && Date.parse(t.at) <= at);
+      const prev_timers = mem.timers;
+      const launches: Array<() => void> = [];
+      const seen_ticks: Array<{ id: string; at: string }> = [];
       try {
         if (dues.length > 0 && Chat.full()) {
           console.error("ki: the schedules wait: " + FULL);
           return Chat.timed(chat, true);
         }
         if (dues.length > 0) {
-          const act = (t: Timer.Timer) => "timer " + t.id + " " + t.at;
+          const tick_seen = (t: Timer.Timer) => {
+            const prev = Owner.act_get("timer " + t.id);
+            return rec(prev) && prev.at === t.at;
+          };
           const due_set = new Set(dues);
           const next_timers: Timer.Timer[] = [];
           for (const t of mem.timers) {
@@ -2445,7 +2467,6 @@ namespace Chat {
               continue;
             }
             const next = Timer.timer_after(t, at);
-            const key = act(t);
             if (t.device !== undefined && t.command !== undefined) {
               if (chat.running_timers.has(t.id)) {
                 if (next !== null) {
@@ -2469,8 +2490,8 @@ namespace Chat {
                 if (next !== null) {
                   next_timers.push(next);
                 }
-                if (Owner.act_get(key) === null) {
-                  Owner.act_put(key, {});
+                if (!tick_seen(t)) {
+                  seen_ticks.push({ id: t.id, at: t.at });
                   launches.push(() => void Chat.fire_cmd(chat, t, true));
                 }
                 continue;
@@ -2479,8 +2500,8 @@ namespace Chat {
                 const { pending: _, ...clean } = next;
                 next_timers.push(clean);
               }
-              if (Owner.act_get(key) === null) {
-                Owner.act_put(key, {});
+              if (!tick_seen(t)) {
+                seen_ticks.push({ id: t.id, at: t.at });
                 launches.push(() => void Chat.fire_cmd(chat, t, false));
               }
               continue;
@@ -2489,8 +2510,8 @@ namespace Chat {
               if (next !== null) {
                 next_timers.push(next);
               }
-              if (!chat.running_timers.has(t.id) && Owner.act_get(key) === null) {
-                Owner.act_put(key, {});
+              if (!chat.running_timers.has(t.id) && !tick_seen(t)) {
+                seen_ticks.push({ id: t.id, at: t.at });
                 launches.push(() => void Chat.fire_to(chat, t));
               }
               continue;
@@ -2498,6 +2519,7 @@ namespace Chat {
             if (next !== null) {
               next_timers.push(next);
             }
+            const key = "timer " + t.id + " " + t.at;
             if (Owner.act_get(key) === null && !chat.main.queue.some((x) => x.q.act === key)) {
               void Run.take(chat.main, { kind: "work", text: Timer.timer_say(t, at), images: [], act: key });
             }
@@ -2506,14 +2528,18 @@ namespace Chat {
           mem.queue = chat.main.queue.map((x) => x.q);
           Memory.save_queue(mem);
           Memory.save(mem);
+          for (const tick of seen_ticks) {
+            Owner.act_set("timer " + tick.id, { at: tick.at });
+          }
         }
         Chat.timed(chat);
+        launches.forEach((fn) => fn());
       } catch (err) {
+        mem.timers = prev_timers;
         console.error("ki: the schedules failed: " + err_stack(err));
         Chat.timed(chat, true);
       }
     });
-    launches.forEach((fn) => fn());
   }
 
   export function fire_pending(chat: Chat, device: string): void {
@@ -4320,30 +4346,50 @@ namespace Main {
     }
   }
 
-  export async function read_limited(req: Request, max: number): Promise<string | null> {
+  export async function read_limited(req: Request, max: number, ms = INBOUND_TIMEOUT): Promise<{ text: string } | { err: "large" | "timeout" }> {
     const len = req.headers.get("content-length");
     if (len !== null && Number(len) > max) {
-      return null;
+      return { err: "large" };
     }
     if (req.body === null) {
-      return "";
+      return { text: "" };
     }
     const reader = req.body.getReader();
     const chunks: Uint8Array[] = [];
     let total = 0;
+    let expired = false;
+    let wake_timeout = () => {};
+    const timed_out = new Promise<"timeout">((ok) => {
+      wake_timeout = () => ok("timeout");
+    });
+    const timer = setTimeout(() => {
+      expired = true;
+      wake_timeout();
+      void reader.cancel().catch(() => {});
+    }, ms);
     try {
-      for (let got = await reader.read(); !got.done; got = await reader.read()) {
+      while (true) {
+        const got = await Promise.race([reader.read(), timed_out]);
+        if (got === "timeout" || expired) {
+          return { err: "timeout" };
+        }
+        if (got.done) {
+          break;
+        }
         total += got.value.byteLength;
         if (total > max) {
           await reader.cancel().catch(() => {});
-          return null;
+          return { err: "large" };
         }
         chunks.push(got.value);
       }
+    } catch {
+      return expired ? { err: "timeout" } : { text: "" };
     } finally {
+      clearTimeout(timer);
       reader.releaseLock();
     }
-    return Buffer.concat(chunks, total).toString("utf8");
+    return { text: Buffer.concat(chunks, total).toString("utf8") };
   }
 
   export async function inbound(req: Request, raw_target: string): Promise<Response> {
@@ -4356,8 +4402,9 @@ namespace Main {
     }
     const auth = req.headers.get("authorization") ?? "";
     const m = /^Bearer\s+(\S+)$/i.exec(auth.trim());
-    const sender = m === null ? null : Senders.auth(m[1]);
-    if (sender === null) {
+    const token = m === null ? null : m[1];
+    const sender = token === null ? null : Senders.auth(token);
+    if (sender === null || token === null) {
       return Response.json({ error: "Unauthorized." }, { status: 401 });
     }
     if (!Senders.rate_ok(sender.id)) {
@@ -4372,15 +4419,30 @@ namespace Main {
     if (Main.resuming !== null) {
       await Main.resuming;
     }
-    const agent = target === "" ? null : Team.resolve(target, false);
-    const chat = agent !== null && agent.temp === 0 && sender.agents.includes(agent.id) ? Main.chats.get(agent.id) : undefined;
-    if (chat === undefined) {
-      return Response.json({ error: "Not found." }, { status: 404 });
+    const check_access = () => {
+      const cur_sender = Senders.auth(token);
+      if (cur_sender === null) {
+        return { status: 401 as const, error: "Unauthorized." };
+      }
+      const cur_agent = target === "" ? null : Team.resolve(target, false);
+      const cur_chat = cur_agent !== null && cur_agent.temp === 0 && cur_sender.agents.includes(cur_agent.id) ? Main.chats.get(cur_agent.id) : undefined;
+      if (cur_chat === undefined || Chat.archived(cur_chat)) {
+        return { status: 404 as const, error: "Not found." };
+      }
+      return { sender: cur_sender, chat: cur_chat };
+    };
+    const first_check = check_access();
+    if ("error" in first_check) {
+      return Response.json({ error: first_check.error }, { status: first_check.status });
     }
-    const raw = await Main.read_limited(req, INBOUND_MAX);
-    if (raw === null) {
-      return Response.json({ error: "Message too long." }, { status: 413 });
+    const read = await Main.read_limited(req, INBOUND_MAX);
+    if ("err" in read) {
+      return Response.json(
+        { error: read.err === "large" ? "Message too long." : "Request body timed out." },
+        { status: read.err === "large" ? 413 : 408 },
+      );
     }
+    const raw = read.text;
     const ctype = (req.headers.get("content-type") ?? "").toLowerCase().split(";")[0].trim();
     let text: string;
     let from = "";
@@ -4400,8 +4462,8 @@ namespace Main {
       }
       text = body.text;
       if (body.from !== undefined && body.from !== null && body.from !== "") {
-        if (typeof body.from !== "string" || body.from.length > 64 || /[@\s\]\x00-\x1f\x7f]/.test(body.from)) {
-          return Response.json({ error: "from must be a plain agent name with no @ or whitespace." }, { status: 400 });
+        if (typeof body.from !== "string" || !Team.peer_name_ok(body.from)) {
+          return Response.json({ error: "from must be a plain agent name with no @, /, or whitespace." }, { status: 400 });
         }
         from = body.from;
       }
@@ -4423,12 +4485,16 @@ namespace Main {
     if (Chat.full()) {
       return Response.json({ error: FULL }, { status: 507 });
     }
-    const label = from === "" ? "[Sender " + sender.name + "]" : "[Sender " + from + "@" + sender.name + "]";
-    const why = await Run.take(chat.main, { kind: "work", text: label + "\n" + text, images: [], hop });
+    const final_check = check_access();
+    if ("error" in final_check) {
+      return Response.json({ error: final_check.error }, { status: final_check.status });
+    }
+    const label = from === "" ? "[Sender " + final_check.sender.name + "]" : "[Sender " + from + "@" + final_check.sender.name + "]";
+    const why = await Run.take(final_check.chat.main, { kind: "work", text: label + "\n" + text, images: [], hop });
     if (why !== null) {
       return Response.json({ error: why }, { status: 500 });
     }
-    Senders.touch(sender.id);
+    Senders.touch(final_check.sender.id);
     return Response.json({ ok: true }, { status: 202 });
   }
 
