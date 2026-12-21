@@ -137,6 +137,7 @@ type Tree = {
   again  : Again | null;
   burst  : (Picked & { reload: number }) | null;
   pauses : number;
+  tail_at: number | null;
 };
 
 type Hooks = {
@@ -163,6 +164,7 @@ const FAILED = new Map<string, number>();
 const TRIES = 5;
 
 const TALK_SHARE = 3 / 4;
+const TAIL_SHARE = 1 / 4;
 
 const BLOCK = 4;
 
@@ -195,7 +197,7 @@ export namespace Memory {
     const mem: Memory = {
       dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, active_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, draft: "", queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: config.MEMORY_CONTEXT }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
-      leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null, burst: null, pauses: 0,
+      leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null, burst: null, pauses: 0, tail_at: null,
     };
     const saved = Memory.saved(dir);
     mem.pick = saved?.pick ?? null;
@@ -1743,7 +1745,7 @@ export namespace Memory {
     mem.view.high = config.MEMORY_CONTEXT;
     mem.seen.high = config.COMPACTOR_CONTEXT;
     Memory.reach(mem, mem.view, mem.leaves.length);
-    if (mem.talk === null && mem.talk_was === null) {
+    if (mem.talk === null && mem.talk_was === null && mem.tail_at === null) {
       shrink(mem.view);
     }
     const seen_to = upto ?? (() => {
@@ -1770,7 +1772,7 @@ export namespace Memory {
   }
 
   export function fitted(mem: Memory): Part[] {
-    return (mem.talk === null && mem.talk_was === null) || mem.view.size <= mem.view.high ? mem.view.parts : Memory.merge(mem, mem.view).parts;
+    return (mem.talk === null && mem.talk_was === null && mem.tail_at === null) || mem.view.size <= mem.view.high ? mem.view.parts : Memory.merge(mem, mem.view).parts;
   }
 
   export function end({ parts }: View): number {
@@ -1971,8 +1973,8 @@ export namespace Memory {
 
   // the view as it is now, while the agent works: all its leaves, and
   // the work not laid yet (#252)
-  export function view_now(mem: Memory, parts: Part[]): Block[] {
-    return Memory.blocks(mem, mem.leaves.length, parts, Memory.pending_lines(mem, Math.floor(config.MEMORY_CONTEXT / 4)));
+  export function view_now(mem: Memory, parts: Part[], end = mem.leaves.length, tail: Array<{ j: number; text?: string }> = []): Block[] {
+    return Memory.blocks(mem, end, parts, [...tail, ...Memory.pending_lines(mem, Math.floor(config.MEMORY_CONTEXT / 4))]);
   }
 
   // the view before message end
@@ -1984,16 +1986,17 @@ export namespace Memory {
   export function blocks(mem: Memory, end: number, parts: Part[], more: Array<{ j: number; text?: string }> = [], dated = true): Block[] {
     let prev: Day | null = null;
     const lines: string[] = [];
-    for (const part of Memory.before(parts, end)) {
-      if (!Memory.built(mem, part.l, part.i)) {
+    for (const part of parts.flatMap((part) => Memory.upto(mem, part, end))) {
+      const node = Memory.node(mem, part);
+      if (node === null) {
         continue;
       }
       if (dated) {
         const [head, at, next] = day_step(Memory.part_date(mem, part), prev);
         prev = next;
-        lines.push(head + Memory.entry(mem, part, Memory.text(mem, part), at) + "\n");
+        lines.push(head + Memory.entry(mem, part, node, at) + "\n");
       } else {
-        lines.push(Memory.entry(mem, part, Memory.text(mem, part)) + "\n");
+        lines.push(Memory.entry(mem, part, node) + "\n");
       }
     }
     for (const item of more) {
@@ -2091,6 +2094,27 @@ export namespace Memory {
 
   export function talk_room(input: number): number {
     return input * TOKEN * TALK_SHARE - config.MEMORY_CONTEXT;
+  }
+
+  export function tail_room(input: number): number {
+    return Math.floor(input * TOKEN * TAIL_SHARE);
+  }
+
+  export function tail_lines(mem: Memory, from: number, end: number, room: number): Array<{ j: number; text: string }> | null {
+    let size = 0;
+    let prev: Day | null = from > 0 ? stamp(Memory.leaf_date(mem, from - 1)) : null;
+    const out: Array<{ j: number; text: string }> = [];
+    for (let j = from; j < end; j++) {
+      const text = Memory.flat(Memory.leaf_text(mem, j));
+      const [head, at, next] = day_step(Memory.leaf_date(mem, j), prev);
+      prev = next;
+      size += Memory.bytes(head + Memory.raw_line(mem, j, text, at) + "\n");
+      if (size > room) {
+        return null;
+      }
+      out.push({ j, text });
+    }
+    return out;
   }
 
   export function talk_size(mem: Memory, end = mem.count, from = mem.talk ?? end): number {
