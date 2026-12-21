@@ -299,11 +299,6 @@ export namespace Pick {
     return hit === undefined ? null : hit[1];
   }
 
-  export function to_model(pick: Pick, label: string, offer: Offer): Pick | null {
-    const all = Pick.models(offer.catalog, offer.vendors, offer.models).filter(([, m]) => m.label === label);
-    const hit = all.find(([v]) => v === pick.vendor) ?? all[0];
-    return hit === undefined ? null : Pick.on(pick, hit[0], hit[1], offer.efforts, offer.catalog);
-  }
 
   export function label(pick: Pick): string {
     return [pick.vendor, pick.model, pick.effort, pick.speed].join(":");
@@ -458,6 +453,93 @@ export namespace Pick {
     const raw = get(x, "effort");
     const effort = model === undefined ? "" : typeof raw === "string" && raw !== "" ? Pick.closest(model, raw) : model.effort;
     return Pick.read(x, offer) ?? (model === undefined ? null : Pick.read({ ...x, effort }, offer)) ?? def;
+  }
+
+  export function alone({ vendor, model, effort, speed }: Pick): Pick {
+    return { vendor, model, effort, speed };
+  }
+
+  export function offered_vendors(offer: Offer): Vendor[] {
+    const offered = new Set(Pick.models(offer.catalog, offer.vendors, offer.models).map(([v]) => v));
+    return VENDORS.filter((v) => offered.has(v));
+  }
+
+  export function catalog_text(offer: Offer): string {
+    const by_vendor = new Map<Vendor, Map<string, string[]>>();
+    for (const [v, m] of Pick.models(offer.catalog, offer.vendors, offer.models)) {
+      const levels = m.efforts.length === 0 ? "none" : m.efforts.join(", ");
+      const groups = by_vendor.get(v) ?? new Map<string, string[]>();
+      by_vendor.set(v, groups);
+      const list = groups.get(levels) ?? [];
+      if (!list.includes(m.label)) {
+        list.push(m.label);
+      }
+      groups.set(levels, list);
+    }
+    const lines: string[] = [];
+    for (const v of VENDORS) {
+      const groups = by_vendor.get(v);
+      if (groups === undefined || groups.size === 0) {
+        continue;
+      }
+      const parts = [...groups.entries()]
+        .map(([levels, labels]): [string, string] => {
+          const sorted = [...labels].sort();
+          return [sorted[0], sorted.join(", ") + " (" + levels + ")"];
+        })
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([, text]) => text);
+      lines.push("- " + v + ": " + parts.join("; "));
+    }
+    return lines.length === 0 ? "" : "\n\nConfigured models:\n" + lines.join("\n");
+  }
+
+  export function resolve(base: Pick, spec: { vendor: string | null; model: string | null; effort: string | null }, offer: Offer): Pick | string {
+    if (spec.vendor !== null && spec.model === null) {
+      return "vendor requires model";
+    }
+    if (spec.vendor === null && spec.model === null && spec.effort === null) {
+      return base;
+    }
+    const offered = Pick.models(offer.catalog, offer.vendors, offer.models);
+    const valid_vendors = Pick.offered_vendors(offer);
+    let given: Pick = base;
+    let target = Pick.model(offer.catalog, base.vendor, base.model);
+    if (spec.vendor !== null && spec.model !== null) {
+      const vendor = valid_vendors.find((v) => v === spec.vendor);
+      if (vendor === undefined) {
+        return "no configured vendor " + spec.vendor + (valid_vendors.length > 0 ? "; one of " + valid_vendors.join(", ") : " (no models configured)");
+      }
+      const hit = offered.find(([v, m]) => v === vendor && m.label === spec.model);
+      if (hit === undefined) {
+        const theirs = [...new Set(offered.filter(([v]) => v === vendor).map(([, m]) => m.label))].sort();
+        return "vendor " + vendor + " does not offer model " + spec.model + "; offered: " + theirs.join(", ");
+      }
+      target = hit[1];
+      given = Pick.on(Pick.alone(base), hit[0], hit[1], offer.efforts, offer.catalog);
+    } else if (spec.model !== null) {
+      const matches = valid_vendors.flatMap((v) => {
+        const hit = offered.find(([ov, m]) => ov === v && m.label === spec.model);
+        return hit === undefined ? [] : [hit];
+      });
+      if (matches.length === 0) {
+        const all = valid_vendors.map((v) => v + ": " + [...new Set(offered.filter(([ov]) => ov === v).map(([, m]) => m.label))].sort().join(", ")).join("; ");
+        return "no configured model " + spec.model + (all === "" ? " (no models configured)" : "; configured: " + all);
+      }
+      const hit = matches.length === 1 ? matches[0] : matches.find(([v]) => v === base.vendor);
+      if (hit === undefined) {
+        return "model " + spec.model + " is offered by multiple vendors (" + matches.map(([v]) => v).join(", ") + "); specify vendor";
+      }
+      target = hit[1];
+      given = Pick.on(Pick.alone(base), hit[0], hit[1], offer.efforts, offer.catalog);
+    }
+    if (spec.effort !== null) {
+      if (target === undefined || !Pick.offers(target, spec.effort)) {
+        return target === undefined ? "unknown model for effort " + spec.effort : Pick.no_effort(target, spec.effort);
+      }
+      return Pick.on({ ...given, effort: spec.effort }, given.vendor, target);
+    }
+    return given;
   }
 
 }

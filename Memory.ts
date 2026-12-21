@@ -5,19 +5,18 @@ import { call_parse, report_read, tool_name } from "./Call.ts";
 import { CAP, clip_page, text_pages } from "./Clip.ts";
 import * as config from "./Config.ts";
 import { Disk } from "./Disk.ts";
-import { err_code, err_why } from "./Err.ts";
+import { err_why } from "./Err.ts";
 import { get, rec } from "./Json.ts";
 import { JOB } from "./Machine.ts";
 import * as Md from "./Md.ts";
-import * as Names from "./Names.ts";
 import { Pick } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import type { Timer } from "./Timer.ts";
 import { webm_file } from "./Media.ts";
-import { HEAD, image_kind, LINES, MEDIA, media_by_ext, media_by_type, media_ext, media_name, STORED, TOKEN, type Aside, type Pending } from "./View.ts";
-import { move_over, write_whole } from "./Write.ts";
+import { HEAD, image_kind, MEDIA, media_by_ext, media_by_type, media_ext, media_name, STORED, TOKEN, type Aside, type Pending } from "./View.ts";
+import { move_over } from "./Write.ts";
 
-export type Root = Msg & { i: number; size: number; date: string };
+type Root = Msg & { i: number; size: number; date: string };
 
 // from: the agent whose message it is, by id; copy: a team line's
 // message there (a copy made before 41); mind: the reasoning that came
@@ -60,12 +59,12 @@ type End = [number, number];
 
 type Kept = { parts: Array<[number, number]>; batch: boolean };
 
-export type Used = { tokens: number; at: number };
+type Used = { tokens: number; at: number };
 
 type TalkWas = { talk: number; cuts: number[]; head: string | null; used: Record<string, Used> };
 type Talked = { bytes: number; day: string; weekday: string; zone: string };
 
-type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_head_tag?: string; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; head_tag?: unknown; used?: unknown } | null; turn_at?: number; active_at?: number; leader?: boolean; lines?: number; used?: unknown; hop?: number; origin?: string | null; draft?: string };
+type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_head_tag?: string; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; head_tag?: unknown; used?: unknown } | null; turn_at?: number; active_at?: number; used?: unknown; hop?: number; origin?: string | null; draft?: string; report_to?: string | null; report_from?: number; dropped?: string[] };
 
 // main: the run's inbox, as it was last; held: what came for an archived
 // agent, delivered on its restore
@@ -90,24 +89,24 @@ type Logs = {
   notes  : Map<number, Aside[]>;
 };
 
-// leader: each turn sees lines of the other agents' memories, this many (#168)
 type Chosen = {
-  pick     : object | null;
-  talk     : number | null;
-  talk_cuts: number[];
-  talk_head: string | null;
-  talk_was : TalkWas | null;
-  turn_at  : number;
-  active_at: number;
-  leader   : boolean;
-  lines    : number;
-  talked   : Map<number, Talked>;
-  used     : Record<string, Used>;
-  work     : string[];
-  timers   : Timer[];
-  hop      : number;
-  origin   : string | null;
-  draft    : string;
+  pick       : object | null;
+  talk       : number | null;
+  talk_cuts  : number[];
+  talk_head  : string | null;
+  talk_was   : TalkWas | null;
+  turn_at    : number;
+  active_at  : number;
+  talked     : Map<number, Talked>;
+  used       : Record<string, Used>;
+  work       : string[];
+  timers     : Timer[];
+  hop        : number;
+  origin     : string | null;
+  draft      : string;
+  report_to  : string | null;
+  report_from: number;
+  dropped    : string[];
 };
 
 type Unlogged = {
@@ -180,11 +179,9 @@ const IMAGES = "/docs/images/";
 
 const MEDIA_DIR = "/docs/media/";
 
-// a subagent's log, in its spawner's folder (#116)
-const AGENTS = "/docs/agent/";
-const DROPPED = ".dropped.json";
 const NOTES = "/notes.jsonl";
-const AGENT_LOGS = new Map<string, number>();
+const OVERVIEW_BUDGET = 16 * 1024;
+const OVERVIEW_PENDING = 4 * 1024;
 
 const PAGE_MAX = 4 * 2 ** 20;
 
@@ -195,7 +192,7 @@ export namespace Memory {
     fs.mkdirSync(dir, { recursive: true });
     Memory.cache_drop(dir + "\0");
     const mem: Memory = {
-      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, active_at: 0, leader: false, lines: LINES, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, draft: "", queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
+      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, active_at: 0, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, draft: "", report_to: null, report_from: 0, dropped: [], queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: config.MEMORY_CONTEXT }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
       leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null, burst: null, pauses: 0, tail_at: null,
     };
@@ -205,14 +202,15 @@ export namespace Memory {
     mem.talk_cuts = Array.isArray(saved?.talk_cuts) ? saved.talk_cuts.filter((n) => typeof n === "number") : [];
     const tag = head_tag();
     mem.talk_head = typeof saved?.talk_head === "string" && saved.talk_head_tag === tag ? saved.talk_head : null;
-    mem.leader = saved?.leader ?? false;
-    mem.lines = saved?.lines ?? LINES;
     mem.work = saved?.work ?? [];
     mem.timers = saved?.timers ?? [];
     mem.hop = saved?.hop ?? 0;
     // a memory from before origin was kept: its turn counts as the user's (#178)
     mem.origin = saved?.origin ?? null;
     mem.draft = typeof saved?.draft === "string" ? saved.draft : "";
+    mem.report_to = typeof saved?.report_to === "string" && saved.report_to !== "" ? saved.report_to : null;
+    mem.report_from = typeof saved?.report_from === "number" && Number.isInteger(saved.report_from) && saved.report_from >= 0 ? saved.report_from : 0;
+    mem.dropped = Array.isArray(saved?.dropped) ? saved.dropped.filter((d): d is string => typeof d === "string") : [];
     const queues = Memory.queues(dir);
     mem.queue = queues.main;
     mem.held = queues.held;
@@ -830,9 +828,68 @@ export namespace Memory {
     const [chat, seen] = [mem.view, mem.seen].map((view): Kept => ({ parts: view.parts.map((part) => [part.l, part.i]), batch: view.batch }));
     const tag = head_tag();
     const talk_was = mem.talk_was === null ? null : { ...mem.talk_was, ...(mem.talk_was.head === null ? {} : { head_tag: tag }) };
-    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, ...(mem.talk_head === null ? {} : { talk_head_tag: tag }), talk_was, turn_at: mem.turn_at, active_at: mem.active_at, leader: mem.leader, lines: mem.lines, used: mem.used, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...(mem.draft === "" ? {} : { draft: mem.draft }), ...mem.ends }));
+    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, ...(mem.talk_head === null ? {} : { talk_head_tag: tag }), talk_was, turn_at: mem.turn_at, active_at: mem.active_at, used: mem.used, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...(mem.draft === "" ? {} : { draft: mem.draft }), ...(mem.report_to === null ? {} : { report_to: mem.report_to, report_from: mem.report_from }), ...(mem.dropped.length === 0 ? {} : { dropped: mem.dropped }), ...mem.ends }));
     move_over(file + ".new", file);
     void Disk.wrote(file);
+  }
+
+  export function clone(src: Memory, dst_dir: string): void {
+    fs.mkdirSync(dst_dir, { recursive: true });
+    const copy_file = (rel: string) => {
+      const from = src.dir + rel;
+      if (fs.existsSync(from)) {
+        fs.copyFileSync(from, dst_dir + rel);
+      }
+    };
+    const copy_dir = (rel: string, hardlink: boolean) => {
+      const from = src.dir + rel;
+      if (!fs.existsSync(from)) {
+        return;
+      }
+      const to = dst_dir + rel;
+      fs.mkdirSync(to, { recursive: true });
+      for (const name of fs.readdirSync(from)) {
+        const s = from + "/" + name;
+        const d = to + "/" + name;
+        if (!fs.statSync(s).isFile()) {
+          continue;
+        }
+        if (hardlink) {
+          try {
+            fs.linkSync(s, d);
+            continue;
+          } catch {}
+        }
+        fs.copyFileSync(s, d);
+      }
+    };
+    copy_dir("/main", false);
+    copy_file("/main.index");
+    copy_dir("/tree", false);
+    copy_file("/tree.index");
+    copy_file(LEAVES);
+    copy_file(NOTES);
+    copy_dir("/docs/images", true);
+    copy_dir("/docs/media", true);
+    const [chat, seen] = [src.view, src.seen].map((view): Kept => ({ parts: view.parts.map((part) => [part.l, part.i]), batch: view.batch }));
+    const clean = {
+      ...chat,
+      seen,
+      pick: null,
+      talk: null,
+      talk_cuts: [],
+      talk_head: null,
+      talk_was: null,
+      turn_at: src.turn_at,
+      active_at: 0,
+      used: {},
+      work: [],
+      timers: [],
+      hop: 0,
+      origin: null,
+      ...src.ends,
+    };
+    fs.writeFileSync(dst_dir + "/view.json", JSON.stringify(clean));
   }
 
   export function queues(dir: string): Queues {
@@ -991,10 +1048,6 @@ export namespace Memory {
 
   export function path(mem: Memory, stream: Stream, day: number): string {
     return mem.dir + "/" + stream + "/" + new Date(day * DAY).toISOString().slice(0, 10) + ".jsonl";
-  }
-
-  export function file(file: string): Root[] {
-    return Memory.lines(file) as Root[];
   }
 
   export function lines(file: string): unknown[] {
@@ -1924,34 +1977,48 @@ export namespace Memory {
     return pa === root.i && pb === root.i + 1;
   }
 
-  // the newest n lines of a memory, oldest first: walking back from its
-  // newest message, each the biggest line made that ends where the one
-  // after it begins, at most a level above that one; a leaf with no line
-  // yet, and the work not laid yet, is its start (#168, #252)
-  export function tail(mem: Memory, n: number): string[] {
-    const items: Array<{ date: string; text: (at: string) => string }> = [];
-    for (let j = mem.leaves.length + Memory.pending(mem).length - 1; j >= mem.leaves.length && items.length < n; j--) {
-      items.push({ date: Memory.leaf_date(mem, j), text: (at) => Memory.raw_line(mem, j, undefined, at) });
+  // compact <=16 KB mini-<chat> overview of a memory (plus <=4 KB pending),
+  // using Memory.merge; small/temp memories under budget stay uncompressed
+  export function overview(mem: Memory, at = 0): string {
+    const pend = Memory.pending_lines(mem, OVERVIEW_PENDING);
+    if (mem.leaves.length === 0 && pend.length === 0) {
+      return "No messages yet.";
     }
-    for (let [end, l] = [mem.leaves.length, -1]; items.length < n && end > 0; ) {
-      let up = l + 1;
-      while (up > 0 && (end % 2 ** up !== 0 || Memory.node(mem, { l: up, i: end / 2 ** up - 1 }) === null)) {
-        up--;
+    const base: Part[] = [...mem.view.parts];
+    for (let i = Memory.end(mem.view); i < mem.leaves.length; i++) {
+      base.push({ l: 0, i });
+    }
+    const format = (parts: Part[]): { lines: string[]; prev: Day | null; bytes: number } => {
+      let prev: Day | null = null;
+      const lines: string[] = [];
+      for (const part of parts) {
+        const node = Memory.node(mem, part);
+        const date = node === null ? Memory.leaf_date(mem, part.i) : Memory.part_date(mem, part);
+        const [head, time_at, next] = day_step(date, prev);
+        prev = next;
+        lines.push(head + (node === null ? Memory.raw_line(mem, part.i, undefined, time_at) : Memory.entry(mem, part, node, time_at)));
       }
-      const part = { l: up, i: end / 2 ** up - 1 };
-      const node = Memory.node(mem, part);
-      const j = end - 1;
-      items.push(node === null
-        ? { date: Memory.leaf_date(mem, j), text: (at) => Memory.raw_line(mem, j, undefined, at) }
-        : { date: Memory.part_date(mem, part), text: (at) => Memory.entry(mem, part, node, at) });
-      [end, l] = [end - 2 ** up, up];
+      return { lines, prev, bytes: Memory.bytes(lines.join("\n")) };
+    };
+    const total = base.reduce((n, part) => n + Memory.size(mem, part), 0);
+    let shown = format(base);
+    if (shown.bytes > OVERVIEW_BUDGET) {
+      const first = Memory.merge(mem, { parts: base, size: total, high: OVERVIEW_BUDGET * 2, batch: false });
+      shown = format(first.parts);
+      if (shown.bytes > OVERVIEW_BUDGET) {
+        const excess = shown.bytes - OVERVIEW_BUDGET;
+        const tighter = Memory.merge(mem, { parts: first.parts, size: first.size, high: Math.max(1024, (first.size - excess) * 2), batch: false });
+        shown = format(tighter.parts);
+      }
     }
-    let prev: Day | null = null;
-    return items.reverse().map(({ date, text }) => {
-      const [head, at, next] = day_step(date, prev);
+    let prev = shown.prev;
+    const lines = shown.lines;
+    for (const item of pend) {
+      const [head, time_at, next] = day_step(Memory.leaf_date(mem, item.j), prev);
       prev = next;
-      return head + text(at);
-    });
+      lines.push(head + Memory.raw_line(mem, item.j, item.text, time_at));
+    }
+    return lines.length === 0 ? "No messages yet." : clip_page(lines.join("\n"), at);
   }
 
   export function before(view: Part[], end: number): Part[] {
@@ -1969,12 +2036,6 @@ export namespace Memory {
       size += n;
     }
     return parts.slice(k);
-  }
-
-  // the view as it is now, while the agent works: all its leaves, and
-  // the work not laid yet (#252)
-  export function view_now(mem: Memory, parts: Part[], end = mem.leaves.length, tail: Array<{ j: number; text?: string }> = []): Block[] {
-    return Memory.blocks(mem, end, parts, [...tail, ...Memory.pending_lines(mem, Math.floor(config.MEMORY_CONTEXT / 4))]);
   }
 
   // the view before message end
@@ -2510,165 +2571,6 @@ export namespace Memory {
     return { h: head.join(" · "), t: text };
   }
 
-  // what a subagent was told and hasn't read yet, kept for a restart
-  export function agent_held(mem: Memory, name: string, texts?: string[]): string[] {
-    const file = mem.dir + AGENTS + name + ".held.json";
-    if (texts === undefined) {
-      try {
-        const got: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-        return Array.isArray(got) ? got.filter((t) => typeof t === "string") : [];
-      } catch {
-        return [];
-      }
-    }
-    if (texts.length === 0) {
-      fs.rmSync(file, { force: true });
-    } else {
-      fs.writeFileSync(file, JSON.stringify(texts));
-    }
-    return texts;
-  }
-
-  // the last model a subagent ran on, independent of its spawner's later pick
-  export function agent_pick(mem: Memory, name: string, pick?: Pick): Pick | null {
-    if (!/^[A-Za-z]+$/.test(name)) {
-      return null;
-    }
-    const file = mem.dir + AGENTS + name + ".pick.json";
-    if (pick !== undefined) {
-      write_whole(file, JSON.stringify(pick) + "\n");
-      return pick;
-    }
-    try {
-      return JSON.parse(fs.readFileSync(file, "utf8")) as Pick;
-    } catch {
-      return null;
-    }
-  }
-
-  // how a subagent's spawn had it run: its model, effort, view and MCP tools
-  // (Sub.role), which it runs on again after a restart
-  export function agent_role(mem: Memory, name: string, role?: object): unknown {
-    const file = mem.dir + AGENTS + name + ".role.json";
-    if (!/^[A-Za-z]+$/.test(name)) {
-      return null;
-    }
-    if (role !== undefined) {
-      write_whole(file, JSON.stringify(role) + "\n");
-      return role;
-    }
-    try {
-      return JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
-    } catch {
-      return null;
-    }
-  }
-
-  export function agent(mem: Memory, name: string): Root[] | null {
-    const file = mem.dir + AGENTS + name + ".jsonl";
-    return /^[A-Za-z]+$/.test(name) && fs.existsSync(file) ? Memory.file(file) : null;
-  }
-
-  export function agent_new(mem: Memory, taken: (name: string) => boolean): string {
-    let name = Names.name_random();
-    for (let k = 0; k < 50 && taken(name); k++) {
-      name = Names.name_random();
-    }
-    fs.mkdirSync(mem.dir + AGENTS, { recursive: true });
-    try {
-      fs.writeFileSync(mem.dir + AGENTS + name + ".jsonl", "", { flag: "wx" });
-    } catch (err) {
-      if (err_code(err) === "EEXIST") {
-        return Memory.agent_new(mem, taken);
-      }
-      throw err;
-    }
-    AGENT_LOGS.set(mem.dir + name, 0);
-    return name;
-  }
-
-  export function agent_push(mem: Memory, name: string, kind: Kind, text: string, pair: Pair & { mind?: string; media?: string[] } = {}): Root {
-    const n = AGENT_LOGS.get(mem.dir + name) ?? Memory.agent(mem, name)?.length ?? 0;
-    const root = Memory.root(n, { kind, text, ...pair });
-    Memory.append(mem.dir + AGENTS + name + ".jsonl", [JSON.stringify(root)]);
-    AGENT_LOGS.set(mem.dir + name, n + 1);
-    return root;
-  }
-
-  export function agent_note(mem: Memory, name: string, text: string, kind: "note" | "mind" = "note"): number {
-    const at = AGENT_LOGS.get(mem.dir + name) ?? Memory.agent(mem, name)?.length ?? 0;
-    if (/^[A-Za-z]+$/.test(name)) {
-      Memory.append(mem.dir + AGENTS + name + ".notes.jsonl", [JSON.stringify(kind === "mind" ? { at, kind, text } : { at, text })]);
-    }
-    return at;
-  }
-
-  export function agent_notes(mem: Memory, name: string): Map<number, Aside[]> {
-    const notes = new Map<number, Aside[]>();
-    const file = mem.dir + AGENTS + name + ".notes.jsonl";
-    if (!/^[A-Za-z]+$/.test(name) || !fs.existsSync(file)) {
-      return notes;
-    }
-    for (const note of Memory.lines(file)) {
-      const [at, text, kind] = [get(note, "at"), get(note, "text"), get(note, "kind")];
-      if (typeof at === "number" && typeof text === "string") {
-        notes.set(at, [...(notes.get(at) ?? []), { kind: kind === "mind" ? "mind" : "note", text }]);
-      }
-    }
-    return notes;
-  }
-
-  // the subagents whose log file was last written to before `before`
-  export function agents_ended(mem: Memory, before: number): string[] {
-    return Memory.agents(mem).filter((name) => {
-      try {
-        return fs.statSync(mem.dir + AGENTS + name + ".jsonl").mtimeMs < before;
-      } catch {
-        return false;
-      }
-    });
-  }
-
-  // the devices a subagent's scratch folder was dropped on; with one, it
-  // was dropped on that one too
-  export function agent_dropped(mem: Memory, name: string, device?: string): string[] {
-    const file = mem.dir + AGENTS + DROPPED;
-    let all: Record<string, string[]> = {};
-    try {
-      const got: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-      all = rec(got) ? Object.fromEntries(Object.entries(got).map(([k, v]) => [k, Array.isArray(v) ? v.filter((d) => typeof d === "string") : []])) : {};
-    } catch {}
-    const on = all[name] ?? [];
-    if (device !== undefined && !on.includes(device)) {
-      all[name] = [...on, device];
-      fs.writeFileSync(file, JSON.stringify(all));
-    }
-    return all[name] ?? [];
-  }
-
-  export function agents(mem: Memory): string[] {
-    return (fs.existsSync(mem.dir + AGENTS) ? fs.readdirSync(mem.dir + AGENTS) : []).filter((f) => /^[A-Za-z]+\.jsonl$/.test(f)).map((f) => f.slice(0, -".jsonl".length));
-  }
-
-  export function agent_show(mem: Memory, name: string): string {
-    const log = Memory.agent(mem, name);
-    return log === null ? "No agent " + name + "." : log.filter(Memory.agent_heard).map((root) => root.i + " · " + Memory.when(root.date) + "|" + Memory.show(root)).join("\n\n");
-  }
-
-  // before 50, the role and operational notices were all plain notes
-  export function agent_heard(root: Root): boolean {
-    return root.kind !== "note" && root.aside !== true;
-  }
-
-  export function agent_view(before: Root[], after: Root[]): { before: string; after: string } {
-    let prev: Day | null = null;
-    const format = (log: Root[]) => log.filter(Memory.agent_heard).map((root) => {
-      const [head, at, next] = day_step(root.date, prev);
-      prev = next;
-      return head + root.i + at + "|" + Memory.show(root);
-    }).join("\n\n");
-    return { before: format(before), after: format(after) };
-  }
 
 }
 

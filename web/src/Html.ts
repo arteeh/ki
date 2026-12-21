@@ -41,12 +41,13 @@ export function face_src(picture: string): string {
 }
 
 // an agent's picture: the logo, a premade head, or an upload
-export function face_html(picture: string): string {
+export function face_html(picture: string, temp = false): string {
+  const cls = temp ? "pic temp" : "pic";
   if (picture === "logo") {
-    return `<span class="pic logo"><i class="mark"></i></span>`;
+    return `<span class="${cls} logo"><i class="mark"></i></span>`;
   }
   const src = face_src(picture);
-  return src === "" ? `<span class="pic"></span>` : `<img class="pic" src="${esc(src)}" alt="">`;
+  return src === "" ? `<span class="${cls}"></span>` : `<img class="${cls}" src="${esc(src)}" alt="">`;
 }
 
 const TEAM = new Map<string, View.Mate>();
@@ -54,23 +55,6 @@ const TEAM = new Map<string, View.Mate>();
 export function team_set(team: View.Mate[]): void {
   TEAM.clear();
   team.forEach((m) => TEAM.set(m.id, m));
-}
-
-// each agent, its subagents under it (#116): their face, name and the start
-// of their task, their model and what they do now, and how long
-export function list_html(team: View.Mate[], here: string | null, sub: string | null = null, now = Date.now()): string[] {
-  return team.filter((m) => m.archived === 0).flatMap((m) => {
-    const pill = m.unread > 0 ? `<span class="pill">${m.unread}</span>` : "";
-    const on = m.id === here && sub === null ? ` aria-current="page"` : "";
-    const subs = (m.subs ?? []).map((s) => {
-      const to = "/a/" + esc(m.id) + "/s/" + esc(s.name);
-      const mins = Math.round((now - s.at) / 60e3);
-      const what = [s.model, s.effort, s.doing + (mins > 0 ? ", " + mins + " min" : "")].filter((x) => x !== "").join(" · ");
-      const at = m.id === here && s.name === sub ? ` aria-current="page"` : "";
-      return `<a class="mate kid" href="${to}" data-go="${to}"${at}><span class="face">${esc(s.face)}</span><span class="text"><span class="line"><b>${esc(s.name)}</b><small>${esc(s.task)}</small></span><small>${esc(what)}</small></span></a>`;
-    });
-    return [`<a class="mate" href="/a/${esc(m.id)}" data-go="/a/${esc(m.id)}"${on}>${face_html(m.picture)}<span class="text"><b>${esc(m.name)}</b><small>${esc(m.last)}</small></span>${pill}</a>`, ...subs];
-  });
 }
 
 const MADE = new WeakMap<View.Row, { html: string; row: string; dims: number; miss: boolean }>();
@@ -107,18 +91,14 @@ const NAMES: { key: string; row: string; re: RegExp | null; to: Map<string, stri
 const WORD_END = /[\p{L}\p{N}_]$/u;
 const WORD_START = /^[\p{L}\p{N}_]/u;
 
-export function names_set(team: View.Mate[], here: string, sub: string | null): boolean {
+export function names_set(team: View.Mate[], here: string): boolean {
   const to = new Map<string, string>();
   for (const m of team.filter((m) => m.archived === 0)) {
     to.set(m.name, "/a/" + m.id);
   }
-  const subs = team.find((m) => m.id === here)?.subs ?? [];
-  for (const s of subs) {
-    to.set(s.name, "/a/" + here + "/s/" + s.name);
-  }
-  const own = sub ?? team.find((m) => m.id === here)?.name ?? "";
+  const own = team.find((m) => m.id === here)?.name ?? "";
   to.delete(own);
-  const names = [...new Set([...team.map((m) => m.name), ...subs.map((s) => s.name), own])].filter((n) => n !== "").sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
+  const names = [...new Set([...team.filter((m) => m.archived === 0).map((m) => m.name), own])].filter((n) => n !== "").sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
   const cmp = ([a]: [string, string], [b]: [string, string]) => (a < b ? -1 : a > b ? 1 : 0);
   const key = JSON.stringify([[...to].sort(cmp), names, here]);
   const row = JSON.stringify([key, team.map((m): [string, string] => [m.id, m.picture]).sort(cmp)]);
@@ -250,7 +230,7 @@ function row_make(row: View.Row): string {
       if (row.wait === true) {
         return `<p class="cap wait" role="status" aria-label="Working"><i></i><i></i><i></i></p>`;
       }
-      return `<p class="cap${row.think === true ? " think" : ""}${row.earlier === true ? " earlier" : ""}">${esc(row.text)}</p>`;
+      return `<p class="cap${row.think === true ? " think" : ""}">${esc(row.text)}</p>`;
     }
     case "Line": {
       return line_html(row);
@@ -320,7 +300,7 @@ const MODES: Array<[string, string]> = [
 ];
 
 // modes: the standard/conversation button; talk: the context meter
-export function pick_html(knobs: View.Knob[], talk: View.Talk | null, modes: boolean): string[] {
+export function pick_html(knobs: View.Knob[], talk: View.Talk | null): string[] {
   const knob = (move: string, hint: string, text: string, rows: string) => [
     `<button title="${esc(hint)}" data-knob="${move}" popovertarget="pick-${move}" aria-haspopup="menu">${esc(text)}</button>`,
     `<div id="pick-${move}" class="choices" popover role="menu" aria-label="${move[0].toUpperCase() + move.slice(1)}">${rows}</div>`,
@@ -331,7 +311,7 @@ export function pick_html(knobs: View.Knob[], talk: View.Talk | null, modes: boo
     return `<button role="menuitemradio" aria-checked="${here}" title="${esc(hint)}"${here ? " autofocus" : act_html({ $: "Talk", on: k === 1 })}>${name}</button>`;
   };
   const [now, about] = MODES[talk === null ? 0 : 1];
-  const mode_knob = modes ? knob("mode", about, now, MODES.map(mode).join("")) : [];
+  const mode_knob = knob("mode", about, now, MODES.map(mode).join(""));
   const used = talk === null ? 0 : View.talk_percent(talk);
   const heat = used >= 80 ? " hot" : used >= 50 ? " warm" : "";
   const label = talk === null ? "" : talk.guess ? `Context: ~${used}% estimated (${esc(View.talk_tokens(talk))})` : `Context: ${used}% used (${esc(View.talk_tokens(talk))})`;
@@ -366,21 +346,10 @@ export function timers_html(timers: Timer.Timer[]): string[] {
 }
 
 // an agent as its settings page reads and saves it
-export type Agent = { id: string; name: string; about: string; picture: string; prompt: string; archived: number; leader: boolean; lines: number };
+export type Agent = { id: string; name: string; about: string; picture: string; prompt: string; archived: number };
 
-// what Leader mode adds to each request: about 400 B a line (#168)
-export function leader_cost(lines: number, agents: number): string {
-  if (agents === 0) {
-    return "Adds nothing now: there are no other agents.";
-  }
-  const kb = (lines * agents * 400) / 1000;
-  const size = kb < 10 ? String(Math.round(kb * 10) / 10) : String(Math.round(kb));
-  return "Adds about " + size + " KB to every request (" + lines + (lines === 1 ? " line" : " lines") + " × " + agents + (agents === 1 ? " agent" : " agents") + ").";
-}
-
-export function agent_html(a: Agent | null, others: number): string {
+export function agent_html(a: Agent | null): string {
   const heads = Array.from({ length: 24 }, (_, k) => "head-" + String(k + 1).padStart(2, "0"));
-  const [leader, lines] = [a?.leader ?? false, a?.lines ?? View.LINES];
   const own = a !== null && a.picture.startsWith("/media/") ? [a.picture] : [];
   const faces = ["logo"].concat(own, heads).map((f) => face_pick_html(f, f === a?.picture));
   const upload = `<button type="button" class="chip upload">Upload a picture</button><input type="file" class="upfile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>`;
@@ -394,9 +363,7 @@ export function agent_html(a: Agent | null, others: number): string {
     + section_html("Agent",
       set("name", "Name", "", `<input id="ag-name" name="name" maxlength="24" value="${esc(a?.name ?? "")}" spellcheck="false">`)
       + set("about", "Description", "For the chat list and the other agents.", `<input id="ag-about" name="about" maxlength="120" value="${esc(a?.about ?? "")}">`)
-      + set("prompt", "System prompt", "Who it is and what it does.", `<div class="prompt-box"><div class="prompt-head${a === null || a.name.trim() === "" ? " empty" : ""}">${esc(a === null || a.name.trim() === "" ? "You are …" : "You are " + a.name.trim() + ".")}</div><textarea id="ag-prompt" name="prompt" rows="6" spellcheck="true">${esc(a?.prompt ?? "")}</textarea></div>`)
-      + `<div class="set" data-key="leader"><div class="row"><label for="ag-leader">Leader mode<small>Each turn, the newest lines of every other agent's memory, to zoom into.</small></label><input type="checkbox" role="switch" class="switch" id="ag-leader" name="leader"${leader ? " checked" : ""}></div><p class="err"></p></div>`
-      + `<div class="set lines" data-key="lines"${leader ? "" : " hidden"}><label for="ag-lines">Lines per agent<small class="cost">${esc(leader_cost(lines, others))}</small></label><div class="field"><input id="ag-lines" name="lines" type="number" min="1" max="${View.LINES_MOST}" step="1" value="${lines}"></div><p class="err"></p></div>`)
+      + set("prompt", "Instructions", "Who it is and what it does.", `<div class="prompt-box"><div class="prompt-head${a === null || a.name.trim() === "" ? " empty" : ""}">${esc(a === null || a.name.trim() === "" ? "You are …" : "You are " + a.name.trim() + ".")}</div><textarea id="ag-prompt" name="prompt" rows="6" spellcheck="true">${esc(a?.prompt ?? "")}</textarea></div>`))
     + create + `</form>` + history + archive;
 }
 
@@ -405,7 +372,7 @@ export function face_pick_html(picture: string, on: boolean): string {
 }
 
 export function archived_html(team: View.Mate[]): string {
-  const gone = team.filter((m) => m.archived !== 0);
+  const gone = team.filter((m) => m.archived !== 0 && !m.temp);
   const one = (m: View.Mate) => `<div class="item" data-id="${esc(m.id)}">${face_html(m.picture)}<p>${esc(m.name)}<small>${esc(m.about)}</small></p><button class="chip restore">Restore</button><button class="chip red delete">Delete</button></div>`;
   return gone.length === 0 ? "" : section_html("Archived agents", gone.map(one).join(""));
 }

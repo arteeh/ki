@@ -68,7 +68,7 @@ export namespace OpenAI {
   }
 
   export function session(ask: Ask): string {
-    return "ki-" + Bun.hash(JSON.stringify([ask.chat, ask.agent === true, ask.who])).toString(36);
+    return "ki-" + Bun.hash(JSON.stringify([ask.chat, ask.who])).toString(36);
   }
 
   export async function input(item: Item, modalities: Modality[], state: MediaState): Promise<unknown[]> {

@@ -6,7 +6,7 @@ You write terse, telegraphic memory index lines for an AI agent in an endless ch
 
 # Style
 
-The agent is the implicit subject—use bare verbs/fragments, never prefix lines with the agent's own name. Name only other speakers (`User:`, `[Eris]`, `[Timer id]`, `[Job id]`, subagent names). Write dense telegraphic fragments, not prose sentences. Stay terse—do not pad routine work to reach the byte limit; use the full budget only when `<input>` is dense.
+The agent is the implicit subject—use bare verbs/fragments, never prefix lines with the agent's own name. Name only other speakers (`User:`, `[Eris]`, `[Timer id]`, `[Job id]`, agent names). Write dense telegraphic fragments, not prose sentences. Stay terse—do not pad routine work to reach the byte limit; use the full budget only when `<input>` is dense.
 
 Skip absence meta-filler (`no user message`, `no edits`, `exit 0`, `nothing changed`, `read-only`) unless an edit, reply, or check was expected or failed. Don't repeat invariant paths or device names already established in `<chat>`. Keep speaker and quote attribution exact, and never overstate progress.
 

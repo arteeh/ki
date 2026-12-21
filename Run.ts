@@ -262,12 +262,6 @@ export namespace Run {
     run.kind.on(run, ev);
   }
 
-  // anything it hasn't answered yet: queued, or logged and sent to a model
-  // that hasn't started answering
-  export function waiting<Q, M>(run: Run<Q, M>): boolean {
-    return run.queue.length + run.sent.length > 0;
-  }
-
   export function safe<Q, M>(run: Run<Q, M>, step: () => void): void {
     try {
       step();

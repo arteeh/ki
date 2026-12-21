@@ -6,7 +6,7 @@ import { Agy, type Hook } from "./Agy.ts";
 import { ClaudeSub } from "./ClaudeSub.ts";
 import * as config from "./Config.ts";
 import { INT, JOB, STR, TOOLS, spec, type Bg, type Job, type Skill, type Spec } from "./Machine.ts";
-import { CAP, clip_page } from "./Clip.ts";
+import { CAP } from "./Clip.ts";
 import { Mcp, NAME_MOST, type Held, type Servers } from "./Mcp.ts";
 import { Memory, type Room, type SearchKind } from "./Memory.ts";
 import { Pick as Picks } from "./Pick.ts";
@@ -14,7 +14,6 @@ import * as Prompts from "./Prompts.ts";
 import { Team } from "./Team.ts";
 import * as Timer from "./Timer.ts";
 import { bytes_label, codex_media, media_name, media_resolve, openrouter_media, PING, type BgJob, type Slash } from "./View.ts";
-import { Sub, type Spawn } from "./Sub.ts";
 import { err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
 import { Limit } from "./Limit.ts";
@@ -35,25 +34,15 @@ type Running = { term: string; job: Job; out: Promise<Out>; end: (out: Out) => v
 
 type Link = { send: (msg: object) => void; live: () => boolean; scratch: string; shell: string | null };
 
-// an agent's place at the tools: its memory, and its chat's hooks; a
-// subagent's has no subs: it spawns none, messages no one (#116)
 export type Seat = {
   mem    : Memory;
   note   : (text: string) => void;
   report : (text: string) => void;
   timed  : () => void;
   message: (to: string, text: string) => Promise<Out>;
-  subs   : Subs | null;
-  mcp?   : boolean;
-};
-
-// an agent's subagents
-export type Subs = {
-  spawn   : (tasks: Spawn[]) => Promise<Out>;
-  tell    : (name: string, text: string) => Promise<Out>;
-  stop    : (name: string, why: string) => Promise<Out>;
-  working : () => string[];
-  show    : (name: string) => string | null;
+  agent  : (args: Record<string, unknown>) => Promise<Out>;
+  working: () => string[];
+  mcp    : boolean;
 };
 
 // what the agents share: their notes on devices and MCP servers go to the
@@ -74,8 +63,6 @@ export type Tools = {
   key     : string;
   url     : string;
   hub     : Hub;
-  // the seat of the agent that spawned a subagent, one done now too
-  owner   : (who: string) => Seat | undefined;
   // the tools last left out of an agent's list for their names' length
   short   : Map<string, string>;
   views   : Map<string, Set<string>>;
@@ -100,45 +87,53 @@ const AGY_LIST_MS = 500;
 
 const DEVICE = { device: STR };
 
+const BOOL = { type: "boolean" };
+
 const OWN: Spec[] = [
-  spec("stop_job", "Stop a background job by device and id (e.g. \"j12\"), killing its process tree.", { ...DEVICE, job: STR }, ["device", "job"]),
-  spec("zoom", "Expand memory node id+n by `depth` levels (default 1, returning 2^depth child summary lines with timestamps, stopping at summary leaves +1) or leaf n=1 into verbatim text and model-supported media (omits prior zoom/search_memory outputs; page long text from char offset `at`). Set `agent` for another team agent's memory, or a subagent with id=0 for its full log.", { id: INT, n: INT, depth: INT, at: INT, agent: STR }, ["id"]),
-  spec("search_memory", "Regex search over raw memory leaves (newest-first, case-insensitive) returning matching leaf IDs, timestamps, and snippets ready for `zoom`. Output caps at " + CAP + " chars; pass `to=<oldest_shown_id>` to continue.", {
+  spec("stop_job", "Stop a background job owned by you or a descendant, by device and id (e.g. \"j12\"), killing its process tree.", { ...DEVICE, job: STR }, ["device", "job"]),
+  spec("zoom", "Inspect memory: omit `id` with `agent` (name or ID) for a compact <=16 KB memory overview of that agent (including retained archived temporary agents by ID); pass `id` (+ optional `n`, `depth`, `at`, `agent`) to expand node id+n by `depth` levels (default 1) or leaf n=1 into verbatim text and model-supported media.", { id: INT, n: INT, depth: INT, at: INT, agent: STR }, []),
+  spec("search_memory", "Regex search over raw memory leaves (newest-first, case-insensitive) returning matching leaf IDs, timestamps, and snippets ready for `zoom`. Output caps at " + CAP + " chars; pass `to=<oldest_shown_id>` to continue. Set `agent` (active name or exact ID) to search another agent's memory.", {
     pattern : STR,
     kind    : { type: "string", enum: ["all", "chat", "user", "reply", "work"] },
     from    : INT,
     to      : INT,
     agent   : STR,
   }, ["pattern"]),
+  spec("schedule", "Manage scheduled messages to yourself (delivered as \"[Timer id]\"). action: \"add\" (needs message, zone, and at or cron), \"list\", or \"cancel\" (needs id).", {
+    action  : { type: "string", enum: ["add", "list", "cancel"] },
+    id      : { type: "string", description: "For cancel: schedule id." },
+    message : { type: "string", description: "For add: self-contained task to do then." },
+    at      : { type: "string", description: "For add (once): YYYY-MM-DD HH:MM in zone." },
+    cron    : { type: "string", description: "For add (recurring): 5-field cron in zone." },
+    zone    : { type: "string", description: "For add: IANA time zone (e.g. Europe/Amsterdam, UTC)." },
+  }, ["action"]),
+  spec("message", "Message any active agent by name or ID: starts an idle agent, queues/steers a busy agent, or wakes a limit-parked agent (no ack-only messages).", { agent: STR, text: STR }, ["agent", "text"]),
 ];
-// built at each listing: spawn names the models offered now, which
-// Settings change while Ki runs
-const boss = (): Spec[] => {
-  const vendors = Sub.vendors();
-  const team = Team.active().length > 1
-    ? [spec("message", "Message another team agent by name (starts or queues on their chat; no ack-only messages). For running subagents, use `tell`.", { agent: STR, text: STR }, ["agent", "text"])]
-    : [];
-  return [
-    spec("schedule", "Manage scheduled messages to yourself (delivered as \"[Timer id]\"). action: \"add\" (needs message, zone, and at or cron), \"list\", or \"cancel\" (needs id).", {
-      action  : { type: "string", enum: ["add", "list", "cancel"] },
-      id      : { type: "string", description: "For cancel: schedule id." },
-      message : { type: "string", description: "For add: self-contained task to do then." },
-      at      : { type: "string", description: "For add (once): YYYY-MM-DD HH:MM in zone." },
-      cron    : { type: "string", description: "For add (recurring): 5-field cron in zone." },
-      zone    : { type: "string", description: "For add: IANA time zone (e.g. Europe/Amsterdam, UTC)." },
-    }, ["action"]),
-    ...team,
-    spec("spawn", "Start parallel subagents (one per task) and return their names. Each reports back as \"[Name]\" when done (zoom agent=Name, id=0 reads its log). First-call usage limits fail immediately; later limits park until reset, stopped, or woken via `tell`." + Sub.catalog(), { tasks: { type: "array", items: { type: "object", properties: {
-      task   : STR,
-      vendor : { type: "string", ...(vendors.length > 0 ? { enum: vendors } : {}), description: "Vendor from Configured models (optional if model is unique or on your vendor)." },
-      model  : { type: "string", description: "Model from Configured models (default: yours)." },
-      effort : { type: "string", description: "Effort level (default: yours or model default)." },
-      memory : { type: "boolean", description: "Include your <chat> view (default true)." },
-      mcp    : { type: "boolean", description: "Include device MCP tools (default false)." },
-    }, required: ["task"] } } }, ["tasks"]),
-    spec("tell", "Send a follow-up message to a running subagent by name (delivered after current tool calls; wakes a limit-parked subagent).", { name: STR, message: STR }, ["name", "message"]),
-    spec("stop", "Stop a running subagent by name immediately, ending its device jobs.", { name: STR, why: { type: "string", description: "Optional reason for its report." } }, ["name"]),
-  ];
+
+// built at each listing: agent names the configured models offered now
+const agent_spec = (): Spec => {
+  const vendors = Picks.offered_vendors(config.OFFER);
+  return spec(
+    "agent",
+    "Manage underling agents in your subtree. action: \"create\" (needs name, about; optional instructions, temp, clone_memory, task, parent, vendor, model, effort, mcp; returns immediately and starts task asynchronously), \"edit\" (target strict descendant `agent` plus any fields), \"stop\" (halt strict descendant `agent` and its device jobs; optional `why`), or \"archive\" (stop and archive strict descendant `agent`, promoting its children). Temporary agents auto-report back to their parent and auto-archive when done; permanent agents auto-report when tasked by their direct parent." + Picks.catalog_text(config.OFFER),
+    {
+      action       : { type: "string", enum: ["create", "edit", "stop", "archive"] },
+      agent        : { type: "string", description: "For edit/stop/archive: target descendant name or ID." },
+      name         : { type: "string", description: "Agent display name (1-24 chars, no @)." },
+      about        : { type: "string", description: "One-line public description (1-120 chars)." },
+      instructions : { type: "string", description: "Agent instructions (default empty)." },
+      temp         : { ...BOOL, description: "For create: temporary worker that reports back and auto-archives when done (default false)." },
+      clone_memory : { ...BOOL, description: "For create: snapshot your memory into the new agent (default false)." },
+      task         : { type: "string", description: "For create: optional initial task to kick off immediately asynchronously." },
+      parent       : { type: "string", description: "Manager name or ID in your subtree (defaults to you on create)." },
+      vendor       : { type: "string", ...(vendors.length > 0 ? { enum: vendors } : {}), description: "Vendor from Configured models (optional if model is unique or on your vendor)." },
+      model        : { type: "string", description: "Model from Configured models (default: yours)." },
+      effort       : { type: "string", description: "Effort level (default: yours or model default)." },
+      mcp          : { ...BOOL, description: "Include device MCP tools (default false for temp, true for permanent)." },
+      why          : { type: "string", description: "For stop: optional reason." },
+    },
+    ["action"],
+  );
 };
 const KIT: Spec[] = TOOLS.map((t) => {
   const schema = t.schema as { properties: object; required: string[] };
@@ -152,7 +147,7 @@ export namespace Tools {
     const url = Tools.base() + key + "/";
     const run = (device: string, job: Job, signal: AbortSignal) => Tools.job(tools, device, job, signal, crypto.randomUUID());
     const mcp = Mcp.servers((text) => hub.note(text), run, (device) => Tools.live(tools.devices.get(device)), () => hub.off());
-    const tools: Tools = { devices: new Map(), seats: new Map(), mcp, held: new Map(), left: false, key, url, hub, owner: () => undefined, short: new Map(), views: new Map() };
+    const tools: Tools = { devices: new Map(), seats: new Map(), mcp, held: new Map(), left: false, key, url, hub, short: new Map(), views: new Map() };
     CHATS.set(key, tools);
     return tools;
   }
@@ -270,10 +265,14 @@ export namespace Tools {
   }
 
   export function at_work(tools: Tools, who: string): Block {
-    const subs = tools.seats.get(who)?.subs?.working() ?? [];
-    const mine = (agent: string) => agent === who || subs.some((s) => s.startsWith(agent + " "));
-    const jobs = [...tools.devices].flatMap(([device, d]) => d.bg.jobs.filter((j) => mine(j.agent)).map((j) => j.id + " (" + [device, ...(d.bg.term === "" ? ["offline"] : []), ...(j.agent === who ? [] : [j.agent]), j.command.replace(/\s+/g, " ").trim().slice(0, 60), Math.round((Date.now() - j.since) / 60e3) + " min"].join(", ") + ")"));
-    const text = (subs.length === 0 ? "" : Prompts.prompt("subs", { subs: subs.join(", ") }) + "\n") + (jobs.length === 0 ? "" : Prompts.prompt("jobs", { jobs: jobs.join(", ") }) + "\n");
+    const working = tools.seats.get(who)?.working() ?? [];
+    const allowed = new Set([who, ...Team.descendants(who).map((a) => a.id)]);
+    const label = (id: string) => {
+      const a = Team.get(id);
+      return a === null ? id : a.name + " (" + a.id + ")";
+    };
+    const jobs = [...tools.devices].flatMap(([device, d]) => d.bg.jobs.filter((j) => allowed.has(j.agent)).map((j) => j.id + " (" + [device, ...(d.bg.term === "" ? ["offline"] : []), ...(j.agent === who ? [] : [label(j.agent)]), j.command.replace(/\s+/g, " ").trim().slice(0, 60), Math.round((Date.now() - j.since) / 60e3) + " min"].join(", ") + ")"));
+    const text = (working.length === 0 ? "" : "Working direct reports: " + working.join(", ") + ".\n") + (jobs.length === 0 ? "" : Prompts.prompt("jobs", { jobs: jobs.join(", ") }) + "\n");
     return { text: text === "" ? "" : text + "\n", mark: false, dynamic: true };
   }
 
@@ -345,7 +344,7 @@ export namespace Tools {
         const wait_ms = !warm && vendor === "google-sub" ? AGY_LIST_MS : undefined;
         const all = bare ? [] : await Mcp.list(tools.mcp, Tools.held(tools, who), wait_ms, signal);
         const theirs = all.filter((t) => t.name.length <= NAME_MOST - prefix.length);
-        const list = [...Tools.list(tools.seats.get(who)?.subs === null), ...theirs].map((t) => ({ name: t.name, description: t.info, inputSchema: t.schema }));
+        const list = [...Tools.list(), ...theirs].map((t) => ({ name: t.name, description: t.info, inputSchema: t.schema }));
         if (!bare && !warm) {
           Tools.shortened(tools, who, all.filter((t) => !theirs.includes(t)).map((t) => t.name), prefix);
         }
@@ -358,7 +357,7 @@ export namespace Tools {
         const name = String(params.name);
         const args = rec(params.arguments) ? { ...params.arguments } : {};
         delete args[drop];
-        const has = Tools.list(tools.seats.get(who)?.subs === null).some((t) => t.name === name);
+        const has = Tools.list().some((t) => t.name === name);
         const mcp = has || tools.seats.get(who)?.mcp === false ? null : Mcp.find(Tools.held(tools, who), name);
         Mcp.used(tools.mcp);
         const no: Out = { text: "No tool " + name + ".", fail: true };
@@ -446,8 +445,8 @@ export namespace Tools {
     Tools.views_clear(tools, who);
   }
 
-  export function list(sub = false): Spec[] {
-    return sub ? [...OWN, ...KIT] : [...OWN, ...boss(), ...KIT];
+  export function list(): Spec[] {
+    return [...OWN, agent_spec(), ...KIT];
   }
 
   export function stored_media(tools: Tools, pref: Memory, url: string): string | null {
@@ -615,21 +614,22 @@ export namespace Tools {
         if (!Number.isInteger(depth) || depth < 1) {
           return { text: "depth must be a positive integer.", fail: true };
         }
-        // a blank name is the caller's own memory, as a model may send one
-        // for an argument it leaves out (#207)
         const name = args.agent === undefined || args.agent === null ? "" : text_of(args.agent).trim();
-        const log = name === "" ? null : seat.subs?.show(name) ?? null;
-        if (log !== null) {
-          return { text: clip_page(log, Number(args.at ?? 0)), fail: false };
+        const has_id = args.id !== undefined && args.id !== null;
+        if (!has_id && name === "") {
+          return { text: "Give `id` to zoom your own memory, or `agent` for another agent's memory overview.", fail: true };
         }
-        const them = name === "" ? null : Team.by_name(name);
-        const there = name === "" ? seat : them === null || them.archived !== 0 ? undefined : Tools.seat(tools, them.id);
+        const them = name === "" ? null : Team.resolve(name, true);
+        const there = name === "" ? seat : them === null ? undefined : Tools.seat(tools, them.id);
         if (there === undefined) {
           return { text: "No agent " + name + " in the team.", fail: true };
         }
+        const at = Number(args.at ?? 0);
+        if (!has_id) {
+          return { text: Memory.overview(there.mem, Number.isInteger(at) && at >= 0 ? at : 0), fail: false };
+        }
         const id = Number(args.id);
         const n = Number(args.n ?? 1);
-        const at = Number(args.at ?? 0);
         const accept = n === 1 && at === 0 ? Tools.media_accept(vendor, model) : [];
         const route = model !== "" ? model : vendor !== "" ? vendor : "current model";
         const filter_media = (found: Media[]): { media: Media[]; notes: string[] } => {
@@ -707,19 +707,16 @@ export namespace Tools {
           return { text: to, fail: true };
         }
         const name = args.agent === undefined || args.agent === null ? "" : text_of(args.agent).trim();
-        if (name !== "" && seat.subs?.show(name) != null) {
-          return { text: name + " is a subagent — use zoom(agent=" + JSON.stringify(name) + ", id=0) to read its full chat.", fail: true };
-        }
-        const them = name === "" ? null : Team.by_name(name);
-        const there = name === "" ? seat : them === null || them.archived !== 0 ? undefined : Tools.seat(tools, them.id);
+        const them = name === "" ? null : Team.resolve(name, true);
+        const there = name === "" ? seat : them === null ? undefined : Tools.seat(tools, them.id);
         if (there === undefined) {
           return { text: "No agent " + name + " in the team.", fail: true };
         }
         return await Memory.search(there.mem, pattern, kind, from, to, signal);
       }
       case "stop_job": {
-        const subs = seat.subs?.working().map((s) => s.split(" ")[0]) ?? [];
-        return Tools.job(tools, text_of(args.device), { name, input: { id: text_of(args.job).trim(), agents: [who, ...subs] }, cwd: "main" }, signal, id);
+        const agents = [who, ...Team.descendants(who).map((a) => a.id)];
+        return Tools.job(tools, text_of(args.device), { name, input: { id: text_of(args.job).trim(), agents }, cwd: "main" }, signal, id);
       }
       case "schedule": {
         const action = text_of(args.action).trim();
@@ -742,15 +739,8 @@ export namespace Tools {
       case "message": {
         return await seat.message(text_of(args.agent), text_of(args.text));
       }
-      case "spawn": {
-        const tasks = Sub.spawns(args);
-        return typeof tasks === "string" ? { text: tasks, fail: true } : seat.subs === null ? { text: "A subagent spawns none.", fail: true } : await seat.subs.spawn(tasks);
-      }
-      case "tell": {
-        return seat.subs === null ? { text: "A subagent tells none.", fail: true } : await seat.subs.tell(text_of(args.name), text_of(args.message));
-      }
-      case "stop": {
-        return seat.subs === null ? { text: "A subagent stops none.", fail: true } : await seat.subs.stop(text_of(args.name), args.why === undefined ? "" : text_of(args.why, "null"));
+      case "agent": {
+        return await seat.agent(args);
       }
       case "view_media": {
         const accept = Tools.media_accept(vendor, model);
@@ -1084,12 +1074,15 @@ export namespace Tools {
     tools.devices.get(device)?.jobs.get(id)?.end(out);
   }
 
-  // a job's report goes to the agent that started it, a done subagent's to
-  // its spawner, or to the oldest active agent if that one is gone
   export function report(tools: Tools, who: string, text: string): void {
+    const a = Team.get(who);
+    if (a !== null && a.temp !== 0 && a.archived !== 0) {
+      const to = (a.parent === null ? undefined : tools.seats.get(a.parent)) ?? tools.seats.get(Team.first().id);
+      to?.report(text.replace("] ", "] " + a.name + " (" + a.id + ")'s job, "));
+      return;
+    }
     const seat = tools.seats.get(who);
-    const owner = seat === undefined ? tools.owner(who) : undefined;
-    (seat ?? owner ?? tools.seats.get(Team.first().id))?.report(owner === undefined ? text : text.replace("] ", "] " + who + "'s job, "));
+    (seat ?? tools.seats.get(Team.first().id))?.report(seat === undefined ? text.replace("] ", "] " + who + "'s job, ") : text);
   }
 
 }

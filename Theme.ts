@@ -21,11 +21,13 @@ const TOOL: Record<string, string> = {
   shell         : "⌨️",
   view_media    : "🖼️",
   schedule      : "⏰",
+  message       : "💬",
+  agent         : "🤖",
+  stop_job      : "✋",
+  // history-only glyphs for removed tools
   spawn         : "🐣",
   tell          : "💬",
   stop          : "✋",
-  stop_job      : "✋",
-  // history-only glyphs for removed tools
   view_image    : "🖼️",
   read          : "📖",
   write         : "📄",

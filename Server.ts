@@ -9,12 +9,11 @@ import { Agy } from "./Agy.ts";
 import { AskAI, type Asked, type Block, type End, type Event, type Img, type Kind, type Media, type Parked, type Said, type Vendor, type Warm } from "./AskAI.ts";
 import { Audio } from "./Audio.ts";
 import { call_parse, call_text, report_read, tool_name } from "./Call.ts";
-import { Sub, type How, type Role, type Row as SubRow, type Spawn, type Told } from "./Sub.ts";
 import { Disk } from "./Disk.ts";
 import * as Import from "./Import.ts";
 import * as Md from "./Md.ts";
 import { media_dims } from "./Media.ts";
-import { Memory, type Msg as Log, type Pair, type Room, type Root } from "./Memory.ts";
+import { Memory, type Msg as Log, type Pair, type Room } from "./Memory.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Owner } from "./Owner.ts";
 import { Catalog } from "./Catalog.ts";
@@ -30,10 +29,10 @@ import { LIMIT, Limit } from "./Limit.ts";
 import { Run, type Heard } from "./Run.ts";
 import * as Service from "./Service.ts";
 import * as Timer from "./Timer.ts";
-import { Tools, type Seat, type Subs } from "./Tools.ts";
+import { Tools, type Seat } from "./Tools.ts";
 import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
-import { ACTIVE, ENTRIES_MAX, FOCUSED, FRAME, IDLE, IMAGES, limit_note, LINES, LINES_MOST, live_push, MEDIA, media_kind, media_name, media_query_name, media_refs, media_url, moved_job, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Dims, type Entry, type Live, type Part, type Pending, type Queued, type Server as Out, type Stub, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
+import { ACTIVE, ENTRIES_MAX, FOCUSED, FRAME, IDLE, IMAGES, limit_note, live_push, MEDIA, media_kind, media_name, media_query_name, media_refs, media_url, moved_job, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Dims, type Entry, type Live, type Part, type Pending, type Queued, type Server as Out, type Stub, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
 import { err_code, err_stack, err_why } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
@@ -73,7 +72,7 @@ type Body = { fh: fs.promises.FileHandle; size: number };
 // which only that turn's requests say, never kept (#223)
 type Msg = { id: number; end: number; note?: string; date?: string };
 
-type Talk = Run<Pending, Msg> | Run<Told, Msg>;
+type Talk = Run<Pending, Msg>;
 
 type Eye = { parts: Part[]; from: number };
 
@@ -122,10 +121,8 @@ type Turn = {
   stopped: boolean;
   noted : boolean;
   failed_at: number | null;
-  subs       : Map<string, Sub<Msg>>;
-  restarting : Map<string, Promise<void>>;
-  gone       : Map<string, string>;
-  leader: string | null;
+  report_why    : string | null;
+  partial_reply : string;
   talk_id      : number;
   talk_was_id  : number;
   turn_talk    : number | null;
@@ -147,8 +144,7 @@ const DEVICES    = config.DIR + "/devices.json";
 const RECONNECT_WAIT = 5000;
 const SETTLE     = 200;
 const DRAFT_SAVE = 1000;
-// a subagent page's entries at a time; how long a stop waits for one to end
-const SHOWN      = 100;
+// how long a stop waits for an agent or device halt to finish
 const HALT       = 5000;
 
 // how long a skill the user starts may take to read from its device
@@ -157,9 +153,9 @@ const SKILL_WAIT = 10e3;
 const SEQ        = { n: 0 };
 const SAVING     = new WeakMap<Talk, Promise<void>>();
 
-// a finished subagent's scratch folders are kept this long after its log's
-// last line, then dropped on each device, looked for about this often (#147)
-const SCRATCH_KEPT  = 30 * 24 * 3600e3;
+// archived temporary agents (rows, memory, device scratch folders) are
+// retained this long, then swept and pruned
+const TEMP_KEPT     = 7 * 24 * 3600e3;
 const SCRATCH_SWEEP = 24 * 3600e3;
 
 // the vendors' lists of models (#229): looked at this often, read again
@@ -232,8 +228,8 @@ WEB["/tree"]     = WEB["/"];
 WEB["/new"]      = WEB["/"];
 Object.assign(WEB, HEADS);
 
-// an agent's pages: /a/<id>, /a/<id>/edit, /a/<id>/s/<Name> (a subagent's chat)
-const AGENT_PAGE = /^\/a\/[a-z0-9]{1,16}(\/edit|\/s\/[A-Za-z]{2,40})?$/;
+// an agent's pages: /a/<id>, /a/<id>/edit
+const AGENT_PAGE = /^\/a\/[a-z0-9]{1,16}(\/edit)?$/;
 
 const HASHED_INTO_BUILD = [app_js, model_js, style_css, PAGE, sw_js, manifest];
 const BUILD      = Bun.hash(HASHED_INTO_BUILD.map((f) => fs.readFileSync(f, "utf8")).join("\0")).toString(36);
@@ -295,10 +291,20 @@ namespace Chat {
     const pick = Pick.load(mem.pick, config.OFFER, Pick.default_pick(config.OFFER));
     const chat: Chat = {
       id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", asked: false,
-      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, draft_rev: 0, draft_save: null, recording: new Set(), transcribing: 0, fresh: true, told: false, gist: -1, stopped: false, noted: false, failed_at: null, subs: new Map(), restarting: new Map(), gone: new Map(), leader: null,
+      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, draft_rev: 0, draft_save: null, recording: new Set(), transcribing: 0, fresh: true, told: false, gist: -1, stopped: false, noted: false, failed_at: null, report_why: null, partial_reply: "",
       talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, turn_tail: false, tail_settle: false, cut: defer ? cut : null, resumed_turn: false,
     };
-    const seat: Seat = { mem, note: (text) => Chat.note(chat, text), report: (text) => Chat.report(chat, text, true), timed: () => Chat.timed(chat), message: (to, text) => Chat.message(chat, to, text), subs: Chat.subs_of(chat) };
+    const a_row = Team.get(id);
+    const seat: Seat = {
+      mem,
+      note    : (text) => Chat.note(chat, text),
+      report  : (text) => Chat.report(chat, text, true),
+      timed   : () => Chat.timed(chat),
+      message : (to, text) => Chat.message(chat, to, text),
+      agent   : (args) => Chat.agent_act(chat, args),
+      working : () => Chat.working_reports(chat),
+      mcp     : a_row === null ? true : a_row.mcp !== 0,
+    };
     tools.seats.set(id, seat);
     Main.chats.set(id, chat);
     const was = mem.pick === null ? null : mem.pick as Pick;
@@ -349,8 +355,33 @@ namespace Chat {
 
   // what every agent shares: the fixed base and the team; then its own:
   // who it is, its prompt
-  export function you(chat: Chat, name: string, prompt: string): string {
-    return Prompts.prompt("you", { Name: name, who: chat.who, prompt }).trimEnd();
+  export function you(chat: Chat, agent: Agent | null): string {
+    const name = agent?.name ?? "";
+    const parts: string[] = [];
+    if (agent !== null && agent.temp !== 0) {
+      const mgr = agent.parent === null ? null : Team.get(agent.parent);
+      const who = mgr === null ? "your manager" : mgr.name;
+      parts.push("You are a temporary agent reporting to " + who + ": your final reply (once no background jobs remain) is sent back to " + who + " and ends your run.");
+    }
+    if (agent !== null && agent.prompt !== "") {
+      parts.push(agent.prompt);
+    }
+    return Prompts.prompt("you", { Name: name, who: chat.who, prompt: parts.join("\n\n") }).trimEnd();
+  }
+
+  export function team_tree(): string {
+    const walk = (parent: string | null, depth: number, seen: Set<string>): string[] =>
+      Team.children(parent).flatMap((a) => {
+        if (seen.has(a.id)) {
+          return [];
+        }
+        seen.add(a.id);
+        return [
+          "  ".repeat(depth) + "- " + a.name + (a.temp !== 0 ? " (temp)" : "") + ": " + a.about,
+          ...walk(a.id, depth + 1, seen),
+        ];
+      });
+    return walk(null, 0, new Set()).join("\n");
   }
 
   export function system(chat: Chat): { system: string; own: string } {
@@ -359,10 +390,9 @@ namespace Chat {
     const active = Team.active();
     const shared = [Prompts.prompt("prompt", { Name: name })];
     if (active.length > 1) {
-      const team = Prompts.prompt("team", { Name: name }).split("\n").flatMap((line) => (line.includes("{name}") ? active.map((a) => Prompts.fill(line, { name: a.name, about: a.about })) : [line]));
-      shared.push(team.join("\n"));
+      shared.push(Prompts.prompt("team", { Name: name, tree: Chat.team_tree() }));
     }
-    return { system: shared.join("\n\n"), own: Chat.you(chat, name, agent?.prompt ?? "") };
+    return { system: shared.join("\n\n"), own: Chat.you(chat, agent) };
   }
 
   // in the order they came, a message whose skill is read from its device
@@ -658,27 +688,20 @@ namespace Chat {
   export function begin(chat: Chat): void {
     Tools.left(chat.tools);
     Tools.hold(chat.tools, chat.who);
-    chat.leader = Chat.leader(chat);
     chat.noted = false;
     chat.failed_at = null;
+    chat.report_why = null;
+    chat.partial_reply = "";
   }
 
-  // Leader mode's block: the newest lines of every other active agent's
-  // memory, made as a turn begins, so each of its calls sends the same (#168)
-  export function leader(chat: Chat): string | null {
-    if (!chat.mem.leader) {
-      return null;
+  export function has_acted(chat: Chat): boolean {
+    for (let i = chat.mem.count - 1; i >= 0; i--) {
+      const k = Memory.at(chat.mem, i).kind;
+      if (k === "tool" || k === "reply") {
+        return true;
+      }
     }
-    const others = Team.active().filter((a) => a.id !== chat.id).map((a) => {
-      const there = Main.chats.get(a.id);
-      const lines = there === undefined ? [] : Memory.tail(there.mem, chat.mem.lines);
-      return a.name + ":" + (lines.length === 0 ? " nothing yet" : "\n" + lines.join("\n"));
-    });
-    return Prompts.prompt("leader", { agents: others.join("\n\n") || "No other agents." }) + "\n\n";
-  }
-
-  export function leader_block(text: string | null): Block[] {
-    return text === null ? [] : [{ text, mark: false }];
+    return false;
   }
 
   export function ending(chat: Chat): void {
@@ -686,10 +709,21 @@ namespace Chat {
     const halt = chat.main.halt.signal;
     const reason: unknown = halt.reason;
     const why = halt.aborted && typeof reason === "string" ? reason : null;
+    if (why !== null && chat.report_why === null) {
+      chat.report_why = why;
+    }
+    Chat.capture_partial(chat);
     Chat.halted(chat, why);
     chat.sums = null;
     chat.turn_talk = null;
     chat.turn_tail = false;
+  }
+
+  export function capture_partial(chat: Chat): void {
+    const live_reply = chat.main.live.filter((l) => l.kind === "reply").map((l) => l.text).join("").trim();
+    if (live_reply !== "") {
+      chat.partial_reply = live_reply;
+    }
   }
 
   export function finish(chat: Chat): void {
@@ -697,8 +731,102 @@ namespace Chat {
     chat.fresh = true;
     Chat.live(chat, chat.main, []);
     Chat.phone(chat, true);
+    Chat.maybe_report(chat);
     Chat.after(chat);
     Chat.change(chat);
+  }
+
+  export function maybe_report(chat: Chat): void {
+    const agent = Team.get(chat.id);
+    if (agent === null || agent.archived !== 0) {
+      return;
+    }
+    const is_temp = agent.temp !== 0;
+    const target_id = chat.mem.report_to ?? (is_temp ? agent.parent : null);
+    if (target_id === null && !is_temp) {
+      return;
+    }
+    if (chat.resume !== null) {
+      return;
+    }
+    const abnormal = chat.report_why !== null;
+    if (!abnormal) {
+      if (chat.main.queue.length > 0 || chat.main.wait.length > 0) {
+        return;
+      }
+      if (Tools.bg(chat.tools, (a) => a === chat.who).length > 0) {
+        return;
+      }
+    }
+    Chat.deliver_report(chat, chat.report_why);
+  }
+
+  export function collect_replies(chat: Chat, from: number): string[] {
+    const out: string[] = [];
+    for (let i = Math.max(0, from); i < chat.mem.count; ) {
+      const m = Memory.at(chat.mem, i);
+      const [a, b] = Memory.pages_of(chat.mem, i);
+      if (m.kind === "reply" && m.imported !== true) {
+        const joined = Array.from({ length: b - a }, (_, k) => Memory.at(chat.mem, a + k).text).join("").trim();
+        if (joined !== "") {
+          out.push(joined);
+        }
+      }
+      i = b;
+    }
+    return out;
+  }
+
+  export function deliver_report(chat: Chat, why: string | null): void {
+    const agent = Team.get(chat.id);
+    const is_temp = agent !== null && agent.temp !== 0;
+    const target_id = chat.mem.report_to ?? (is_temp ? agent.parent : null);
+    const from = chat.mem.report_from;
+    const partial = chat.partial_reply.trim();
+    chat.mem.report_to = null;
+    chat.mem.report_from = chat.mem.count;
+    chat.report_why = null;
+    chat.partial_reply = "";
+    Memory.save(chat.mem);
+
+    if (target_id !== null && agent !== null) {
+      const replies = Chat.collect_replies(chat, from);
+      let body: string;
+      if (why === null) {
+        body = replies.at(-1) ?? (partial || "(no reply)");
+      } else {
+        const parts = [...replies];
+        if (partial !== "" && parts.at(-1) !== partial) {
+          parts.push(partial);
+        }
+        parts.push(why);
+        body = parts.join("\n\n");
+      }
+      const report_text = "[" + agent.name + " (" + agent.id + ")]\n" + body;
+      const parent_chat = Main.chats.get(target_id);
+      if (parent_chat !== undefined) {
+        const post: Pending = {
+          kind   : "work",
+          text   : report_text,
+          images : [],
+          from   : agent.id,
+          ...(chat.mem.origin === null ? {} : { origin: chat.mem.origin }),
+        };
+        if (Chat.archived(parent_chat)) {
+          Chat.held(parent_chat, post);
+        } else {
+          void Run.take(parent_chat.main, post);
+          Chat.change(parent_chat);
+        }
+      }
+    }
+
+    if (is_temp && agent.archived === 0) {
+      Agy.drop_chat(chat.id);
+      Team.archive(chat.id, true);
+      Main.chats.forEach((c) => Chat.change(c));
+      Main.team_soon();
+    }
   }
 
   // the first message the turn tells whole, at a leaf's start, so the
@@ -867,11 +995,10 @@ namespace Chat {
     const devices = Tools.devices(chat.tools);
     const skills = Tools.skills(chat.tools);
     const at_work = Tools.at_work(chat.tools, chat.who);
-    const leader = Chat.leader_block(chat.leader);
     const turn_block: Block = { text: turn + "\n\n" + text, mark: true, imgs: says.flatMap((say) => say.imgs), ...(media.length > 0 ? { media } : {}) };
-    const blocks = [...view, devices, skills, at_work, ...leader, turn_block];
+    const blocks = [...view, devices, skills, at_work, turn_block];
     const warm: Warm = {
-      env   : [devices.text, skills.text, ...leader.map((b) => b.text)],
+      env   : [devices.text, skills.text],
       delta : [turn_block],
       from  : start,
       at    : () => chat.mem.count,
@@ -887,7 +1014,9 @@ namespace Chat {
       }
     };
     const context = talking ? { at: () => chat.mem.count, bytes: (from: number, to: number) => Memory.talk_size(chat.mem, to, from) } : undefined;
-    const ask = { ...Pick.ask(chat.pick, config.OFFER.catalog), ...Chat.system(chat), chat: chat.id, searches: true, server, blocks, talk: talking, no_wait: true, limits, who: chat.who, warm, used, context, minds: config.THINKING };
+    const is_temp = (Team.get(chat.id)?.temp ?? 0) !== 0;
+    const fresh = is_temp && !Chat.has_acted(chat);
+    const ask = { ...Pick.ask(chat.pick, config.OFFER.catalog), ...Chat.system(chat), chat: chat.id, searches: true, server, blocks, talk: talking, no_wait: true, fresh, limits, who: chat.who, warm, used, context, minds: config.THINKING };
     chat.model = model;
     chat.asked = true;
     return ask;
@@ -906,8 +1035,12 @@ namespace Chat {
       chat.limits = null;
     }
     if (!end.ok && !halt.signal.aborted) {
-      if (end.limits === undefined) {
+      const is_temp = (Team.get(chat.id)?.temp ?? 0) !== 0;
+      const first_call_limit = is_temp && end.limits !== undefined && end.acted !== true && !Chat.has_acted(chat);
+      if (end.limits === undefined || first_call_limit) {
         Chat.failed(chat, end.text);
+        const on = end.limits === undefined ? "" : " on " + chat.pick.model;
+        chat.report_why = "failed" + on + ": " + (end.long === true ? end.why ?? end.text : end.text);
       } else {
         Chat.park(chat, end);
       }
@@ -977,24 +1110,42 @@ namespace Chat {
   // one hop on from this turn's
   export async function message(chat: Chat, to: string, text: string): Promise<Done> {
     const name = Chat.name(chat);
-    const them = Team.by_name(to);
+    const them = Team.resolve(to, true) ?? Team.by_name(to);
     const hop = chat.mem.hop + 1;
     if (them === null || them.id === chat.id) {
       const others = Team.active().filter((a) => a.id !== chat.id).map((a) => a.name);
       return { text: (them === null ? "No agent " + to + "." : "That's you.") + " The others: " + (others.join(", ") || "none") + ".", fail: true };
     }
     if (them.archived !== 0) {
-      return { text: them.name + " is archived.", fail: true };
+      return { text: them.temp !== 0 ? them.name + " (" + them.id + ") has finished and been archived." : them.name + " is archived.", fail: true };
     }
     if (hop > config.HOPS) {
       return { text: "hop limit reached, wait for the user", fail: true };
     }
     const there = Main.chats.get(them.id);
-    const why = there === undefined ? "No chat for " + them.name + "." : await Run.take(there.main, { kind: "work", text: "[" + name + "] " + text, images: [], hop, from: chat.id, origin: chat.mem.origin ?? chat.id });
-    return why === null ? { text: "Sent to " + them.name + ". It doesn't answer by itself: a reply comes only if it messages you.", fail: false } : { text: why, fail: true };
+    if (there === undefined) {
+      return { text: "No chat for " + them.name + ".", fail: true };
+    }
+    const should_report = them.temp !== 0 ? them.parent : them.parent === chat.id ? chat.id : null;
+    if (should_report !== null && there.mem.report_to === null) {
+      there.mem.report_to = should_report;
+      there.mem.report_from = there.mem.count;
+      Memory.save(there.mem);
+    }
+    const why = await Run.take(there.main, { kind: "work", text: "[" + name + "] " + text, images: [], hop, from: chat.id, origin: chat.mem.origin ?? chat.id });
+    if (why !== null) {
+      return { text: why, fail: true };
+    }
+    const note = them.parent === chat.id
+      ? "Sent to " + them.name + " (" + them.id + "). It will report back when done."
+      : "Sent to " + them.name + " (" + them.id + "). It doesn't answer by itself: a reply comes only if it messages you.";
+    return { text: note, fail: false };
   }
 
   export function failed(chat: Chat, why: string): void {
+    if (chat.report_why === null) {
+      chat.report_why = "failed: " + why;
+    }
     Chat.note(chat, "No reply: " + why.replace(/\.$/, "") + ". Send a message to try again.", true);
   }
 
@@ -1049,7 +1200,7 @@ namespace Chat {
 
   // the app's notes are for the chat page only (#223)
   export function noted(chat: Chat, run: Talk, text: string, fail = false): void {
-    Chat.behind(chat, run, () => (run === chat.main ? Chat.aside(chat, text, "note", fail) : Chat.sub_aside(chat, run, text, "note")), { kind: "note", text });
+    Chat.behind(chat, run, () => Chat.aside(chat, text, "note", fail), { kind: "note", text });
   }
 
   export function aside(chat: Chat, text: string, kind: "note" | "mind" = "note", fail = false): void {
@@ -1063,14 +1214,8 @@ namespace Chat {
     chat.socks.forEach((sock) => Chat.noted_to(chat, sock, [at]));
   }
 
-  export function sub_aside(chat: Chat, run: Talk, text: string, kind: "note" | "mind" = "note"): void {
-    const at = Memory.agent_note(chat.mem, run.name, text, kind);
-    const items = Memory.agent_notes(chat.mem, run.name).get(at) ?? [{ kind, text }];
-    Chat.all(chat, { $: "know", agent: run.name, notes: { [at]: items } });
-  }
-
   export function minded(chat: Chat, run: Talk, text: string): void {
-    Chat.behind(chat, run, () => (run === chat.main ? Chat.aside(chat, text, "mind") : Chat.sub_aside(chat, run, text, "mind")), { kind: "mind", text });
+    Chat.behind(chat, run, () => Chat.aside(chat, text, "mind"), { kind: "mind", text });
   }
 
   export function mind_keep(chat: Chat, run: Talk): void {
@@ -1109,8 +1254,8 @@ namespace Chat {
     return Chat.log(chat, run, { kind, text, images, more, act, ...pair }, sent);
   }
 
-  export function log(chat: Chat, run: Talk, msg: Log, sent: boolean): Msg {
-    return run === chat.main ? Chat.put(chat, msg, sent) : Chat.sub_put(chat, run, msg, sent);
+  export function log(chat: Chat, _run: Talk, msg: Log, sent: boolean): Msg {
+    return Chat.put(chat, msg, sent);
   }
 
   // the reasoning since the run's last reply or tool call, for the one that
@@ -1219,7 +1364,7 @@ namespace Chat {
   }
 
   export function talk_off(chat: Chat, why: string): void {
-    Agy.drop(chat.id, false, chat.who);
+    Agy.drop(chat.id, chat.who);
     const from = chat.mem.talk;
     chat.mem.talk = null;
     chat.mem.talk_cuts = [];
@@ -1278,8 +1423,8 @@ namespace Chat {
 
   export function guess(chat: Chat): number {
     const mem = chat.mem;
-    const blocks = [...Memory.view(mem, mem.count, mem.view.parts, mem.talk, mem.talk_cuts, mem.talk_head), Tools.devices(chat.tools), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who), ...Chat.leader_block(Chat.leader(chat))];
-    const texts = [...Object.values(Chat.system(chat)), JSON.stringify(Tools.list(false)), ...blocks.map((b) => b.text)];
+    const blocks = [...Memory.view(mem, mem.count, mem.view.parts, mem.talk, mem.talk_cuts, mem.talk_head), Tools.devices(chat.tools), Tools.skills(chat.tools), Tools.at_work(chat.tools, chat.who)];
+    const texts = [...Object.values(Chat.system(chat)), JSON.stringify(Tools.list()), ...blocks.map((b) => b.text)];
     return Math.ceil(texts.reduce((n, text) => n + Memory.bytes(text), 0) / TOKEN);
   }
 
@@ -1372,8 +1517,8 @@ namespace Chat {
   }
 
   export function on_one(chat: Chat, run: Talk, ev: Heard): Promise<void> | void {
-    const agent = run === chat.main ? undefined : run.name;
     if (ev.$ === "Ended") {
+      Chat.capture_partial(chat);
       run.limit = null;
       Chat.unanswered(chat, run);
       Chat.mind_keep(chat, run);
@@ -1399,7 +1544,7 @@ namespace Chat {
     }
     if (ev.$ === "Delta") {
       live_push(run.live, ev.kind, ev.text, ev.fresh, ev.at);
-      Chat.all(chat, { $: "delta", agent, kind: ev.kind, text: ev.text, fresh: ev.fresh, at: ev.at });
+      Chat.all(chat, { $: "delta", kind: ev.kind, text: ev.text, fresh: ev.fresh, at: ev.at });
       return;
     }
     if (ev.$ === "Start") {
@@ -1410,16 +1555,16 @@ namespace Chat {
       return;
     }
     if (ev.kind === "tool" && ev.of !== undefined) {
-      const text = Chat.spawn_call(chat, ev.text);
+      const text = ev.text;
       run.calls.set(ev.of, { text, tool: text.split(" ", 1)[0], logged: false, started: ev.queued !== true, answered: false, n: SEQ.n++, ...Chat.mind_take(run) });
     } else if (ev.kind === "mind") {
       if (ev.text.trim() !== "") {
         run.mind.push(ev.text);
       }
-      Chat.all(chat, { $: "entry", agent, kind: ev.kind, text: ev.text });
+      Chat.all(chat, { $: "entry", kind: ev.kind, text: ev.text });
     } else if (ev.kind !== "user") {
       const { kind, of } = ev;
-      const text = kind === "tool" ? Chat.spawn_call(chat, ev.text) : ev.text;
+      const text = ev.text;
       const mind = kind === "reply" ? Chat.mind_take(run) : {};
       const call = of === undefined ? undefined : run.calls.get(of);
       if (call !== undefined) {
@@ -1499,448 +1644,39 @@ namespace Chat {
 
   export function live(chat: Chat, run: Talk, live: Live[]): void {
     run.live = live;
-    const agent = run === chat.main ? undefined : run.name;
     for (const sock of chat.socks) {
       const dims = Chat.entry_dims(chat, live, sock.data.dims);
-      Chat.send(sock, { $: "live", agent, live, ...(Object.keys(dims).length > 0 ? { dims } : {}) });
+      Chat.send(sock, { $: "live", live, ...(Object.keys(dims).length > 0 ? { dims } : {}) });
     }
   }
 
-  // subagents (#116): their runs log to their spawner's folder, their
-  // seats at the tools carry no subs, a finished or stopped one is done
-  export function subs_of(chat: Chat): Subs {
-    return {
-      spawn   : (tasks) => Chat.spawn(chat, tasks),
-      tell    : (name, text) => Chat.tell(chat, name, text),
-      stop    : (name, why) => Chat.sub_stop(chat, name, Chat.name(chat) || "Ki", why),
-      working : () => [...chat.subs.values()].filter(Chat.sub_alive).map((s) => s.name + " (" + Chat.sub_doing(s) + ")"),
-      show    : (name) => (chat.subs.has(name) || Memory.agent(chat.mem, name) !== null ? Memory.agent_show(chat.mem, name) : null),
-    };
-  }
-
-  // how long it has been at it, or the limit it waits for and its reset
-  export function sub_doing(sub: Sub<Msg>, now = Date.now()): string {
-    const limit = sub.run.limit;
-    if (limit !== null) {
-      const note = limit_note({ ...limit, until: limit.known ? limit.until : null }, "resets", now, sub.doing === "usage limit" ? sub.at : now);
-      return note[0].toLowerCase() + note.slice(1);
-    }
-    const min = Math.floor((now - sub.at) / 60e3);
-    return sub.doing + " for " + (min < 1 ? "under a minute" : min + " min");
-  }
-
-  export async function sub_view(chat: Chat): Promise<Block[] | string> {
-    const mem = chat.mem;
-    const end = mem.leaves.length;
-    const first = Memory.first(mem);
-    if (first < end) {
-      const tail = Memory.tail_lines(mem, first, end, Chat.tail_room(chat));
-      if (tail !== null) {
-        return Memory.view_now(mem, Memory.fitted(mem), first, tail);
+  export function working_reports(chat: Chat): string[] {
+    const out: string[] = [];
+    for (const child of Team.children(chat.id)) {
+      const c = Main.chats.get(child.id);
+      if (c === undefined) {
+        continue;
       }
-      const why = await Memory.settle(mem, mem.count, chat.main.halt.signal);
-      if (why !== null) {
-        return why;
+      const bg = Tools.bg(chat.tools, (a) => a === child.id);
+      const parked = c.main.limit;
+      if (!c.main.busy && !Chat.has_deferred_turn(c) && parked === null && bg.length === 0) {
+        continue;
       }
+      const status = parked !== null
+        ? limit_note({ ...parked, until: parked.known ? parked.until : null }, "resets")
+        : c.main.busy
+          ? "working"
+          : bg.length > 0
+            ? "waiting on " + bg.map((j) => j.id).join(", ")
+            : "starting";
+      out.push(child.name + " (" + child.id + ": " + status + ")");
     }
-    return Memory.view_now(mem, Memory.fitted(mem));
+    return out;
   }
 
-  export function spawn_call(chat: Chat, text: string): string {
-    const m = /^(\S+) (\{[\s\S]*)$/.exec(text);
-    if (m === null || tool_name(m[1]) !== "spawn") {
-      return text;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(m[2]);
-    } catch {
-      return text;
-    }
-    if (!rec(parsed) || !Array.isArray(parsed.tasks)) {
-      return text;
-    }
-    const raw = Sub.spawns(parsed);
-    if (typeof raw === "string") {
-      return text;
-    }
-    const resolved = Sub.resolve(chat.pick, raw);
-    if (typeof resolved === "string") {
-      return text;
-    }
-    let changed = false;
-    const tasks = (parsed.tasks as unknown[]).map((t, k): unknown => {
-      const vendor = resolved[k]?.role.vendor ?? null;
-      if (!rec(t) || vendor === null || typeof t.vendor === "string") {
-        return t;
-      }
-      changed = true;
-      return { ...t, vendor };
-    });
-    return changed ? m[1] + " " + JSON.stringify({ ...parsed, tasks }) : text;
-  }
-
-  export async function spawn(chat: Chat, raw: Spawn[]): Promise<Done> {
-    const tasks = Sub.resolve(chat.pick, raw);
-    if (typeof tasks === "string") {
-      return { text: tasks, fail: true };
-    }
-    const view = tasks.some((t) => t.memory) ? await Chat.sub_view(chat) : [];
-    if (typeof view === "string") {
-      return { text: view + " Nothing started.", fail: true };
-    }
-    const names = tasks.map((t) => {
-      const sub = Chat.sub_start(chat, t.role, t.memory, t.mcp, t.task, t.memory ? view : [], null);
-      void Run.take(sub.run, { text: t.task, imgs: [] });
-      const chosen = t.role.model === null ? null : t.role.vendor === null ? t.role.model : t.role.vendor + ":" + t.role.model;
-      const knobs = [chosen, t.role.effort === null ? null : "effort " + t.role.effort, t.memory ? null : "no view"].filter((k) => k !== null);
-      return sub.name + (knobs.length === 0 ? "" : " (" + knobs.join(", ") + ")");
-    });
-    return { text: "Started " + names.join(", ") + ". Each one's report will reach you as a message when it finishes.", fail: false };
-  }
-
-  // name: one going on after the server's restart, else a new one
-  // mcp false: none of the devices' MCP tools, for its life (#172)
-  export function sub_start(chat: Chat, role: Role, memory: boolean, mcp: boolean, task: string, view: Block[], name: string | null): Sub<Msg> {
-    // a name no other agent's subagent has, now or before: it keys the
-    // seat at the tools, the jobs' reports and the scratch folder
-    const it = name ?? Memory.agent_new(chat.mem, (n) => [...Main.chats.values()].some((c) => c.subs.has(n) || Memory.agent(c.mem, n) !== null));
-    const existing = Memory.agent(chat.mem, it) ?? [];
-    const sub: Sub<Msg> = { name: it, role, pick: Memory.agent_pick(chat.mem, it), task, view, replies: [], why: null, run: Run.make<Told, Msg>(it, Chat.sub_kind(chat, () => sub)), doing: "starting", at: Date.now(), used: {}, bytes: existing.reduce((n, root) => n + Chat.sub_bytes(root), 0), count: existing.length, told: false, waiting: false, failed: false };
-    chat.subs.set(it, sub);
-    // a job's report reaches it while it runs, else its spawner
-    const report = (text: string) => (Chat.sub_alive(sub) ? void Run.take(sub.run, { text, imgs: [] }) : Chat.report(chat, text.replace("] ", "] " + it + "'s job, "), true));
-    const seat: Seat = { mem: chat.mem, note: (text) => Chat.noted(chat, sub.run, text), report, timed: () => {}, message: () => Promise.resolve({ text: "A subagent messages no one.", fail: true }), subs: null, mcp };
-    chat.tools.seats.set(it, seat);
-    if (name === null) {
-      Memory.agent_role(chat.mem, it, { role, memory, mcp });
-    }
-    Main.team_soon();
-    return sub;
-  }
-
-  export function sub_role(chat: Chat, name: string, log: Root[]) {
-    return Sub.role(Memory.agent_role(chat.mem, name)) ?? Sub.old_role(log[0]);
-  }
-
-  export async function sub_restart(chat: Chat, name: string): Promise<void> {
-    const log = Memory.agent(chat.mem, name) ?? [];
-    const how = Chat.sub_role(chat, name, log);
-    const task = log.find((r) => r.kind === "user")?.text ?? "";
-    const view = how === null ? "" : how.memory ? await Chat.sub_view(chat) : [];
-    if (how === null || typeof view === "string" || chat.subs.has(name) || Main.chats.get(chat.id) !== chat) {
-      return;
-    }
-    const sub = Chat.sub_start(chat, how.role, how.memory, how.mcp, task, view, name);
-    const told = Memory.agent_held(chat.mem, name);
-    void Run.takes(sub.run, [{ text: Prompts.prompt("restarted"), imgs: [], starts: (log.at(-1)?.i ?? -1) + 1 }, ...told.map((t) => ({ text: t, imgs: [] }))]);
-  }
-
-  export function sub_kind(chat: Chat, sub: () => Sub<Msg>): Run<Told, Msg>["kind"] {
-    return {
-      pick   : () => Chat.sub_pick(chat, sub()),
-      begin  : () => {
-        const s = sub();
-        if (s.waiting) {
-          s.waiting = false;
-          s.doing = "thinking";
-          s.at = Date.now();
-          Main.team_soon();
-        }
-        s.failed = false;
-        Tools.hold(chat.tools, s.name);
-      },
-      log    : (run, say) => {
-        if (say.starts !== undefined) {
-          return { id: say.starts, end: say.starts, note: say.text };
-        }
-        const msg = Chat.push(chat, run, "user", say.text, [], false, undefined, {}, true);
-        Memory.agent_held(chat.mem, run.name, run.queue.filter((x) => x.q.starts === undefined).map((x) => x.q.text));
-        Main.team_soon();
-        return msg;
-      },
-      say    : (say) => Chat.sub_said(chat, say),
-      peek   : (say) => Chat.sub_said(chat, say),
-      queued : (run) => {
-        Memory.agent_held(chat.mem, run.name, run.queue.filter((x) => x.q.starts === undefined).map((x) => x.q.text));
-        Chat.change(chat);
-        Main.team_soon();
-      },
-      again  : () => {
-        const s = sub();
-        return s.why === null && !s.failed && !s.run.halt.signal.aborted;
-      },
-      ask    : (_, take) => Chat.sub_ask(chat, sub(), take()),
-      ended  : (_, end) => {
-        const s = sub();
-        s.failed = !end.ok;
-        Sub.ended(s, end);
-        return end.ok;
-      },
-      failed : (_, why) => {
-        const s = sub();
-        s.waiting = false;
-        s.failed = true;
-        s.replies.push("failed: " + why);
-      },
-      ending : () => Tools.free(chat.tools, sub().name),
-      finish : (run) => Chat.sub_finish(chat, sub(), run),
-      parked : () => false,
-      on     : (_, ev) => Chat.sub_on(chat, sub(), ev),
-      drain  : (run) => Chat.drain(run),
-      change : () => Chat.change(chat),
-    };
-  }
-
-  export function sub_pick(chat: Chat, sub: Sub<Msg>): Pick {
-    return Sub.pick(chat.pick, sub.role, sub.name);
-  }
-
-  export function sub_asks(chat: Chat, sub: Sub<Msg>): Pick | null {
-    try {
-      return Chat.sub_pick(chat, sub);
-    } catch {
-      return null;
-    }
-  }
-
-  export function sub_shown(chat: Chat, sub: Sub<Msg>): Pick | null {
-    return sub.pick ?? Chat.sub_asks(chat, sub);
-  }
-
-  // a finished page uses its own last pick, never the spawner's current one
-  export function sub_how(chat: Chat, name: string, log: Root[] | null): How | null {
-    const sub = chat.subs.get(name);
-    const role = sub?.role ?? (log === null ? undefined : Chat.sub_role(chat, name, log)?.role);
-    const pick = sub === undefined ? Memory.agent_pick(chat.mem, name) : Chat.sub_shown(chat, sub);
-    return role === undefined ? null : Sub.how(role, pick);
-  }
-
-  export function sub_picked(chat: Chat, sub: Sub<Msg>, pick: Pick): void {
-    if (sub.pick === null || (sub.pick.profile ?? "") !== (pick.profile ?? "") || Pick.label(sub.pick) !== Pick.label(pick)) {
-      sub.pick = Memory.agent_pick(chat.mem, sub.name, pick);
-      Main.team_soon();
-    }
-  }
-
-  // how full its context is (#156): its last request and its log since,
-  // before that a guess from its prompt, view and log; of the most input
-  // of the pick it asks on, as the main chat's of a profile's first model,
-  // though a fallback answers (#213)
-  export function sub_meter(sub: Sub<Msg>, pick: Pick | null, asks: Pick | null): Meter | null {
-    if (pick === null) {
-      return null;
-    }
-    const target = asks ?? pick;
-    const input = Pick.input(target, config.OFFER.catalog);
-    const start = Memory.bytes(Prompts.prompt("sub")) + sub.view.reduce((n, b) => n + Memory.bytes(b.text), 0);
-    const kept = sub.used[Chat.used_key(target)];
-    const valid = kept !== undefined && kept.at <= sub.bytes ? kept : null;
-    const tokens = valid === null ? Math.ceil((start + sub.bytes) / TOKEN) : valid.tokens + Math.ceil((sub.bytes - valid.at) / TOKEN);
-    return { from: 0, used: Math.min(1, tokens / input), tokens, input, model: target.model, guess: valid === null };
-  }
-
-  export function sub_row(chat: Chat, sub: Sub<Msg>): SubRow {
-    const pick = Chat.sub_shown(chat, sub);
-    return Sub.row(sub, pick, Chat.sub_meter(sub, pick, Chat.sub_asks(chat, sub)), sub.run.sent.flatMap(({ m }) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k)));
-  }
-
-  export function sub_said(chat: Chat, say: Told): Said {
-    const media = Main.media_in(say.text);
-    return { ...say, ...(media.length > 0 ? { media } : {}), from: say.text.startsWith(JOB) ? Prompts.sender("job") : Chat.name(chat) || "Ki" };
-  }
-
-  export function sub_bytes(root: Root): number {
-    return Memory.agent_heard(root) ? Memory.bytes(root.i + " · 00:00|" + Memory.show(root)) + 2 : 0;
-  }
-
-  // a chat's subagents share one prompt and one cache ("sub"): what is
-  // each one's own, its name and folder, comes after the view
-  export function sub_ask(chat: Chat, sub: Sub<Msg>, msgs: Msg[]): Asked {
-    const start = msgs.find((m) => m.note !== undefined);
-    const log = Memory.agent(chat.mem, sub.name) ?? [];
-    sub.count = log.length;
-    const parts = Memory.agent_view(start === undefined ? log : log.filter((root) => root.i < start.id), start === undefined ? [] : log.filter((root) => root.i >= start.id));
-    const taken = new Set(msgs.filter((m) => m.note === undefined).flatMap((m) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k)));
-    const seen_media = new Set<string>();
-    const media = log.filter((root) => taken.has(root.i) && (root.kind === "user" || root.kind === "work" || root.kind === "team")).flatMap((root) => Main.media_in(root.text)).filter((m) => (seen_media.has(m.path) ? false : (seen_media.add(m.path), true)));
-    const history = { text: Prompts.prompt("sub-folder", { Name: sub.name }) + "\n\n" + parts.before + "\n\n", mark: true, ...(parts.after === "" && media.length > 0 ? { media } : {}) };
-    const agent = Team.get(chat.id);
-    const own = agent === null || agent.prompt === "" ? "" : Prompts.prompt("sub-prompt", { prompt: "You are " + agent.name + ".\n\n" + agent.prompt });
-    const turn_date = msgs.reduce<string | null>((d, m) => (m.note === undefined ? log[m.end - 1]?.date ?? d : m.date ?? d), null) ?? log.at(-1)?.date ?? null;
-    const turn = turn_date === null ? [] : [{ text: Prompts.prompt("turn") + " " + Memory.clock(turn_date) + "\n\n", mark: false }];
-    const starter = start?.note === undefined ? [] : [{ text: AskAI.labeled({ text: start.note, imgs: [], from: Prompts.sender("ki") }), mark: false }];
-    const devices = Tools.devices(chat.tools);
-    const skills = Tools.skills(chat.tools);
-    const at_work = Tools.at_work(chat.tools, sub.name);
-    // (what is at work changes by the minute: it goes after the cached chat)
-    const blocks = [...sub.view, devices, skills, history, at_work, ...turn, ...starter, ...(parts.after === "" ? [] : [{ text: parts.after, mark: false, ...(media.length > 0 ? { media } : {}) }])];
-    const delta_text = Memory.agent_view([], log.filter((root) => taken.has(root.i))).after;
-    const delta: Block[] = [...turn, ...(delta_text === "" ? [] : [{ text: delta_text, mark: false, ...(media.length > 0 ? { media } : {}) }])];
-    const warm: Warm = {
-      env   : [devices.text, skills.text],
-      delta,
-      from  : msgs.length > 0 ? Math.min(...msgs.map((m) => m.id)) : log.length,
-      at    : () => sub.count,
-      drain : () => Chat.drain(sub.run),
-      clean : start === undefined && msgs.length > 0 && msgs.every((m) => m.note === undefined),
-    };
-    const used = (tokens: number, by: Pick, at?: number) => {
-      if (Number.isFinite(tokens) && tokens > 0) {
-        sub.used[Chat.used_key(by)] = { tokens: Math.round(tokens), at: Math.min(Math.max(0, at ?? sub.bytes), sub.bytes) };
-        Main.team_soon();
-      }
-    };
-    const context = { at: () => sub.bytes, bytes: (from: number, to: number) => Math.max(0, to - from) };
-    const pick = Chat.sub_pick(chat, sub);
-    Chat.sub_picked(chat, sub, pick);
-    const fresh = !log.some((root) => root.kind === "tool" || root.kind === "reply");
-    return { ...Pick.ask(pick, config.OFFER.catalog), system: Prompts.prompt("sub"), chat: chat.id, own, blocks, searches: true, server: Tools.at(chat.tools, sub.name), agent: true, who: sub.name, warm, used, context, minds: config.THINKING, fresh };
-  }
-
-  export function sub_put(chat: Chat, run: Talk, msg: Log, sent: boolean): Msg {
-    const { kind, text, of, tool, result, mind, media } = msg;
-    const root = Memory.agent_push(chat.mem, run.name, kind, text, { of, tool, result, mind, ...(media?.length ? { media } : {}) });
-    const sub = chat.subs.get(run.name);
-    if (sub !== undefined) {
-      sub.bytes += Chat.sub_bytes(root);
-      sub.count = Math.max(sub.count + 1, root.i + 1);
-    }
-    const shown = Memory.shown_of(root);
-    const dims = Chat.entry_dims(chat, [{ ...shown, media: root.media }]);
-    Chat.all(chat, { $: "entry", agent: run.name, id: root.i, kind, ...shown, date: root.date, ...(root.media?.length ? { media: root.media } : {}), ...(Object.keys(dims).length > 0 ? { dims } : {}), of, tool, mind, ...(sent ? { sent } : {}) });
-    for (const sock of chat.socks) {
-      for (const url of Object.keys(dims)) {
-        sock.data.dims.add(url);
-      }
-    }
-    return { id: root.i, end: root.i + 1 };
-  }
-
-  // what it does now, for its row: a tool, a usage limit, thinking
-  export function sub_on(chat: Chat, sub: Sub<Msg>, ev: Heard): void {
-    const run = sub.run;
-    if (ev.$ === "Run") {
-      Chat.sub_picked(chat, sub, ev.run);
-    }
-    if (ev.$ === "Limit" && ev.limit !== null && run.limit === null && !sub.told) {
-      sub.told = true;
-      const note = limit_note({ ...ev.limit, until: ev.limit.known ? ev.limit.until : null }, "resets");
-      Chat.report(chat, "[" + sub.name + "] Waiting on " + (sub.pick?.model ?? "its model") + ": " + note + ". It goes on by itself then; stop it to end it now.", true);
-    }
-    if (ev.$ === "Delta" || (ev.$ === "Entry" && ev.kind !== "mind")) {
-      sub.told = false;
-    }
-    Chat.on(chat, run, ev, () => {
-      const call = [...run.calls.values()].at(-1);
-      const doing = run.limit !== null ? "usage limit" : call !== undefined ? tool_name(call.tool) : run.live.at(-1)?.kind === "reply" ? "writing" : "thinking";
-      if (doing !== sub.doing) {
-        sub.doing = doing;
-        sub.at = Date.now();
-        Main.team_soon();
-      }
-    });
-  }
-
-  export function sub_alive(sub: Sub<Msg>): boolean {
-    return sub.why === null && (sub.run.busy || sub.waiting);
-  }
-
-  export function sub_finish(chat: Chat, sub: Sub<Msg>, run: Run<Told, Msg>): void {
-    if (chat.subs.get(sub.name) !== sub) {
-      return;
-    }
-    if (sub.why === null && !run.halt.signal.aborted && !sub.failed) {
-      if (run.wait.length > 0 || run.queue.length > 0) {
-        return;
-      }
-      const jobs = Tools.bg(chat.tools, (a) => a === sub.name);
-      if (jobs.length > 0) {
-        sub.waiting = true;
-        sub.doing = "waiting on " + jobs.map((j) => j.id).join(", ");
-        sub.at = Date.now();
-        Main.team_soon();
-        Chat.change(chat);
-        return;
-      }
-    }
-    Chat.sub_done(chat, sub, !run.halt.signal.aborted);
-  }
-
-  // it reported: done, never woken again
-  export function sub_done(chat: Chat, sub: Sub<Msg>, take: boolean, sweep = true): void {
-    if (chat.subs.get(sub.name) !== sub) {
-      return;
-    }
-    sub.waiting = false;
-    chat.subs.delete(sub.name);
-    Agy.drop(chat.id, true, sub.name);
-    Tools.unseat(chat.tools, sub.name);
-    chat.gone.set(sub.name, sub.why === null ? "finished" : "stopped");
-    if (sweep) {
-      void Chat.sub_sweep(chat, sub.name);
-    }
-    Chat.all(chat, { $: "agent", name: sub.name, found: true, from: 0, entries: [], done: true, end: true, how: Sub.how(sub.role, sub.pick) });
-    Chat.report(chat, Sub.report(sub), take);
-    Chat.change(chat);
-  }
-
-  export async function tell(chat: Chat, name: string, text: string): Promise<Done> {
-    const starting = chat.restarting.get(name);
-    if (starting !== undefined) {
-      await starting;
-      if (Main.chats.get(chat.id) !== chat) {
-        return { text: Chat.sub_gone(chat, name, "; spawn a new one."), fail: true };
-      }
-    }
-    const sub = chat.subs.get(name);
-    if (sub === undefined || !Chat.sub_alive(sub)) {
-      return { text: Chat.sub_gone(chat, name, "; spawn a new one."), fail: true };
-    }
-    void Run.take(sub.run, { text, imgs: [] });
-    return { text: "Sent. It reaches " + name + " right after its current tool calls, and its report answers it.", fail: false };
-  }
-
-  export function sub_gone(chat: Chat, name: string, then: string): string {
-    const gone = chat.gone.get(name) ?? (Memory.agent(chat.mem, name) !== null ? "finished" : null);
-    return gone === null ? "No subagent " + name + "." : name + " has " + gone + then;
-  }
-
-  // a stop ends it at once, its device processes too; it is done then
-  export async function sub_stop(chat: Chat, name: string, by: string, why: string): Promise<Done> {
-    const starting = chat.restarting.get(name);
-    if (starting !== undefined) {
-      await starting;
-      if (Main.chats.get(chat.id) !== chat) {
-        return { text: Chat.sub_gone(chat, name, "."), fail: false };
-      }
-    }
-    const sub = chat.subs.get(name);
-    if (sub === undefined) {
-      return { text: Chat.sub_gone(chat, name, "."), fail: !chat.gone.has(name) && Memory.agent(chat.mem, name) === null };
-    }
-    const run = sub.run;
-    const live = run.live.at(-1);
-    const last = [...run.calls.values()].at(-1)?.text ?? (live && live.kind + ": " + live.text);
-    const doing = last === undefined ? "" : " It was last at " + last.replace(/\s+/g, " ").slice(0, 300);
-    sub.why = "Stopped by " + by + (why.trim() === "" ? "." : ": " + why.trim().replace(/\.?$/, ".")) + doing;
-    if (!run.busy) {
-      sub.replies.push(sub.why);
-      Chat.sub_done(chat, sub, false, false);
-      const left = await Chat.sub_sweep(chat, name);
-      const runs = left.length === 0 ? "" : " Still running: " + left.join("; ") + ".";
-      return { text: "Stopped " + name + "." + runs, fail: left.length > 0 };
-    }
-    Run.stop(run, null);
-    const ended = await Promise.race([run.going.then(() => true, () => true), Bun.sleep(HALT).then(() => false)]);
-    const left = await Chat.sub_sweep(chat, name);
-    const runs = left.length === 0 ? "" : " Still running: " + left.join("; ") + ".";
-    return { text: (ended ? "Stopped " + name + "." : "Stopping " + name + ": it hasn't ended yet.") + runs, fail: !ended || left.length > 0 };
-  }
-
-  export async function sub_sweep(chat: Chat, name: string): Promise<string[]> {
+  export async function halt_jobs(chat: Chat): Promise<string[]> {
     const outs = await Promise.all(Tools.opened(chat.tools).map(async ([device]) => {
-      const job = Tools.start_job(chat.tools, device, { name: "halt", input: { agent: name }, cwd: "main" }, crypto.randomUUID());
+      const job = Tools.start_job(chat.tools, device, { name: "halt", input: { agent: chat.who }, cwd: "main" }, crypto.randomUUID());
       if (typeof job === "string") {
         return null;
       }
@@ -1950,6 +1686,248 @@ namespace Chat {
       return out.fail ? device + ": " + out.text : null;
     }));
     return outs.filter((o) => o !== null);
+  }
+
+  export async function agent_act(chat: Chat, args: Record<string, unknown>): Promise<Done> {
+    const action = typeof args.action === "string" ? args.action.trim() : "";
+    const opt_str = (k: string): string | null => {
+      const v = args[k];
+      return v === undefined || v === null ? null : typeof v === "string" ? v.trim() : text_of(v).trim();
+    };
+    const opt_model_field = (k: string): string | null => {
+      const s = opt_str(k);
+      return s === null || s === "" ? null : s;
+    };
+    const resolve_parent = (raw: string | null): Agent | string => {
+      if (raw === null || raw === "") {
+        const self = Team.get(chat.id);
+        return self ?? "Caller agent not found.";
+      }
+      const hit = Team.resolve(raw, false);
+      if (hit === null) {
+        return "No active agent " + raw + ".";
+      }
+      if (hit.id !== chat.id && !Team.is_descendant(hit.id, chat.id)) {
+        return "You can only assign a manager within your own subtree (yourself or a descendant).";
+      }
+      return hit;
+    };
+    const resolve_descendant = (raw: string | null): { agent: Agent; chat: Chat } | string => {
+      if (raw === null || raw === "") {
+        return "Specify target `agent` (name or ID).";
+      }
+      const hit = Team.resolve(raw, true) ?? Team.by_name(raw);
+      if (hit === null) {
+        return "No agent " + raw + ".";
+      }
+      if (hit.archived !== 0) {
+        return hit.name + " is archived.";
+      }
+      if (!Team.is_descendant(hit.id, chat.id)) {
+        return "You can only manage strict descendants of yourself (not " + hit.name + ").";
+      }
+      const target = Main.chats.get(hit.id);
+      if (target === undefined) {
+        return "No chat for " + hit.name + ".";
+      }
+      return { agent: hit, chat: target };
+    };
+
+    switch (action) {
+      case "create": {
+        const parent = resolve_parent(opt_str("parent"));
+        if (typeof parent === "string") {
+          return { text: parent, fail: true };
+        }
+        const temp = args.temp === true;
+        const clone_memory = args.clone_memory === true;
+        const mcp = typeof args.mcp === "boolean" ? args.mcp : !temp;
+        const task = typeof args.task === "string" ? args.task.trim() : "";
+        if (task !== "" && chat.mem.hop + 1 > config.HOPS) {
+          return { text: "hop limit reached, wait for the user", fail: true };
+        }
+        const fields = Team.fields(
+          {
+            name         : args.name,
+            about        : args.about,
+            instructions : args.instructions ?? "",
+            picture      : Team.head_random(),
+          },
+          null,
+        );
+        if (typeof fields === "string") {
+          return { text: fields, fail: true };
+        }
+        const resolved = Pick.resolve(
+          chat.pick,
+          { vendor: opt_model_field("vendor"), model: opt_model_field("model"), effort: opt_model_field("effort") },
+          config.OFFER,
+        );
+        if (typeof resolved === "string") {
+          return { text: resolved, fail: true };
+        }
+        const created = Team.add(fields, { parent: parent.id, temp, mcp, prepend: false });
+        if (clone_memory) {
+          await Chat.writing(chat, () => Promise.try(() => {
+            Memory.clone(chat.mem, AGENTS + "/" + created.id);
+          }));
+        }
+        const child = Chat.open(created.id, Main.tools, false, false);
+        if (clone_memory) {
+          Memory.close(child.mem);
+        }
+        child.pick = child.mem.pick = resolved;
+        if (task !== "" && (temp || parent.id === chat.id)) {
+          child.mem.report_to = parent.id;
+          child.mem.report_from = child.mem.count;
+        }
+        Memory.save(child.mem);
+        Main.keep_picks();
+        if (task !== "") {
+          const caller_name = Chat.name(chat);
+          void Run.take(child.main, {
+            kind   : "work",
+            text   : "[" + caller_name + "] " + task,
+            images : [],
+            hop    : chat.mem.hop + 1,
+            from   : chat.id,
+            origin : chat.mem.origin ?? chat.id,
+          });
+        }
+        Main.chats.forEach((c) => Chat.change(c));
+        Main.team_soon();
+        return { text: "Created " + created.name + " (" + created.id + ")" + (task !== "" ? " and started its task." : "."), fail: false };
+      }
+
+      case "edit": {
+        const target = resolve_descendant(opt_str("agent"));
+        if (typeof target === "string") {
+          return { text: target, fail: true };
+        }
+        const { agent: was, chat: there } = target;
+        const fields_in: Record<string, unknown> = {};
+        if (args.name !== undefined) {
+          fields_in.name = args.name;
+        }
+        if (args.about !== undefined) {
+          fields_in.about = args.about;
+        }
+        if (args.instructions !== undefined) {
+          fields_in.instructions = args.instructions;
+        }
+        const fields = Team.fields(fields_in, was.id);
+        if (typeof fields === "string") {
+          return { text: fields, fail: true };
+        }
+        let next_parent: string | undefined;
+        if (args.parent !== undefined && args.parent !== null) {
+          const p = resolve_parent(opt_str("parent"));
+          if (typeof p === "string") {
+            return { text: p, fail: true };
+          }
+          if (p.id === was.id || Team.is_descendant(p.id, was.id)) {
+            return { text: "Cannot reparent " + was.name + " under itself or its descendant.", fail: true };
+          }
+          next_parent = p.id;
+        }
+        const v_in = opt_model_field("vendor");
+        const m_in = opt_model_field("model");
+        const e_in = opt_model_field("effort");
+        let next_pick: Pick | null = null;
+        if (v_in !== null || m_in !== null || e_in !== null) {
+          const resolved = Pick.resolve(there.pick, { vendor: v_in, model: m_in, effort: e_in }, config.OFFER);
+          if (typeof resolved === "string") {
+            return { text: resolved, fail: true };
+          }
+          next_pick = resolved;
+        }
+        if (next_parent !== undefined && next_parent !== was.parent) {
+          const err = Team.move(was.id, next_parent);
+          if (err !== null) {
+            return { text: err, fail: true };
+          }
+        }
+        const updated = Team.set(was.id, fields) ?? was;
+        if (typeof args.mcp === "boolean") {
+          Team.set_mcp(was.id, args.mcp);
+          const seat = Main.tools.seats.get(was.id);
+          if (seat !== undefined) {
+            seat.mcp = args.mcp;
+          }
+          Agy.drop_chat(was.id);
+        }
+        if (next_pick !== null) {
+          there.pick = there.mem.pick = next_pick;
+          Memory.save(there.mem);
+          Main.keep_picks();
+          Agy.drop_chat(was.id);
+          Chat.talked(there, TALK_SMALL);
+        }
+        Main.chats.forEach((c) => Chat.change(c));
+        Main.team_soon();
+        return { text: "Updated " + updated.name + " (" + updated.id + ").", fail: false };
+      }
+
+      case "stop": {
+        const target = resolve_descendant(opt_str("agent"));
+        if (typeof target === "string") {
+          return { text: target, fail: true };
+        }
+        const { agent: target_agent, chat: there } = target;
+        const why_in = opt_str("why") ?? "";
+        const by = Chat.name(chat) || "Ki";
+        const reason = "Stopped by " + by + (why_in === "" ? "." : ": " + why_in.replace(/\.?$/, "."));
+        return await Chat.stop_descendant(there, target_agent, reason);
+      }
+
+      case "archive": {
+        const target = resolve_descendant(opt_str("agent"));
+        if (typeof target === "string") {
+          return { text: target, fail: true };
+        }
+        const { agent: target_agent, chat: there } = target;
+        if (Team.active().length <= 1) {
+          return { text: target_agent.name + " is the last active agent, so it can't be archived.", fail: true };
+        }
+        if (there.main.busy || there.resume !== null || there.mem.report_to !== null) {
+          const by = Chat.name(chat) || "Ki";
+          await Chat.stop_descendant(there, target_agent, "Archived by " + by + ".");
+        }
+        const ans = Main.shelve(there, true);
+        if (ans.error !== undefined) {
+          return { text: ans.error, fail: true };
+        }
+        return { text: "Archived " + target_agent.name + " (" + target_agent.id + ").", fail: false };
+      }
+
+      default: {
+        return { text: 'agent action must be "create", "edit", "stop", or "archive".', fail: true };
+      }
+    }
+  }
+
+  export async function stop_descendant(there: Chat, agent: Agent, reason: string): Promise<Done> {
+    const was_busy = there.main.busy;
+    const was_parked = there.resume !== null;
+    Chat.capture_partial(there);
+    there.report_why = reason;
+    there.main.queue.splice(0).forEach((x) => x.done(null));
+    Chat.queued(there, there.main);
+    if (was_busy || was_parked) {
+      Chat.interrupt(there, reason);
+    }
+    let ended = true;
+    if (was_busy) {
+      ended = await Promise.race([there.main.going.then(() => true, () => true), Bun.sleep(HALT).then(() => false)]);
+    } else if (there.mem.report_to !== null || agent.temp !== 0) {
+      Chat.deliver_report(there, reason);
+    }
+    const left = await Chat.halt_jobs(there);
+    const runs = left.length === 0 ? "" : " Still running: " + left.join("; ") + ".";
+    return {
+      text: (ended ? "Stopped " + agent.name + " (" + agent.id + ")." : "Stopping " + agent.name + " (" + agent.id + "): it hasn't ended yet.") + runs,
+      fail: !ended || left.length > 0,
+    };
   }
 
   export function archived(chat: Chat): boolean {
@@ -1970,9 +1948,9 @@ namespace Chat {
       void Run.take(chat.main, { kind: "work", text, images: [] });
       return Chat.change(chat);
     }
-    Agy.drop(chat.id, false, chat.who);
+    Agy.drop(chat.id, chat.who);
     Chat.hold(chat, () => Chat.behind(chat, chat.main, () => {
-      Agy.drop(chat.id, false, chat.who);
+      Agy.drop(chat.id, chat.who);
       Chat.log(chat, chat.main, { kind: "work", text }, false);
       Chat.change(chat);
     }, { kind: "work", text }));
@@ -1987,22 +1965,21 @@ namespace Chat {
         return {};
       }
     }
-    const starting = chat.restarting.get(agent);
-    if (starting !== undefined) {
-      await starting;
-      if (Main.chats.get(chat.id) !== chat) {
-        return {};
-      }
-    }
     if (Chat.has_act(chat, id)) {
       return {};
     }
-    // a subagent's job reports to it while it runs, else to its spawner
-    const sub = chat.subs.get(agent);
-    if (sub !== undefined && Chat.sub_alive(sub)) {
-      Chat.mark(chat, id, {});
-      void Run.take(sub.run, { text, imgs: [] });
-      return {};
+    const row = Team.get(agent);
+    if (row !== null && row.temp !== 0 && row.archived !== 0) {
+      const parent = row.parent === null ? undefined : Main.chats.get(row.parent);
+      const dest = parent ?? Main.first();
+      const note = text.replace("] ", "] " + row.name + " (" + row.id + ")'s job, ");
+      if (Chat.archived(dest)) {
+        Chat.held(dest, { kind: "work", text: note, images: [], act: id });
+        return {};
+      }
+      const why = await Run.take(dest.main, { kind: "work", text: note, images: [], act: id });
+      Chat.change(dest);
+      return why === null ? {} : { error: why };
     }
     text = agent === chat.who ? text : text.replace("] ", "] " + agent + "'s job, ");
     if (Chat.archived(chat)) {
@@ -2296,9 +2273,8 @@ namespace Chat {
     return {};
   }
 
-  export function pending_resume(chat: Chat, work: string[]): { subs: string[]; turn: boolean; queued: Pending[] } {
+  export function pending_resume(chat: Chat, work: string[]): { turn: boolean; queued: Pending[] } {
     return {
-      subs   : work.filter((w) => w !== TURN),
       turn   : chat.mem.interrupted || work.includes(TURN),
       queued : chat.mem.queue.filter((post) => post.act === undefined || Owner.act_get(post.act) === null),
     };
@@ -2306,7 +2282,7 @@ namespace Chat {
 
   export function has_resume(chat: Chat, work: string[]): boolean {
     const p = Chat.pending_resume(chat, work);
-    return p.subs.length > 0 || (!Chat.archived(chat) && (p.turn || p.queued.length > 0 || chat.mem.held.length > 0));
+    return !Chat.archived(chat) && (p.turn || p.queued.length > 0 || chat.mem.held.length > 0 || chat.mem.report_to !== null);
   }
 
   export function has_deferred_turn(chat: Chat): boolean {
@@ -2337,17 +2313,6 @@ namespace Chat {
   export function resume(chat: Chat, work: string[]): void {
     const p = Chat.pending_resume(chat, work);
     chat.mem.interrupted = p.turn;
-    // its subagents go on even in an archive: their reports wait there
-    for (const name of p.subs) {
-      const starting = Chat.sub_restart(chat, name).catch((err: unknown) => {
-        console.error("ki: subagent restart failed: " + err_stack(err));
-      }).finally(() => {
-        if (chat.restarting.get(name) === starting) {
-          chat.restarting.delete(name);
-        }
-      });
-      chat.restarting.set(name, starting);
-    }
     if (Chat.archived(chat)) {
       chat.mem.held = [...p.queued, ...chat.mem.held];
       chat.mem.queue = [];
@@ -2416,23 +2381,29 @@ namespace Chat {
   }
 
   export function running(chat: Chat): string[] {
-    return [...(chat.main.busy || chat.resume !== null ? [TURN] : []), ...[...chat.subs.values()].filter(Chat.sub_alive).map((s) => s.name)];
+    return chat.main.busy || chat.resume !== null ? [TURN] : [];
   }
 
   export function interrupt(chat: Chat, why: string | null): void {
     const parked = Chat.unpark(chat);
     chat.limits = null;
+    if (why !== null && chat.report_why === null) {
+      chat.report_why = why;
+    }
+    Chat.capture_partial(chat);
     if (chat.main.busy) {
       Run.stop(chat.main, why);
     } else if (parked) {
       Run.drop(chat.main);
       Chat.halted(chat, why);
+      if (chat.mem.report_to !== null || (Team.get(chat.id)?.temp ?? 0) !== 0) {
+        Chat.deliver_report(chat, chat.report_why ?? why ?? "Stopped.");
+      }
       Chat.change(chat);
     }
   }
 
   export function stop(chat: Chat, why: string | null): void {
-    chat.subs.forEach((sub) => Run.stop(sub.run, null));
     const turn = chat.main.busy && !chat.main.halt.signal.aborted;
     Run.stop(chat.main, turn ? why : null);
     if (!turn) {
@@ -2468,7 +2439,7 @@ namespace Chat {
     // the app's own note that starts a turn shows nowhere (#223)
     const queue: Queued[] = run.queue.filter(({ q }) => q.kind !== "note").map(({ q }) => ({ kind: q.kind, text: shown(q.text.slice(q.lead ?? 0)) }));
     const sent = run.sent.flatMap(({ m }) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k));
-    const bg = Tools.bg(chat.tools, (agent) => agent === chat.who || chat.subs.has(agent) || chat.gone.has(agent));
+    const bg = Tools.bg(chat.tools, (agent) => agent === chat.who);
     return { $: "state", agent: chat.id, busy: run.busy || Chat.has_deferred_turn(chat), wait: Chat.waits(chat), pick: chat.pick, ...config.OFFER, importing, limit: run.limit, queue, sent, sums: Chat.sums(chat), again: chat.mem.again, timers, mcp, talk, bg, draft: chat.mem.draft, draft_rev: chat.draft_rev, recording: [...chat.recording].map((s) => s.data.tab), transcribing: chat.transcribing > 0, build: BUILD, thinking: config.THINKING, voice: config.voice_ready(), skills: Tools.slashes(chat.tools) };
   }
 
@@ -2610,25 +2581,6 @@ namespace Chat {
         }
         return {};
       }
-      case "agent": {
-        const name = text_of(msg.name);
-        const log = Memory.agent(chat.mem, name);
-        const asked = typeof msg.before === "number" ? msg.before : undefined;
-        const before = asked ?? log?.length ?? 0;
-        const from = Math.max(0, before - SHOWN);
-        const entries = (log ?? []).slice(from, before).map((root) => ({ id: root.i, kind: root.kind, ...Memory.shown_of(root), date: root.date, ...(root.media?.length ? { media: root.media } : {}), of: root.of, tool: root.tool, mind: root.mind, ...(Sub.old_role(root) === null ? {} : { role: true as const }) }));
-        const all_notes = log === null ? new Map<number, Aside[]>() : Memory.agent_notes(chat.mem, name);
-        const end = asked === undefined ? log?.length ?? 0 : before - 1;
-        const notes = Object.fromEntries([...all_notes].filter(([at]) => at >= from && at <= end));
-        const dims = Chat.entry_dims(chat, entries, sock.data.dims);
-        Chat.send(sock, { $: "agent", name, found: log !== null, from, before: asked, entries, ...(Object.keys(notes).length > 0 ? { notes } : {}), ...(Object.keys(dims).length > 0 ? { dims } : {}), done: !chat.subs.has(name), how: Chat.sub_how(chat, name, log) });
-        if (asked === undefined) {
-          const live = chat.subs.get(name)?.run.live ?? [];
-          const live_dims = Chat.entry_dims(chat, live, sock.data.dims);
-          Chat.send(sock, { $: "live", agent: name, live, ...(Object.keys(live_dims).length > 0 ? { dims: live_dims } : {}) });
-        }
-        return {};
-      }
       // what an opened fold holds: its two halves as folds, or (LVL0) its messages
       case "zoom": {
         const ref = text_of(msg.ref);
@@ -2766,7 +2718,7 @@ namespace Chat {
           if (mem.talk === null) {
             return {};
           }
-          Agy.drop(chat.id, false, chat.who);
+          Agy.drop(chat.id, chat.who);
           mem.talk_was = { talk: mem.talk, cuts: [...mem.talk_cuts], head: mem.talk_head, used: { ...mem.used } };
           chat.talk_was_id = chat.talk_id;
           mem.talk = null;
@@ -2782,7 +2734,7 @@ namespace Chat {
         if (mem.talk !== null) {
           return {};
         }
-        Agy.drop(chat.id, false, chat.who);
+        Agy.drop(chat.id, chat.who);
         if (mem.talk_was !== null) {
           mem.tail_at = null;
           chat.tail_settle = false;
@@ -2866,7 +2818,7 @@ namespace Chat {
           return await Chat.say(chat, id, msg.sizes.split(",").filter(Boolean).map(Number), body, typeof msg.cmd === "string" ? msg.cmd : null);
         }
         case "import": {
-          Agy.drop(chat.id, false, chat.who);
+          Agy.drop(chat.id, chat.who);
           return await Chat.writing(chat, () => Chat.ingest(chat, id, body));
         }
         case "voice": {
@@ -3225,9 +3177,8 @@ namespace Main {
     return Main.chats.get(Team.first().id) as Chat;
   }
 
-  // the chat of an agent's seat, or of the agent that spawned a subagent
   export function by_who(who: string): Chat | undefined {
-    return [...Main.chats.values()].find((c) => c.who === who || c.subs.has(who) || Memory.agent(c.mem, who) !== null);
+    return Main.chats.get(who);
   }
 
   // /media/<agent>/<name> and /image/<agent>/<name>: a file in that agent's
@@ -3288,17 +3239,21 @@ namespace Main {
   let teamed: ReturnType<typeof setTimeout> | undefined;
 
   export function mates(): Mate[] {
-    const rank = (a: Agent) => {
-      const mem = Main.chats.get(a.id)?.mem;
-      const at = mem !== undefined && mem.active_at > 0 ? mem.active_at : a.made;
-      return { leader: mem?.leader === true ? 1 : 0, at, made: a.made, id: a.id };
-    };
-    return Team.all().sort((x, y) => {
-      const [a, b] = [rank(x), rank(y)];
-      return b.leader - a.leader || b.at - a.at || b.made - a.made || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    }).map((a) => {
+    return Team.all().map((a) => {
       const chat = Main.chats.get(a.id);
-      return { id: a.id, name: a.name, about: a.about, picture: a.picture, unread: a.unread, last: chat === undefined ? "" : Chat.last(chat), busy: chat?.main.busy === true || (chat !== undefined && Chat.has_deferred_turn(chat)), archived: a.archived, subs: chat === undefined ? [] : [...chat.subs.values()].map((sub) => Chat.sub_row(chat, sub)) };
+      return {
+        id       : a.id,
+        name     : a.name,
+        about    : a.about,
+        picture  : a.picture,
+        unread   : a.unread,
+        last     : chat === undefined ? "" : Chat.last(chat),
+        busy     : chat?.main.busy === true || (chat !== undefined && Chat.has_deferred_turn(chat)),
+        archived : a.archived,
+        parent   : a.parent,
+        ord      : a.ord,
+        temp     : a.temp !== 0,
+      };
     });
   }
 
@@ -3416,7 +3371,7 @@ namespace Main {
     if (chat === undefined) {
       return Chat.send(sock, { $: "ack", id: text_of(msg.id), error: "No agent " + id + "." });
     }
-    if (chat !== shown && (msg.$ === "agent" || msg.$ === "zoom" || msg.$ === "entries")) {
+    if (chat !== shown && (msg.$ === "zoom" || msg.$ === "entries")) {
       return Chat.send(sock, { $: "ack", id: text_of(msg.id) });
     }
     void Chat.answer(chat, sock, msg);
@@ -3424,39 +3379,15 @@ namespace Main {
 
   export function made(x: unknown): Answer & { agent?: Agent } {
     const fields = Team.fields(x, null);
-    const knobs = Main.knobs(x, { leader: false, lines: LINES });
     if (typeof fields === "string") {
       return { error: fields };
     }
-    if (typeof knobs === "string") {
-      return { error: knobs };
-    }
-    const made = Team.add(fields);
+    const made = Team.add(fields, { parent: null, temp: false, mcp: true, prepend: true });
     const chat = Chat.open(made.id, Main.tools);
-    Main.lead_set(chat, knobs);
     const agent = Team.set(made.id, { ...fields, picture: Main.own_picture(chat, fields.picture) }) ?? made;
+    Main.chats.forEach((c) => Chat.change(c));
     Main.team_soon();
     return { agent };
-  }
-
-  // Leader mode as a form sent it, what it didn't send as it was (#168)
-  export function knobs(x: unknown, now: { leader: boolean; lines: number }): { leader: boolean; lines: number } | string {
-    const [on, given] = [get(x, "leader"), get(x, "lines")];
-    const leader = on === undefined ? now.leader : on === true || on === "on";
-    // with Leader mode off, or the field emptied, the lines saved stay
-    const keep = !leader || given === undefined || given === "";
-    const lines = keep ? now.lines : typeof given === "number" || (typeof given === "string" && /^\s*\d+\s*$/.test(given)) ? Number(given) : NaN;
-    if (!Number.isInteger(lines) || lines < 1 || lines > LINES_MOST) {
-      return "Lines per agent is a whole number from 1 to " + LINES_MOST + ".";
-    }
-    return { leader, lines };
-  }
-
-  export function lead_set(chat: Chat, knobs: { leader: boolean; lines: number }): void {
-    if (chat.mem.leader !== knobs.leader || chat.mem.lines !== knobs.lines) {
-      [chat.mem.leader, chat.mem.lines] = [knobs.leader, knobs.lines];
-      Memory.save(chat.mem);
-    }
   }
 
   export async function team(req: Request): Promise<Response> {
@@ -3464,15 +3395,12 @@ namespace Main {
       const out = Main.made(await req.json().catch(() => null));
       return Response.json(out, { status: out.error === undefined ? 200 : 400 });
     }
-    const agents = Team.all().map((a) => {
-      const mem = Main.chats.get(a.id)?.mem;
-      return { ...a, leader: mem?.leader ?? false, lines: mem?.lines ?? LINES };
-    });
+    const agents = Team.all().filter((a) => a.archived === 0 || a.temp === 0);
     return Response.json({ agents });
   }
 
-  // /api/agents/<id>: edit; /archive, /restore; DELETE: delete (archived
-  // only); GET /api/agents/<id>/left: the folders a delete leaves
+  // /api/agents/<id>: edit; /archive, /restore, /move; DELETE: delete
+  // (archived only); GET /api/agents/<id>/left: the folders a delete leaves
   export async function agent(req: Request, id: string, what: string): Promise<Response> {
     const chat = Main.chats.get(id);
     const agent = Team.get(id);
@@ -3490,31 +3418,58 @@ namespace Main {
       return new Response("an agent is edited with a POST", { status: 405 });
     }
     if (what === "archive" || what === "restore") {
-      const last = what === "archive" && Team.active().every((a) => a.id === id);
-      return out(last ? { error: Chat.name(chat) + " is the last active agent, so it can't be archived." } : Main.shelve(chat, what === "archive"));
+      const on = what === "archive";
+      if (on && Team.active().every((a) => a.id === id)) {
+        return out({ error: Chat.name(chat) + " is the last active agent, so it can't be archived." });
+      }
+      if (on && (chat.main.busy || chat.resume !== null || chat.mem.report_to !== null)) {
+        await Chat.stop_descendant(chat, agent, "Archived.");
+      }
+      return out(Main.shelve(chat, on));
+    }
+    if (what === "move") {
+      const x: unknown = await req.json().catch(() => null);
+      const raw_parent = get(x, "parent");
+      if (raw_parent !== null && raw_parent !== undefined && typeof raw_parent !== "string") {
+        return out({ error: "parent must be an agent id or null." });
+      }
+      const parent = raw_parent === undefined || raw_parent === "" ? null : raw_parent;
+      const raw_index = get(x, "index");
+      if (raw_index !== undefined && (typeof raw_index !== "number" || !Number.isInteger(raw_index) || raw_index < 0)) {
+        return out({ error: "index must be a non-negative integer." });
+      }
+      const err = Team.move(id, parent, raw_index);
+      if (err !== null) {
+        return out({ error: err });
+      }
+      Main.chats.forEach((c) => Chat.change(c));
+      Main.team_soon();
+      return out({});
     }
     const x: unknown = await req.json().catch(() => null);
     const fields = Team.fields(x, id);
-    const knobs = Main.knobs(x, chat.mem);
     if (typeof fields === "string") {
       return out({ error: fields });
     }
-    if (typeof knobs === "string") {
-      return out({ error: knobs });
-    }
     Team.set(id, { ...fields, picture: Main.own_picture(chat, fields.picture) });
-    Main.lead_set(chat, knobs);
     Main.chats.forEach((c) => Chat.change(c));
+    Main.team_soon();
     return out({});
   }
 
   export function shelve(chat: Chat, on: boolean): Answer {
-    Team.archive(chat.id, on);
-    if (!on && chat.cut === null) {
+    const err = Team.archive(chat.id, on);
+    if (err !== null) {
+      return { error: err };
+    }
+    if (on) {
+      Agy.drop_chat(chat.id);
+    } else if (chat.cut === null) {
       Chat.resume_main(chat, chat.mem.held.splice(0));
       Chat.timed(chat);
     }
     Main.chats.forEach((c) => Chat.change(c));
+    Main.team_soon();
     return {};
   }
 
@@ -3523,23 +3478,7 @@ namespace Main {
     return [...Main.tools.devices].filter(([, d]) => ![...d.terms.values()].some((t) => t.live())).map(([name, d]) => name + ": " + ([...d.terms.values()][0]?.scratch ?? "~/.ki/scratch") + "/" + chat.who);
   }
 
-  export async function forget(chat: Chat): Promise<Answer> {
-    if (!Chat.archived(chat)) {
-      return { error: "Archive " + Chat.name(chat) + " before deleting it." };
-    }
-    if (chat.main.busy) {
-      return { error: Chat.name(chat) + " is still finishing a turn: delete it once that ends." };
-    }
-    // its subagents end unreported, their queued tells dropped, and its
-    // memory goes once their runs have ended, every one's folder with its own
-    const subs = Memory.agents(chat.mem);
-    const runs = [...chat.subs.values()].map((sub) => sub.run);
-    chat.subs.forEach((sub) => Tools.unseat(chat.tools, sub.name));
-    chat.subs.clear();
-    runs.forEach((run) => {
-      run.queue.splice(0).forEach((x) => x.done(null));
-      Run.stop(run, null);
-    });
+  export async function prune_chat(chat: Chat): Promise<void> {
     Chat.stop(chat, null);
     Agy.drop_chat(chat.id);
     clearTimeout(chat.bell);
@@ -3552,15 +3491,33 @@ namespace Main {
     Tools.unseat(Main.tools, chat.who);
     Team.drop(chat.id);
     chat.socks.forEach((sock) => Chat.join(Main.first(), sock, chat.id));
-    Main.team_soon();
     for (const [device] of Tools.opened(Main.tools)) {
-      for (const agent of [chat.who, ...subs]) {
-        void Tools.job(Main.tools, device, { name: "drop", input: { agent }, cwd: "main" }, AbortSignal.timeout(60e3), crypto.randomUUID());
-      }
+      void Tools.job(Main.tools, device, { name: "drop", input: { agent: chat.who }, cwd: "main" }, AbortSignal.timeout(60e3), crypto.randomUUID());
     }
-    await Promise.all([...runs.map((run) => run.going), chat.writes]);
+    await Promise.all([chat.main.going, chat.writes]);
     Memory.stop(chat.mem);
     fs.rmSync(chat.mem.dir, { recursive: true, force: true });
+  }
+
+  export async function forget(chat: Chat): Promise<Answer> {
+    if (!Chat.archived(chat)) {
+      return { error: "Archive " + Chat.name(chat) + " before deleting it." };
+    }
+    if (chat.main.busy) {
+      return { error: Chat.name(chat) + " is still finishing a turn: delete it once that ends." };
+    }
+    const temps = Team.archived_temps_under(chat.id);
+    await Main.prune_chat(chat);
+    for (const t of temps) {
+      const tc = Main.chats.get(t.id);
+      if (tc !== undefined) {
+        await Main.prune_chat(tc);
+      } else {
+        Team.drop(t.id);
+        fs.rmSync(AGENTS + "/" + t.id, { recursive: true, force: true });
+      }
+    }
+    Main.team_soon();
     return {};
   }
 
@@ -3724,7 +3681,7 @@ namespace Main {
         return await Main.team(req);
       }
     }
-    const one = /^\/api\/agents\/([a-z0-9]{1,16})(?:\/(archive|restore|left))?$/.exec(p);
+    const one = /^\/api\/agents\/([a-z0-9]{1,16})(?:\/(archive|restore|left|move))?$/.exec(p);
     if (one !== null) {
       return await Main.agent(req, one[1], one[2] ?? "");
     }
@@ -3937,11 +3894,7 @@ namespace Main {
       devices : (names) => Main.devices_changed(names),
       off     : () => config.MCP_OFF,
     });
-    Main.tools.owner = (who) => {
-      const chat = [...Main.chats.values()].find((c) => c.subs.has(who) || Memory.agent(c.mem, who) !== null);
-      return chat === undefined ? undefined : Main.tools.seats.get(chat.who);
-    };
-    Limit.answering(() => ({ queued: [...Main.chats.values()].some((c) => Run.waiting(c.main)), busy: [...Main.chats.values()].some((c) => c.main.busy) }));
+
     const expected = Main.load_devices();
     Team.all().forEach((agent) => Chat.open(agent.id, Main.tools, agent.id === hello, true));
     Chat.copies();
@@ -4032,15 +3985,12 @@ namespace Main {
         // a call cut by the restart is logged, with no result, and what
         // waited for it after it (#188)
         try {
-          [chat.main, ...[...chat.subs.values()].map((sub) => sub.run)].forEach((run) => {
-            Chat.flush(chat, run);
-            run.later.splice(0).forEach((l) => l.step());
-          });
+          Chat.flush(chat, chat.main);
+          chat.main.later.splice(0).forEach((l) => l.step());
         } catch (err) {
           console.error("ki: " + err_stack(err));
         }
         Chat.draft_flush(chat);
-        chat.subs.forEach((sub) => Run.stop(sub.run, null));
         Run.stop(chat.main, null);
         Memory.stop(chat.mem);
       });
@@ -4051,10 +4001,12 @@ namespace Main {
     const pending = [...Main.chats.values()].some((c) => Chat.has_resume(c, c.cut ?? []));
     if (expected.size === 0 || !pending) {
       Main.resume_chats();
+      void Main.scratch_sweep(null);
     } else {
       resuming = Main.devices_begin(expected).then(() => {
         Main.resume_chats();
         resuming = null;
+        void Main.scratch_sweep(null);
       });
     }
     for (const note of [config.MCP_ENV_NOTE, config.MCP_FILE_STARTUP_NOTE]) {
@@ -4086,23 +4038,40 @@ namespace Main {
     return Response.json(out.body, { status: out.status, headers: fresh });
   }
 
-  // only: the device just opened, else every open one; one at a time on
-  // each, a folder dropped once per device
+  // sweep finished temporary agents' scratch folders on open devices and
+  // prune archived temp agents past the retention window
   export async function scratch_sweep(only: string | null): Promise<void> {
-    const before = Date.now() - SCRATCH_KEPT;
-    const running = (name: string) => [...Main.chats.values()].some((c) => c.subs.has(name));
+    const before = Date.now() - TEMP_KEPT;
     const devices = Tools.opened(Main.tools).map(([device]) => device).filter((device) => only === null || device === only);
+    const expired = Team.all().filter((a) => a.temp !== 0 && a.archived !== 0 && a.archived <= before);
     await Promise.all(devices.map(async (device) => {
-      for (const chat of [...Main.chats.values()]) {
-        const old = Memory.agents_ended(chat.mem, before).filter((name) => /^[A-Z]/.test(name) && !running(name) && !Memory.agent_dropped(chat.mem, name).includes(device));
-        for (const name of old) {
-          const out = await Tools.job(Main.tools, device, { name: "drop", input: { agent: name }, cwd: "main" }, AbortSignal.timeout(60e3), crypto.randomUUID());
-          if (!out.fail && Main.chats.get(chat.id) === chat) {
-            Memory.agent_dropped(chat.mem, name, device);
-          }
+      for (const a of expired) {
+        const chat = Main.chats.get(a.id);
+        if (chat === undefined || chat.main.busy || chat.mem.dropped.includes(device)) {
+          continue;
+        }
+        const out = await Tools.job(Main.tools, device, { name: "drop", input: { agent: chat.who }, cwd: "main" }, AbortSignal.timeout(60e3), crypto.randomUUID());
+        if (!out.fail && Main.chats.get(a.id) === chat && !chat.mem.dropped.includes(device)) {
+          chat.mem.dropped.push(device);
+          Memory.save(chat.mem);
         }
       }
     }));
+    let pruned = false;
+    for (const a of expired) {
+      const chat = Main.chats.get(a.id);
+      if (chat === undefined) {
+        Team.drop(a.id);
+        fs.rmSync(AGENTS + "/" + a.id, { recursive: true, force: true });
+        pruned = true;
+      } else if (!chat.main.busy) {
+        await Main.prune_chat(chat);
+        pruned = true;
+      }
+    }
+    if (pruned) {
+      Main.team_soon();
+    }
   }
 
   // an editor or Settings saves by moving a new file over the old one,

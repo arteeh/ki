@@ -19,9 +19,6 @@ export const LIMIT = 1800e3;
 // the most of a limit's reason a note shows
 const REASON = 200;
 
-const STAGGER      = 60e3;
-const STAGGER_LOOK = 1e3;
-
 const MB = 1024 * 1024;
 export const AGY_ITEM_MAX = 20 * MB;
 export const CODEX_AUDIO_MAX = 50 * MB;
@@ -31,8 +28,6 @@ export const CODEX_AUDIO_TOTAL_MAX = 50 * MB;
 // https://platform.claude.com/docs/en/build-with-claude/vision
 // https://platform.claude.com/docs/en/api/overview#request-size-limits
 export const CLAUDE_MEDIA = { images_200k: 100, images: 600, image_b64: 10 * MB, request: 128 * MB, side: 8000, side_many: 3000, many: 20 };
-
-let ANSWERING: () => { queued: boolean; busy: boolean } = () => ({ queued: false, busy: false });
 
 export namespace Limit {
 
@@ -45,7 +40,7 @@ export namespace Limit {
     if ((usage && (l.ask.fallback === true || (l.ask.fresh === true && !acted))) || Limit.ends(l.ask, acted, ms)) {
       return Limit.off(why, told, l.ask, l.n);
     }
-    await Limit.park(l, ms, known, Limit.reason(why), usage && l.ask.agent === true);
+    await Limit.park(l, ms, known, Limit.reason(why));
     return null;
   }
 
@@ -67,19 +62,15 @@ export namespace Limit {
     return text === "" || text === "usage limit" ? undefined : text.length > REASON ? text.slice(0, REASON) + "…" : text;
   }
 
-  export function answering(turn: () => { queued: boolean; busy: boolean }): void {
-    ANSWERING = turn;
-  }
-
   export function off(why: string, until: number | null, ask: { vendor: Vendor }, n: number): Off {
     const say = limit_note({ vendor: ask.vendor, until, why: Limit.reason(why) }, "resets");
     return { why, say, until: until ?? undefined, limits: n };
   }
 
-  export async function park(l: Limit, ms: number, known: boolean, why: string | undefined, report = false): Promise<void> {
+  export async function park(l: Limit, ms: number, known: boolean, why: string | undefined): Promise<void> {
     const wake = new AbortController();
     l.poke = () => wake.abort();
-    const parked = report || ms >= LONG;
+    const parked = ms >= LONG;
     const vendor = l.ask.vendor;
     if (parked) {
       l.on({ $: "Limit", limit: { until: Date.now() + ms, known, vendor, why } });
@@ -90,9 +81,6 @@ export namespace Limit {
     const until = AbortSignal.any([l.signal, wake.signal]);
     try {
       await Machine.nap(ms, until);
-      if (parked && l.ask.agent === true && !until.aborted && ANSWERING().queued) {
-        await Limit.let_lead_answer_first(l, until);
-      }
     } finally {
       l.poke = () => {};
       if (parked) {
@@ -105,14 +93,6 @@ export namespace Limit {
     on({ $: "Entry", kind: "mind", text: "The AI service is busy: asking again in " + Math.ceil(ms / 1e3) + " s." });
   }
 
-  export async function let_lead_answer_first(l: Limit, until: AbortSignal): Promise<void> {
-    const end = Date.now() + STAGGER;
-    const answering = () => ANSWERING().queued || ANSWERING().busy;
-    l.on({ $: "Limit", limit: { until: end, known: false, vendor: l.ask.vendor } });
-    while (!until.aborted && answering() && Date.now() < end) {
-      await Machine.nap(STAGGER_LOOK, until);
-    }
-  }
 
   export function media_max_bytes(vendor: string): number | null {
     return vendor === "google-sub" ? AGY_ITEM_MAX : vendor === "openai-sub" ? CODEX_AUDIO_MAX : null;

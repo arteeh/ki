@@ -1,6 +1,5 @@
 import { err_why } from "../../Err.ts";
 import * as Import from "../../Import.ts";
-import { name_face } from "../../Names.ts";
 import { get, text_of } from "../../Json.ts";
 import type { Vendor } from "../../AskAI.ts";
 import { Pick, VENDORS, type Company } from "../../Pick.ts";
@@ -10,6 +9,7 @@ import * as View from "../../View.ts";
 import * as Box from "./Box.ts";
 import { find, must } from "./Dom.ts";
 import * as Html from "./Html.ts";
+import * as ListTree from "./ListTree.ts";
 import * as Tree from "./Tree.ts";
 import * as Viewer from "./Viewer.ts";
 import * as Voice from "./Voice.ts";
@@ -81,22 +81,19 @@ let TRIP = 0;
 // the first active agent in the list: as Server stamped it till the team
 // comes, then the team's
 const FIRST = document.documentElement.dataset.first ?? "";
-const first = () => v.team.find((m) => m.archived === 0)?.id ?? FIRST;
+const first = () => v.team.find((m) => m.archived === 0 && m.parent === null)?.id ?? v.team.find((m) => m.archived === 0)?.id ?? FIRST;
 
 // the last chat opened, in this browser (#184)
 const LAST = "ki.chat";
 
 const AGENT = /^\/a\/([a-z0-9]{1,16})(\/edit)?$/;
 
-// a subagent's page, under its spawner's chat (#116)
-const SUB = /^\/a\/([a-z0-9]{1,16})\/s\/([A-Za-z]{2,40})$/;
-
 const PAGES = ["/settings", "/account"];
 
 const TREE = "/tree";
 
 // a screen starts on its own agent's chat, else on the last one opened
-const v = View.view_new(AGENT.exec(location.pathname)?.[1] ?? SUB.exec(location.pathname)?.[1] ?? (location.pathname === TREE ? new URLSearchParams(location.search).get("a") : null) ?? localStorage.getItem(LAST) ?? FIRST);
+const v = View.view_new(AGENT.exec(location.pathname)?.[1] ?? (location.pathname === TREE ? new URLSearchParams(location.search).get("a") : null) ?? localStorage.getItem(LAST) ?? FIRST);
 
 const LOG = $("#log");
 const ROWS_EL = $("#log .rows");
@@ -298,7 +295,7 @@ async function boot(): Promise<void> {
   navigator.serviceWorker?.startMessages();
   notes_close();
   const tree = location.pathname === TREE ? TREE + location.search : null;
-  const own = AGENT.test(location.pathname) || SUB.test(location.pathname) || location.pathname === "/new" ? location.pathname : null;
+  const own = AGENT.test(location.pathname) || location.pathname === "/new" ? location.pathname : null;
   const state: unknown = history.state;
   const pic = get(state, "pic") != null;
   const path = PAGES.includes(location.pathname) ? "/settings" : tree ?? own ?? "/";
@@ -433,18 +430,14 @@ function copy_draw(): void {
   Html.team_set(v.team);
 }
 
-// the wanted chat's or subagent page's copy, while the view holds none of it
+// the wanted chat's copy, while the view holds none of it
 function copy_take(): void {
-  const copy = copy_read(COPY + shown_key());
+  const copy = copy_read(COPY + v.agent);
   const msgs = get(copy, "msgs");
   if (get(copy, "wire") !== View.WIRE || !Array.isArray(msgs)) {
     return;
   }
-  if (v.page === null) {
-    View.view_adopt(v, msgs as View.Server[]);
-  } else {
-    View.view_page_adopt(v, msgs as View.Server[]);
-  }
+  View.view_adopt(v, msgs as View.Server[]);
 }
 
 function copy_read(key: string): unknown {
@@ -464,7 +457,7 @@ function parsed(text: string): unknown {
 // first row (on screen, its rows drawn; all of it when that is its
 // first), else its last COPY_PARTS; its first rows go while it is too big.
 // The team is kept whether the chat has a copy or not
-function copy_save_chat(agent: string, page: View.View["page"], measure: boolean): void {
+function copy_save_chat(agent: string, measure: boolean): void {
   if (localStorage.getItem(SIGNED) === null) {
     return;
   }
@@ -472,20 +465,19 @@ function copy_save_chat(agent: string, page: View.View["page"], measure: boolean
     const team = JSON.stringify({ wire: View.WIRE, team: v.team });
     copy_put(TEAM_COPY, team, () => team);
   }
-  const ids = page === null ? View.view_copy_ids(v, agent) : (page.log ?? []).flatMap((e) => (e.id === undefined ? [] : [e.id]));
+  const ids = View.view_copy_ids(v, agent);
   if (ids.length === 0) {
     return;
   }
-  const shown = agent + (page === null ? "" : "/s/" + page.name);
-  const rows = !measure || $("#log").hidden || P.drawn !== shown ? [] : [...document.querySelectorAll<HTMLElement>("#log .rows > [data-a]")];
+  const rows = !measure || $("#log").hidden || P.drawn !== agent ? [] : [...document.querySelectorAll<HTMLElement>("#log .rows > [data-a]")];
   const end = rows.at(-1)?.getBoundingClientRect().bottom ?? 0;
   const top = rows.findLast((r) => r.getBoundingClientRect().top <= end - LOG.clientHeight) ?? rows.at(0);
   let from = top === undefined ? ids.at(-COPY_PARTS) ?? ids[0] : top === rows[0] ? ids[0] : Number(top.dataset.a);
-  const key = COPY + shown;
+  const key = COPY + agent;
   let msgs: View.Server[] = [];
   let said: string;
   for (;;) {
-    msgs = page === null ? View.view_copy(v, from, agent) : View.view_page_copy(page, from, v.thinking !== false, v.dims, agent);
+    msgs = View.view_copy(v, from, agent);
     said = JSON.stringify(msgs);
     const next = ids.find((id) => id > from);
     if (said.length <= COPY_MOST || next === undefined) {
@@ -501,11 +493,11 @@ function copy_save_chat(agent: string, page: View.View["page"], measure: boolean
 }
 
 function copy_keep(): void {
-  copy_save_chat(v.agent, v.page, true);
+  copy_save_chat(v.agent, true);
 }
 
-function copy_keep_soon(agent: string, page: View.View["page"]): void {
-  const run = () => copy_save_chat(agent, page, false);
+function copy_keep_soon(agent: string): void {
+  const run = () => copy_save_chat(agent, false);
   const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number };
   if (typeof win.requestIdleCallback === "function") {
     win.requestIdleCallback(run, { timeout: 500 });
@@ -953,8 +945,14 @@ function chat(): void {
     }
   }, true);
   addEventListener("resize", resized);
-  // a subagent's row says how long it has been at its tool
-  setInterval(() => v.team.some((m) => (m.subs ?? []).length > 0) && draw(), 30e3);
+  ListTree.list_init($("#list .rows"), async (id, parent, index) => {
+    const out = await View.post("/api/agents/" + id + "/move", { parent, index });
+    if (out.error !== undefined) {
+      toast(text_of(out.error));
+      return false;
+    }
+    return true;
+  });
   draw();
 }
 
@@ -1705,7 +1703,7 @@ function connect(): void {
 // a memory page
 // a subagent's page isn't its spawner's chat (#152)
 function on_screen(): string | null {
-  return document.visibilityState === "visible" && !$("#log").hidden && v.page === null ? v.agent : null;
+  return document.visibilityState === "visible" && !$("#log").hidden ? v.agent : null;
 }
 
 // all of Ki's notifications, once the app is in view on any page (#178)
@@ -1821,7 +1819,6 @@ function hear_now(msg: View.Server): void {
   }
   const sent = JSON.stringify(v.sent);
   const agent = v.agent;
-  const page = v.page;
   for (const out of View.view_hear(v, msg)) {
     View.link_send(v, out);
   }
@@ -1835,10 +1832,6 @@ function hear_now(msg: View.Server): void {
   if (switched) {
     composer_switch(P.composer || agent, v.agent);
   }
-  // a subagent the server has none of keeps no copy here
-  if (msg.$ === "agent" && !msg.found) {
-    localStorage.removeItem(COPY + v.on + "/s/" + msg.name);
-  }
   if (msg.$ === "team") {
     Html.team_set(v.team);
     faces_sync(v.team);
@@ -1850,10 +1843,6 @@ function hear_now(msg: View.Server): void {
     if (location.pathname === "/settings") {
       archived_draw();
     }
-    const form = document.querySelector<HTMLFormElement>("#account form.agent");
-    if (form !== null && (FORM.test(location.pathname) || location.pathname === "/new")) {
-      leader_draw(form, FORM.exec(location.pathname)?.[2] ?? null);
-    }
   }
   // the server's own pick for an agent it doesn't have; not a chat that
   // was asked for and hasn't come yet, while the screen is going to it
@@ -1861,8 +1850,6 @@ function hear_now(msg: View.Server): void {
     if (AGENT.test(location.pathname) && !FORM.test(location.pathname)) {
       history.replaceState({ chain: depth("/a/" + v.agent) }, "", "/a/" + v.agent);
     }
-    in_use();
-  } else if ((v.page === null) !== (page === null)) {
     in_use();
   }
   P.rows ||= msg.$ === "state" ? JSON.stringify(v.sent) !== sent : msg.$ !== "delta" && msg.$ !== "live" && msg.$ !== "draft";
@@ -1877,10 +1864,10 @@ function hear_now(msg: View.Server): void {
       draft_from_server(target, msg.text, msg.rev, msg.by, msg.caret);
     }
   }
-  const active = !switched && v.on === v.agent && v.page === null;
+  const active = !switched && v.on === v.agent;
   let stick = true;
   if (active) {
-    if ((msg.$ === "entry" || msg.$ === "delta") && msg.agent === undefined) {
+    if (msg.$ === "entry" || msg.$ === "delta") {
       SCROLL.fold = null;
       SCROLL.stick = true;
     } else if (msg.$ === "zoom" && v.open.has(msg.ref) && SCROLL.fold === msg.ref && document.querySelector(`#log summary[data-act="${CSS.escape(JSON.stringify({ $: "Shut", ref: msg.ref }))}"]`) !== null) {
@@ -2481,30 +2468,6 @@ function html_parse(html: string): Element {
   return child;
 }
 
-// a screen before the top of a subagent page's loaded entries, the next
-// ones load (#143)
-const EARLIER = new IntersectionObserver((seen) => {
-  if (seen.some((e) => e.isIntersecting)) {
-    View.view_earlier(v).forEach((out) => View.link_send(v, out));
-    P.rows = true;
-    draw();
-  }
-}, { root: LOG, rootMargin: "100% 0px 0px 0px" });
-
-const WATCHED: { el: Element | null; from: number } = { el: null, from: 0 };
-
-function earlier_watch(): void {
-  const el = document.querySelector("#log .earlier");
-  const from = v.page?.from ?? 0;
-  if (el !== WATCHED.el || from !== WATCHED.from) {
-    EARLIER.disconnect();
-    if (el !== null) {
-      EARLIER.observe(el);
-    }
-    [WATCHED.el, WATCHED.from] = [el, from];
-  }
-}
-
 let HOLD_SEQ = 0;
 let HOLD_ID  = 0;
 
@@ -2551,7 +2514,7 @@ function paint(): void {
   P.frame = 0;
   SCROLL.stick = true;
   bars();
-  const names_changed = Html.names_set(v.team, v.agent, v.page?.name ?? null);
+  const names_changed = Html.names_set(v.team, v.agent);
   const dims_changed = Html.dims_set(v.dims, v.dims_gen);
   if (names_changed || dims_changed) {
     P.rows = true;
@@ -2563,7 +2526,6 @@ function paint(): void {
     Box.box_sizes(ROWS_EL);
     P.rows = false;
     P.drawn = shown_key();
-    earlier_watch();
   }
   markup(TAIL_EL, View.view_tail(v).map(Html.row_html), spares === null ? null : []);
   Box.box_sizes(TAIL_EL);
@@ -2608,7 +2570,7 @@ function paint(): void {
 }
 
 function shown_key(): string {
-  return v.agent + (v.page === null ? "" : "/s/" + v.page.name);
+  return v.agent;
 }
 
 function at_end(): boolean {
@@ -2631,15 +2593,7 @@ function bars(): void {
   }
   const mate = v.team.find((m) => m.id === v.agent);
   BOX.dataset.placeholder = "Message " + (mate?.name ?? "");
-  const list = $("#list .rows");
-  const focused = document.activeElement instanceof HTMLElement && list.contains(document.activeElement) ? document.activeElement.closest<HTMLElement>("[data-go]")?.dataset.go : undefined;
-  markup(list, Html.list_html(v.team, WIDE.matches || location.pathname !== "/" ? v.agent : null, v.page?.name ?? null));
-  if (focused !== undefined) {
-    const again = [...list.querySelectorAll<HTMLElement>("[data-go]")].find((a) => a.dataset.go === focused);
-    if (again !== undefined && document.activeElement !== again) {
-      again.focus({ preventScroll: true });
-    }
-  }
+  ListTree.list_draw(v.team, WIDE.matches || location.pathname !== "/" ? v.agent : null);
   $("header .who .name").textContent = mate?.name ?? "";
   markup($("header .who .face"), [Html.face_html(mate?.picture ?? "")]);
   const stop = View.view_stoppable(v) && Box.box_blank();
@@ -2678,7 +2632,7 @@ function bars(): void {
   $(".composer").classList.toggle("locked", locked);
   Box.box_editable(!locked);
   const knob = (document.activeElement as HTMLElement | null)?.dataset?.knob;
-  markup($("#pick"), v.page === null ? Html.pick_html(View.view_pick(v), v.talk, true) : Html.pick_html(View.view_pick(v), View.view_sub(v)?.meter ?? null, false));
+  markup($("#pick"), Html.pick_html(View.view_pick(v), v.talk));
   if (knob !== undefined) {
     $("#pick [data-knob=" + knob + "]").focus();
   }
@@ -2752,13 +2706,12 @@ function open_early(path: string): void {
   if (FORM.test(p) || PAGES.includes(p) || p === TREE) {
     return;
   }
-  const sub = SUB.exec(p);
-  const agent = AGENT.exec(p)?.[1] ?? sub?.[1] ?? (p === "/" && WIDE.matches ? home() : null);
+  const agent = AGENT.exec(p)?.[1] ?? (p === "/" && WIDE.matches ? home() : null);
   if (agent === null || agent === v.agent) {
     return;
   }
   if (P.at !== "") {
-    copy_keep_soon(v.agent, v.page);
+    copy_keep_soon(v.agent);
   }
   for (const msg of View.view_switch(v, agent)) {
     View.link_send(v, msg);
@@ -3013,34 +2966,28 @@ function route(): void {
   const tree = p === TREE;
   const list = p === "/" && !WIDE.matches;
   const chat = !page && !tree && !list;
-  const sub = SUB.exec(p);
-  const left = !$("#log").hidden && v.page === null;
+  const left = !$("#log").hidden;
   const was = $("#log").hidden ? null : shown_key();
   // the chat left, as it was: read before chat_to() sets the next chat to
   // open at its end, and before hiding #log resets its scroll position
-  if ((!chat || sub !== null) && left && SCROLL.away === null) {
+  if (!chat && left && SCROLL.away === null) {
     SCROLL.away = { y: LOG.scrollTop, end: SCROLL.end, chat: shown_key() };
   }
-  const agent = AGENT.exec(p)?.[1] ?? sub?.[1] ?? (tree ? new URLSearchParams(location.search).get("a") ?? home() : p === "/" ? home() : v.agent);
-  // the chat or subagent page left, none at the start, is kept as it was
-  // last seen
-  if (P.at !== "" && (agent !== v.agent || (sub?.[2] ?? null) !== (v.page?.name ?? null))) {
-    copy_keep_soon(v.agent, v.page);
+  const agent = AGENT.exec(p)?.[1] ?? (tree ? new URLSearchParams(location.search).get("a") ?? home() : p === "/" ? home() : v.agent);
+  // the chat left, none at the start, is kept as it was last seen
+  if (P.at !== "" && agent !== v.agent) {
+    copy_keep_soon(v.agent);
   }
   chat_to(agent);
-  if (!chat || sub !== null) {
+  if (!chat) {
     mic_stop();
   }
   if (chat) {
     localStorage.setItem(LAST, v.agent);
   }
-  for (const out of View.view_act(v, { $: "Goto", name: sub?.[2] ?? null })) {
-    View.link_send(v, out);
-  }
   copy_take();
   P.rows = true;
   document.body.classList.toggle("chat", chat);
-  document.body.classList.toggle("subpage", sub !== null);
   document.body.classList.toggle("wide", WIDE.matches);
   document.body.classList.toggle("list", list);
   LOG.hidden = !chat;
@@ -3071,17 +3018,17 @@ function route(): void {
   }
   P.at = at;
   // another chat than the one left opens at its end, not where that was
-  if (chat && sub === null && SCROLL.away !== null && SCROLL.away.chat !== shown_key()) {
+  if (chat && SCROLL.away !== null && SCROLL.away.chat !== shown_key()) {
     SCROLL.away = null;
   }
   // a chat already in view stays where it is: crossing the 900px line
   // (WIDE.onchange) routes again and used to jump it to the end (#127)
-  if (!chat || sub !== null) {
+  if (!chat) {
     P.shown = location.pathname;
   } else if (SCROLL.away !== null) {
     P.shown = shown_key();
   }
-  if (chat && sub === null && SCROLL.away !== null) {
+  if (chat && SCROLL.away !== null) {
     SCROLL.end = SCROLL.away.end;
     P.rows = true;
     paint();
@@ -3095,8 +3042,7 @@ function route(): void {
     spot_sync();
   }
   const edit = FORM.exec(p)?.[2];
-  const face = sub === null ? "" : name_face(sub[2]);
-  $("header .title").textContent = sub !== null ? (face + " " + sub[2]).trim() : !page ? "" : !form ? "Settings" : edit === undefined ? "New agent" : v.team.find((m) => m.id === edit)?.name ?? "";
+  $("header .title").textContent = !page ? "" : !form ? "Settings" : edit === undefined ? "New agent" : v.team.find((m) => m.id === edit)?.name ?? "";
   if (!page) {
     PAGE_SEQ++;
   } else if (!same || $("#account").childElementCount === 0) {
@@ -3222,7 +3168,7 @@ async function agent_page(id: string | null): Promise<void> {
     return;
   }
   $("header .title").textContent = a?.name ?? "New agent";
-  el.innerHTML = Html.agent_html(a, leader_others(id));
+  el.innerHTML = Html.agent_html(a);
   const form = find(el, "form", HTMLFormElement);
   const [name, prompt, head] = [find(form, "[name=name]", HTMLInputElement), find(form, "[name=prompt]", HTMLTextAreaElement), find(form, ".prompt-head", HTMLElement)];
   const prefix_draw = () => {
@@ -3242,7 +3188,6 @@ async function agent_page(id: string | null): Promise<void> {
     if (ev.target === name) {
       prefix_draw();
     }
-    leader_draw(form, id);
   };
   form.onsubmit = (ev) => {
     ev.preventDefault();
@@ -3283,20 +3228,6 @@ async function agent_page(id: string | null): Promise<void> {
   });
 }
 
-// the active agents but this one, whose lines Leader mode would show
-function leader_others(id: string | null): number {
-  return v.team.filter((m) => m.archived === 0 && m.id !== id).length;
-}
-
-// Lines per agent shows while Leader mode is on, with what it costs
-function leader_draw(form: HTMLFormElement, id: string | null): void {
-  const on = find(form, "[name=leader]", HTMLInputElement).checked;
-  const lines = find(form, "[name=lines]", HTMLInputElement);
-  find(form, ".set.lines", HTMLElement).hidden = !on;
-  const n = Number(lines.value);
-  find(form, ".cost", HTMLElement).textContent = Number.isInteger(n) && n >= 1 ? Html.leader_cost(n, leader_others(id)) : "";
-}
-
 // an upload, cropped square to 256 px, into the media store, picked
 async function picture_up(form: HTMLFormElement, file: File): Promise<void> {
   const why = must(form.querySelector(".up .why"), "the upload's why");
@@ -3334,7 +3265,7 @@ type AgentSave = {
   pending: { n: number };
 };
 
-const AGENT_FIELDS = new Set(["name", "about", "picture", "prompt", "leader", "lines"]);
+const AGENT_FIELDS = new Set(["name", "about", "picture", "prompt"]);
 
 // one save at a time: new agents post the whole form, existing agents
 // snapshot only the changed field so queued edits survive navigation and
@@ -3347,14 +3278,14 @@ function agent_save(form: HTMLFormElement, a: Html.Agent | null, seq: number, pe
   if (a === null) {
     const data = new FormData(form);
     const text = (k: string) => text_of(data.get(k));
-    body = { name: text("name"), about: text("about"), picture: text("picture"), prompt: text("prompt"), lines: text("lines"), leader: data.get("leader") === "on" };
+    body = { name: text("name"), about: text("about"), picture: text("picture"), prompt: text("prompt") };
     form.querySelectorAll(".err, .save .why").forEach((e) => (e.textContent = ""));
   } else {
     key = target?.name ?? "";
     if (!AGENT_FIELDS.has(key) || target === undefined) {
       return AGENT_SAVES;
     }
-    body = key === "leader" ? { leader: (target as HTMLInputElement).checked } : { [key]: target.value };
+    body = { [key]: target.value };
     const err = form.querySelector(`.set[data-key="${key}"] .err`) ?? (key === "picture" ? form.querySelector(".up .why") : null);
     if (err !== null) {
       err.textContent = "";

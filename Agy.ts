@@ -73,8 +73,8 @@ function kill_tree(proc: Subprocess, sig: NodeJS.Signals = "SIGTERM"): void {
   } catch {}
 }
 
-function pool_who(chat: string | undefined, agent: boolean, who: string | undefined): string {
-  return JSON.stringify([chat ?? "", agent, who ?? ""]);
+function pool_who(chat: string | undefined, who: string | undefined): string {
+  return JSON.stringify([chat ?? "", who ?? ""]);
 }
 
 function over_ceiling(s: Session, talk: boolean, turns = s.turns): boolean {
@@ -1313,11 +1313,11 @@ export namespace Agy {
     return s.closing;
   }
 
-  export function drop(chat: string | undefined, agent: boolean, who: string | undefined): void {
+  export function drop(chat: string | undefined, who: string | undefined): void {
     if (who === undefined || who === "") {
       return;
     }
-    const id = pool_who(chat, agent, who);
+    const id = pool_who(chat, who);
     const cached = POOL.get(id);
     if (cached !== undefined && !cached.busy) {
       POOL.delete(id);
@@ -1572,7 +1572,7 @@ export namespace Agy {
     const eligible = (m: Media) => m.missing !== true && media_resolve(m.type, accept) !== undefined;
     const keep = (b: Block) => b.text !== "" || (b.imgs?.length ?? 0) > 0 || (b.media?.length ?? 0) > 0;
     const poolable = ask.who !== undefined && ask.who !== "" && !is_compactor(ask.who) && ask.server !== "" && ask.warm !== undefined;
-    const pool_id = poolable ? pool_who(ask.chat, ask.agent === true, ask.who) : null;
+    const pool_id = poolable ? pool_who(ask.chat, ask.who) : null;
     const token: ActiveCall = { chat: ask.chat ?? "", who: pool_id ?? "", invalidated: false };
     ACTIVE_CALLS.add(token);
     let key = "";

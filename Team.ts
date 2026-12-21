@@ -1,22 +1,35 @@
 import type { Database } from "bun:sqlite";
+import * as fs from "node:fs";
+import * as config from "./Config.ts";
 import { Owner } from "./Owner.ts";
-import { get as field } from "./Json.ts";
+import { get as field, rec } from "./Json.ts";
 
-export type Agent = { id: string; name: string; about: string; picture: string; prompt: string; archived: number; made: number; unread: number };
+export type Agent = {
+  id       : string;
+  name     : string;
+  about    : string;
+  picture  : string;
+  prompt   : string;
+  archived : number;
+  made     : number;
+  unread   : number;
+  parent   : string | null;
+  ord      : number;
+  temp     : number;
+  mcp      : number;
+};
 
 type Fields = { name: string; about: string; picture: string; prompt: string };
 
-const SCHEMA = "create table if not exists agents (id text primary key, name text not null, about text not null, picture text not null, prompt text not null default '', archived integer not null default 0, made integer not null, unread integer not null default 0)";
+const SCHEMA = "create table if not exists agents (id text primary key, name text not null, about text not null, picture text not null, prompt text not null default '', archived integer not null default 0, made integer not null, unread integer not null default 0, parent text, ord integer not null default 0, temp integer not null default 0, mcp integer not null default 1)";
 
-const USER_VERSION = 1;
+const USER_VERSION = 2;
 
 const NAME  = 24;
 const ABOUT = 120;
-
 const HEADS = 24;
 
 const LOGO = "logo";
-
 const FIRST_ABOUT = "The user's assistant and first point of contact.";
 
 function esc_re(text: string): string {
@@ -33,6 +46,38 @@ function strip_identity(name: string, prompt: string): string {
   return m === null ? prompt : prompt.slice(m[0].length);
 }
 
+function add_v2_columns(db: Database): void {
+  const cols = new Set((db.query("pragma table_info(agents)").all() as Array<{ name: string }>).map((c) => c.name));
+  if (!cols.has("parent")) {
+    db.run("alter table agents add column parent text");
+  }
+  if (!cols.has("ord")) {
+    db.run("alter table agents add column ord integer not null default 0");
+  }
+  if (!cols.has("temp")) {
+    db.run("alter table agents add column temp integer not null default 0");
+  }
+  if (!cols.has("mcp")) {
+    db.run("alter table agents add column mcp integer not null default 1");
+  }
+}
+
+function legacy_leader(id: string): boolean {
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(config.DIR + "/agents/" + id + "/view.json", "utf8"));
+    return rec(raw) && raw.leader === true;
+  } catch {
+    return false;
+  }
+}
+
+function reindex_siblings(db: Database, parent: string | null, ids: string[]): void {
+  const set_row = db.query("update agents set parent = ?, ord = ? where id = ?");
+  for (const [k, cid] of ids.entries()) {
+    set_row.run(parent, k, cid);
+  }
+}
+
 export namespace Team {
 
   // a new install's one agent, made now (null: there are agents already)
@@ -43,15 +88,21 @@ export namespace Team {
     if (db.query("select 1 from agents").get() === null) {
       const id = Team.new_id();
       db.transaction(() => {
-        db.query("insert into agents (id, name, about, picture, prompt, made) values (?, ?, ?, ?, '', 0)").run(id, "Ki", FIRST_ABOUT, LOGO);
+        if (ver < USER_VERSION) {
+          add_v2_columns(db);
+        }
+        db.query("insert into agents (id, name, about, picture, prompt, made, parent, ord, temp, mcp) values (?, ?, ?, ?, '', 0, null, 0, 0, 1)").run(id, "Ki", FIRST_ABOUT, LOGO);
         if (ver < USER_VERSION) {
           db.run("pragma user_version = " + USER_VERSION);
         }
       })();
       return id;
     }
-    if (ver < USER_VERSION) {
+    if (ver < 1) {
       Team.migrate_prompts(db);
+    }
+    if (ver < 2) {
+      Team.migrate_hierarchy(db);
     }
     return null;
   }
@@ -66,32 +117,146 @@ export namespace Team {
           update.run(next, row.id);
         }
       }
+      db.run("pragma user_version = 1");
+    })();
+  }
+
+  export function migrate_hierarchy(db: Database): void {
+    db.transaction(() => {
+      add_v2_columns(db);
+      const rows = db.query("select id, archived, made from agents order by made, id").all() as Array<{ id: string; archived: number; made: number }>;
+      const active = rows.filter((r) => r.archived === 0);
+      const archived = rows.filter((r) => r.archived !== 0);
+      const leaders = active.filter((r) => legacy_leader(r.id));
+      const set_pos = db.query("update agents set parent = ?, ord = ? where id = ?");
+      if (leaders.length === 1) {
+        const sole = leaders[0];
+        set_pos.run(null, 0, sole.id);
+        const others = active.filter((r) => r.id !== sole.id);
+        for (const [k, row] of others.entries()) {
+          set_pos.run(sole.id, k, row.id);
+        }
+      } else {
+        for (const [k, row] of active.entries()) {
+          set_pos.run(null, k, row.id);
+        }
+      }
+      for (const row of archived) {
+        set_pos.run(null, 0, row.id);
+      }
       db.run("pragma user_version = " + USER_VERSION);
     })();
   }
 
   export function all(): Agent[] {
-    return Owner.open().query("select * from agents order by made, id").all() as Agent[];
+    return Owner.open().query("select * from agents order by ord, id").all() as Agent[];
   }
 
   export function active(): Agent[] {
     return Team.all().filter((a) => a.archived === 0);
   }
 
-  // the oldest active agent, whose chat takes what belongs to no agent
+  export function children(parent: string | null): Agent[] {
+    return Team.active().filter((a) => a.parent === parent);
+  }
+
+  // the first root active agent in manual order
   export function first(): Agent {
-    return Team.active()[0] ?? Team.all()[0];
+    return Team.children(null)[0] ?? Team.active()[0] ?? Team.all()[0];
   }
 
   export function get(id: string): Agent | null {
     return (Owner.open().query("select * from agents where id = ?").get(id) as Agent | null) ?? null;
   }
 
+  // archived temp agents do not reserve display names
   export function by_name(name: string): Agent | null {
-    return Team.all().find((a) => a.name.toLowerCase() === name.trim().toLowerCase()) ?? null;
+    const low = name.trim().toLowerCase();
+    if (low === "") {
+      return null;
+    }
+    const all = Team.all();
+    return all.find((a) => a.archived === 0 && a.name.toLowerCase() === low)
+      ?? all.find((a) => a.archived !== 0 && a.temp === 0 && a.name.toLowerCase() === low)
+      ?? null;
   }
 
-  // the fields a form sent, checked: a text saying what's wrong, or the fields to keep
+  // active case-insensitive name first, then exact agent ID
+  export function resolve(query: string, include_archived = false): Agent | null {
+    const q = query.trim();
+    if (q === "") {
+      return null;
+    }
+    const low = q.toLowerCase();
+    const hit = Team.active().find((a) => a.name.toLowerCase() === low);
+    if (hit !== undefined) {
+      return hit;
+    }
+    const by_id = Team.get(q);
+    if (by_id === null) {
+      return null;
+    }
+    return include_archived || by_id.archived === 0 ? by_id : null;
+  }
+
+  export function is_descendant(id: string, ancestor: string): boolean {
+    if (id === ancestor) {
+      return false;
+    }
+    const by_id = new Map(Team.all().map((a) => [a.id, a]));
+    const seen = new Set<string>();
+    let cur = by_id.get(id)?.parent ?? null;
+    while (cur !== null && !seen.has(cur)) {
+      if (cur === ancestor) {
+        return true;
+      }
+      seen.add(cur);
+      cur = by_id.get(cur)?.parent ?? null;
+    }
+    return false;
+  }
+
+  export function descendants(ancestor: string): Agent[] {
+    const by_parent = new Map<string | null, Agent[]>();
+    for (const a of Team.active()) {
+      const list = by_parent.get(a.parent) ?? [];
+      list.push(a);
+      by_parent.set(a.parent, list);
+    }
+    const out: Agent[] = [];
+    const stack = [...(by_parent.get(ancestor) ?? [])];
+    const seen = new Set<string>([ancestor]);
+    while (stack.length > 0) {
+      const cur = stack.shift() as Agent;
+      if (seen.has(cur.id)) {
+        continue;
+      }
+      seen.add(cur.id);
+      out.push(cur);
+      stack.push(...(by_parent.get(cur.id) ?? []));
+    }
+    return out;
+  }
+
+  // archived temp descendants whose parent chain starts at id (for parent-delete pruning)
+  export function archived_temps_under(parent_id: string): Agent[] {
+    const all = Team.all();
+    const out: Agent[] = [];
+    const queue = [parent_id];
+    const seen = new Set<string>([parent_id]);
+    while (queue.length > 0) {
+      const cur = queue.shift() as string;
+      for (const a of all) {
+        if (a.parent === cur && a.temp !== 0 && a.archived !== 0 && !seen.has(a.id)) {
+          seen.add(a.id);
+          out.push(a);
+          queue.push(a.id);
+        }
+      }
+    }
+    return out;
+  }
+
   export function fields(x: unknown, id: string | null): Fields | string {
     const was = id === null ? null : Team.get(id);
     const given = (k: string) => field(x, k) !== undefined;
@@ -99,7 +264,7 @@ export namespace Team {
     const name = !given("name") && was !== null ? was.name : text("name").trim();
     const about = !given("about") && was !== null ? was.about : text("about").trim();
     const picture = !given("picture") && was !== null ? was.picture : text("picture").trim() || Team.head_random();
-    const prompt = !given("prompt") && was !== null ? was.prompt : text("prompt").trim();
+    const prompt = given("instructions") ? text("instructions").trim() : !given("prompt") && was !== null ? was.prompt : text("prompt").trim();
     const taken = Team.by_name(name);
     if (name === "" || name.length > NAME) {
       return "A name is 1 to " + NAME + " characters.";
@@ -136,9 +301,20 @@ export namespace Team {
     return id;
   }
 
-  export function add(f: Fields): Agent {
+  export function add(f: Fields, opts: { parent?: string | null; temp?: boolean; mcp?: boolean; prepend?: boolean } = {}): Agent {
     const id = Team.new_id();
-    Owner.open().query("insert into agents (id, name, about, picture, prompt, made) values (?, ?, ?, ?, ?, ?)").run(id, f.name, f.about, f.picture, f.prompt, Date.now());
+    const parent = opts.parent ?? null;
+    const temp = opts.temp === true ? 1 : 0;
+    const mcp = (opts.mcp ?? !opts.temp) ? 1 : 0;
+    const prepend = opts.prepend === true;
+    const db = Owner.open();
+    db.transaction(() => {
+      const sibs = Team.children(parent).map((a) => a.id);
+      const ord = prepend ? 0 : sibs.length;
+      db.query("insert into agents (id, name, about, picture, prompt, made, parent, ord, temp, mcp) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, f.name, f.about, f.picture, f.prompt, Date.now(), parent, ord, temp, mcp);
+      const next = prepend ? [id, ...sibs] : [...sibs, id];
+      reindex_siblings(db, parent, next);
+    })();
     return Team.get(id) as Agent;
   }
 
@@ -147,8 +323,78 @@ export namespace Team {
     return Team.get(id);
   }
 
-  export function archive(id: string, on: boolean): void {
-    Owner.open().query("update agents set archived = ? where id = ?").run(on ? Date.now() : 0, id);
+  export function set_mcp(id: string, on: boolean): void {
+    Owner.open().query("update agents set mcp = ? where id = ?").run(on ? 1 : 0, id);
+  }
+
+  export function move(id: string, parent: string | null, index?: number): string | null {
+    const agent = Team.get(id);
+    if (agent === null || agent.archived !== 0) {
+      return "No active agent " + id + ".";
+    }
+    if (parent !== null) {
+      if (parent === id) {
+        return "An agent cannot be its own manager.";
+      }
+      const manager = Team.get(parent);
+      if (manager === null || manager.archived !== 0) {
+        return "No active manager " + parent + ".";
+      }
+      if (Team.is_descendant(parent, id)) {
+        return "Cannot move an agent under its own descendant.";
+      }
+    }
+    const db = Owner.open();
+    db.transaction(() => {
+      const old_parent = agent.parent;
+      const target_sibs = Team.children(parent).map((a) => a.id).filter((cid) => cid !== id);
+      const at = index === undefined || !Number.isFinite(index) ? target_sibs.length : Math.max(0, Math.min(target_sibs.length, Math.trunc(index)));
+      target_sibs.splice(at, 0, id);
+      reindex_siblings(db, parent, target_sibs);
+      if (old_parent !== parent) {
+        const left_sibs = Team.children(old_parent).map((a) => a.id).filter((cid) => cid !== id);
+        reindex_siblings(db, old_parent, left_sibs);
+      }
+    })();
+    return null;
+  }
+
+  export function archive(id: string, on: boolean): string | null {
+    const agent = Team.get(id);
+    if (agent === null) {
+      return "No agent " + id + ".";
+    }
+    const db = Owner.open();
+    if (on) {
+      if (agent.archived !== 0) {
+        return null;
+      }
+      if (Team.active().length <= 1) {
+        return "You can't archive the last active agent.";
+      }
+      db.transaction(() => {
+        const kids = Team.children(id).map((a) => a.id);
+        const sibs = Team.children(agent.parent).map((a) => a.id);
+        const idx = sibs.indexOf(id);
+        const promoted = idx >= 0 ? [...sibs.slice(0, idx), ...kids, ...sibs.slice(idx + 1)] : [...sibs, ...kids];
+        db.query("update agents set archived = ? where id = ?").run(Date.now(), id);
+        reindex_siblings(db, agent.parent, promoted);
+      })();
+      return null;
+    }
+    if (agent.archived === 0) {
+      return null;
+    }
+    if (agent.temp !== 0) {
+      return "Temporary agents can't be restored.";
+    }
+    db.transaction(() => {
+      const parent = agent.parent !== null && Team.get(agent.parent)?.archived === 0 ? agent.parent : null;
+      const sibs = Team.children(parent).map((a) => a.id);
+      db.query("update agents set archived = 0, parent = ?, ord = ? where id = ?").run(parent, sibs.length, id);
+      reindex_siblings(db, parent, [...sibs, id]);
+    })();
+    return null;
   }
 
   export function drop(id: string): void {

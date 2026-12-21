@@ -20,10 +20,6 @@ import RESTARTED from "./prompts/restarted.md" with { type: "text" };
 import SENDERS from "./prompts/senders.md" with { type: "text" };
 import SKILLS from "./prompts/skills.md" with { type: "text" };
 import SKILL_USED from "./prompts/skill-used.md" with { type: "text" };
-import SUB from "./prompts/sub.md" with { type: "text" };
-import SUB_FOLDER from "./prompts/sub-folder.md" with { type: "text" };
-import SUB_PROMPT from "./prompts/sub-prompt.md" with { type: "text" };
-import SUBS from "./prompts/subs.md" with { type: "text" };
 import TALKING from "./prompts/talking.md" with { type: "text" };
 import TEAM from "./prompts/team.md" with { type: "text" };
 import TOOL_MEDIA from "./prompts/tool-media.md" with { type: "text" };
@@ -31,17 +27,9 @@ import TOOL_MEDIA_NEXT from "./prompts/tool-media-next.md" with { type: "text" }
 import TURN from "./prompts/turn.md" with { type: "text" };
 import VIEW_MEDIA from "./prompts/view-media.md" with { type: "text" };
 import VIEW_MEDIA_OMITTED from "./prompts/view-media-omitted.md" with { type: "text" };
-import LEADER from "./prompts/leader.md" with { type: "text" };
 import YOU from "./prompts/you.md" with { type: "text" };
 
-// the fixed prompts, each read from its file in config.SHARE, which the
-// installer writes again each time, else the copy built in: the base of
-// every agent's system prompt (prompt), the compaction prompt, every
-// summary's and nothing else (compact; after upstream #37 by @tinqr: with
-// one prompt for both, a turn sometimes came back a summary), the parts
-// the system prompt is laid out with, and the fixed text of each turn's
-// and each compaction's request
-const BUILT = { compact: COMPACT, continue: CONTINUE, device: DEVICE, "device-shell": DEVICE_SHELL, devices: DEVICES, "devices-none": DEVICES_NONE, "go-on": GO_ON, handoff: HANDOFF, jobs: JOBS, leaf: LEAF, merge: MERGE, message: MESSAGE, "message-working": MESSAGE_WORKING, "not-summarized": NOT_SUMMARIZED, over: OVER, prompt: PROMPT, restarted: RESTARTED, senders: SENDERS, skills: SKILLS, "skill-used": SKILL_USED, sub: SUB, "sub-folder": SUB_FOLDER, "sub-prompt": SUB_PROMPT, subs: SUBS, talking: TALKING, team: TEAM, "tool-media": TOOL_MEDIA, "tool-media-next": TOOL_MEDIA_NEXT, turn: TURN, "view-media": VIEW_MEDIA, "view-media-omitted": VIEW_MEDIA_OMITTED, leader: LEADER, you: YOU };
+const BUILT = { compact: COMPACT, continue: CONTINUE, device: DEVICE, "device-shell": DEVICE_SHELL, devices: DEVICES, "devices-none": DEVICES_NONE, "go-on": GO_ON, handoff: HANDOFF, jobs: JOBS, leaf: LEAF, merge: MERGE, message: MESSAGE, "message-working": MESSAGE_WORKING, "not-summarized": NOT_SUMMARIZED, over: OVER, prompt: PROMPT, restarted: RESTARTED, senders: SENDERS, skills: SKILLS, "skill-used": SKILL_USED, talking: TALKING, team: TEAM, "tool-media": TOOL_MEDIA, "tool-media-next": TOOL_MEDIA_NEXT, turn: TURN, "view-media": VIEW_MEDIA, "view-media-omitted": VIEW_MEDIA_OMITTED, you: YOU };
 
 export type Which = keyof typeof BUILT;
 
@@ -53,12 +41,10 @@ export function prompt(which: Which, vars: Record<string, string> = {}): string 
   return fill(text || BUILT[which].trim(), vars);
 }
 
-// one pass: a value put in is never filled again
-export function fill(text: string, vars: Record<string, string>): string {
+function fill(text: string, vars: Record<string, string>): string {
   return text.replace(/\{(\w+)\}/g, (all, key: string) => (Object.hasOwn(vars, key) ? vars[key] : all));
 }
 
-// the names a new message's sender goes by (senders.md: "key: name" lines)
 export function sender(key: "user" | "ki" | "timer" | "job" | "agent"): string {
   const line = prompt("senders").split("\n").find((l) => l.startsWith(key + ":"));
   return line === undefined ? key : line.slice(key.length + 1).trim();

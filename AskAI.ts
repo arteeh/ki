@@ -54,7 +54,6 @@ export type Ask = Pick & {
   server    : string;
   patient?  : boolean;
   yields?   : boolean;
-  agent?    : boolean;
   fallback? : boolean;
   no_wait?  : boolean;
   // a subagent that has done nothing yet: a long usage limit ends its call
@@ -418,7 +417,7 @@ export namespace AskAI {
   export function start(ask: Ask, on: (ev: Event) => void): Try {
     try {
       if (ask.vendor !== "google-sub" && ask.who !== undefined) {
-        Agy.drop(ask.chat, ask.agent === true, ask.who);
+        Agy.drop(ask.chat, ask.who);
       }
       if (ask.model === "") {
         const why = is_compactor(ask.who) && config.COMPACTOR_WHY !== null ? config.COMPACTOR_WHY : "No model is offered here: add one in Settings, under Models";

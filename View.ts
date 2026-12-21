@@ -5,7 +5,6 @@ import { type Catalog, type Efforts, type Modality, type Move, Pick, type Profil
 import { WHO } from "./Theme.ts";
 import type { Timer } from "./Timer.ts";
 import type { Bg, Job } from "./Machine.ts";
-import type { How, Row as SubRow } from "./Sub.ts";
 import { rec } from "./Json.ts";
 
 // the pages [id, id + n) of the chat, a part of the memory tree by its
@@ -37,22 +36,11 @@ export type Live = { kind: Kind; text: string; of?: string; at?: At };
 export type At = { item: string; done?: boolean };
 
 // an agent as the chat list shows it: last, its last message's gist
-export type Mate = { id: string; name: string; about: string; picture: string; unread: number; last: string; busy: boolean; archived: number; subs?: SubRow[] };
-
-// a subagent's page: its log as loaded (from: how many of its first
-// entries aren't yet), what it says now, whether it is done (#116)
-type Logged = Entry & { id?: number; role?: true };
-
-// how: how it runs or ran, as the server said (#180)
-type Page = { name: string; log: Logged[] | null; asides: Map<number, Aside[]>; live: Live[]; from: number; loading: boolean; done: boolean; how: How | null };
+export type Mate = { id: string; name: string; about: string; picture: string; unread: number; last: string; busy: boolean; archived: number; parent: string | null; ord: number; temp: boolean };
 
 export type Progress = { done: number; total: number; why: string | null; msgs: number; open: number[] };
 
 const PACE = 1e-4;
-
-// Leader mode's lines per agent: the default, the most (#168)
-export const LINES = 6;
-export const LINES_MOST = 30;
 
 export const SUMMARIES = "summaries";
 export type Wait = string;
@@ -138,8 +126,6 @@ export type View = State & {
   kept  : Map<string, Chat>;
   synced: Set<string>;
   seed  : string;
-  pages : Map<string, Page>;
-  page  : Page | null;
   team  : Mate[];
   parts : Part[];
   turn  : number;
@@ -180,13 +166,12 @@ export type Aside = { kind: "note" | "mind"; text: string };
 type Pack = { nodes?: Record<string, Node>; whole?: Record<string, Entry>; notes?: Record<string, Aside[]>; dims?: Record<string, Dims> };
 
 export type Server =
-  | ({ $: "know"; agent?: string } & Pack)
+  | ({ $: "know" } & Pack)
   | { $: "view"; parts: Part[]; turn: number }
   | { $: "zoom"; ref: string; parts: Part[] }
-  | ({ $: "entry"; agent?: string; id?: number; sent?: boolean; dims?: Record<string, Dims> } & Entry)
-  | { $: "delta"; agent?: string; kind: Kind; text: string; fresh?: boolean; at?: At }
-  | { $: "live"; agent?: string; live: Live[]; dims?: Record<string, Dims> }
-  | { $: "agent"; name: string; found: boolean; from: number; before?: number; entries: Logged[]; notes?: Record<string, Aside[]>; dims?: Record<string, Dims>; done: boolean; end?: boolean; how?: How | null }
+  | ({ $: "entry"; id?: number; sent?: boolean; dims?: Record<string, Dims> } & Entry)
+  | { $: "delta"; kind: Kind; text: string; fresh?: boolean; at?: At }
+  | { $: "live"; live: Live[]; dims?: Record<string, Dims> }
   | ({ $: "state"; replaced?: string } & State)
   | { $: "draft"; agent?: string; text: string; rev: number; by?: string; caret?: number }
   | { $: "note"; text: string }
@@ -222,7 +207,6 @@ export type Client =
   | { $: "unschedule"; id: string }
   | { $: "zoom"; ref: string }
   | { $: "entries"; ids: number[] }
-  | { $: "agent"; name: string; before?: number }
   | { $: "open"; agent: string; warm?: boolean };
 
 type Post = { msg: Client & { id: string; agent: string }; ws: WebSocket | null; done: (a: Answer) => void; said: string };
@@ -242,13 +226,12 @@ export type Act =
   | { $: "Unschedule"; id: string }
   | { $: "Plug"; name: string }
   | { $: "Talk"; on: boolean }
-  | { $: "Goto"; name: string | null }
 
 export type Row =
   | { $: "Sum"; id: number; ref: string; level: number | null; meta: string; text: string; full: string; rows: Row[] | null }
   | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; media?: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmds?: string[]; stub?: Stub }
   | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase; stub_ids?: number[]; failed?: true; bg?: string }
-  | { $: "Cap"; text: string; think?: true; earlier?: true; wait?: true }
+  | { $: "Cap"; text: string; think?: true; wait?: true }
 
 // a tool call while it's written, then while it runs (#129)
 type Phase = "typing" | "running";
@@ -259,7 +242,7 @@ export type Choice = { text: string; to: string; move: Move; here: boolean; vend
 
 export const TURN = "the main turn";
 
-export const WIRE = 16;
+export const WIRE = 17;
 
 export const PING  = 10000;
 export const RETRY = 1000;
@@ -850,8 +833,6 @@ export function view_new(agent: string): View {
     kept      : new Map(),
     synced    : new Set(),
     seed      : "",
-    pages     : new Map(),
-    page      : null,
     parts     : [],
     turn      : Infinity,
     nodes     : new Map(),
@@ -918,8 +899,6 @@ function view_to(v: View, agent: string): boolean {
   view_chat(v);
   Object.assign(v, back ?? {});
   [v.agent, v.held] = [agent, back === null ? "" : agent];
-  v.pages.clear();
-  v.page = null;
   // the open of a chat no longer wanted would take the link back to it
   v.out = v.out.filter((p) => p.msg.$ !== "open" && p.msg.$ !== "entries");
   return back !== null && v.synced.has(agent);
@@ -957,19 +936,7 @@ export function view_hear(v: View, msg: Server): Client[] {
     view_chat(v);
     v.held = msg.agent;
   }
-  // a new link: the subagents' pages seen before may have missed what
-  // came while it was down, so they're asked for again; the open one now,
-  // shown as it was till its answer replaces it, as a chat is (#185)
-  const fresh = msg.agent !== was;
-  if (fresh) {
-    v.pages.clear();
-  }
-  const again: Client[] = fresh && v.page !== null ? [{ $: "agent", name: v.page.name }] : [];
-  if (fresh && v.page !== null) {
-    v.page.loading = false;
-    v.pages.set(v.page.name, v.page);
-  }
-  return [...again, ...view_heard(v, msg)];
+  return view_heard(v, msg);
 }
 
 function view_heard(v: View, msg: Server): Client[] {
@@ -992,20 +959,6 @@ function view_heard(v: View, msg: Server): Client[] {
       return [];
     }
     case "know": {
-      if (msg.agent !== undefined) {
-        const page = v.pages.get(msg.agent);
-        if (page !== undefined) {
-          for (const [at, items] of Object.entries(msg.notes ?? {})) {
-            page.asides.set(Number(at), items);
-            if (items.some((a) => a.kind === "mind")) {
-              while (page.log?.at(-1)?.kind === "mind" && page.log.at(-1)?.id === undefined) {
-                page.log.pop();
-              }
-            }
-          }
-        }
-        return [];
-      }
       view_learn(v, msg);
       return [];
     }
@@ -1014,36 +967,6 @@ function view_heard(v: View, msg: Server): Client[] {
       v.turn  = msg.turn;
       if (v.up && v.on === v.agent) {
         v.synced.add(v.agent);
-      }
-      return [];
-    }
-    case "agent": {
-      view_dims(v, msg.dims);
-      const page = v.pages.get(msg.name);
-      if (page === undefined) {
-        return [];
-      }
-      page.done = msg.done;
-      page.how = msg.how ?? page.how;
-      if (msg.end === true) {
-        page.live = [];
-        return [];
-      }
-      if (msg.found && (msg.before === undefined || msg.before === page.from)) {
-        page.log = [...msg.entries, ...(msg.before === undefined ? [] : page.log ?? [])];
-        if (msg.before === undefined) {
-          page.asides = new Map();
-        }
-        for (const [at, items] of Object.entries(msg.notes ?? {})) {
-          page.asides.set(Number(at), items);
-        }
-        [page.from, page.loading] = [msg.from, false];
-        return [];
-      }
-      if (!msg.found) {
-        v.pages.delete(msg.name);
-        v.page = v.page === page ? null : v.page;
-        v.notes.push("No subagent " + msg.name + ".");
       }
       return [];
     }
@@ -1057,33 +980,16 @@ function view_heard(v: View, msg: Server): Client[] {
     }
     case "entry": {
       view_dims(v, msg.dims);
-      if (msg.agent !== undefined) {
-        const { $, agent, id, sent, dims, ...entry } = msg;
-        const log = v.pages.get(agent)?.log;
-        // the reasoning that came live before it is its own or no one's
-        // (#204)
-        while (id !== undefined && log?.at(-1)?.kind === "mind" && log.at(-1)?.id === undefined) {
-          log.pop();
-        }
-        log?.push(id === undefined ? entry : { ...entry, id });
-        return [];
-      }
       view_entry(v, msg);
       return [];
     }
     case "delta": {
-      const live = msg.agent === undefined ? v.live : v.pages.get(msg.agent)?.live;
-      if (live !== undefined) {
-        live_push(live, msg.kind, msg.text, msg.fresh, msg.at);
-      }
+      live_push(v.live, msg.kind, msg.text, msg.fresh, msg.at);
       return [];
     }
     case "live": {
       view_dims(v, msg.dims);
-      const live = msg.agent === undefined ? v.live : v.pages.get(msg.agent)?.live;
-      if (live !== undefined) {
-        live_set(live, msg.live);
-      }
+      live_set(v.live, msg.live);
       return [];
     }
     case "state": {
@@ -1180,24 +1086,6 @@ export function view_copy_ids(v: View, agent: string): number[] {
   return c === undefined ? [] : c.parts.map(([id]) => id);
 }
 
-// a copy of the open subagent page, as the messages a link sends for it,
-// its entries from the one with id from on (#185)
-export function view_page_copy(page: Page, from: number, minds: boolean, all_dims?: ReadonlyMap<string, Dims>, agent = ""): Server[] {
-  const log = page.log ?? [];
-  const k = Math.max(0, log.findIndex((e) => (e.id ?? Infinity) >= from));
-  const start = page.from + k;
-  const entries = minds ? log.slice(k) : log.slice(k).filter((e) => e.kind !== "mind").map(unminded);
-  const notes = Object.fromEntries([...page.asides].flatMap(([at, items]) => {
-    if (at < start) {
-      return [];
-    }
-    const kept = minds ? items : items.filter((a) => a.kind !== "mind");
-    return kept.length > 0 ? [[at, kept]] : [];
-  }));
-  const dims = all_dims === undefined ? {} : copy_dims(all_dims, agent, entries, page.live);
-  return [{ $: "agent", name: page.name, found: true, from: start, entries, ...(Object.keys(notes).length > 0 ? { notes } : {}), ...(Object.keys(dims).length > 0 ? { dims } : {}), done: page.done, how: page.how }, { $: "live", agent: page.name, live: copy_live(page.live, minds) }];
-}
-
 function copy_dims(all: ReadonlyMap<string, Dims>, agent: string, entries: Entry[], live: Live[]): Record<string, Dims> {
   if (all.size === 0) {
     return {};
@@ -1233,23 +1121,6 @@ function copy_live(live: Live[], minds: boolean): Live[] {
 function unminded(entry: Entry): Entry {
   const { mind, ...rest } = entry;
   return mind === undefined ? entry : rest;
-}
-
-// a copy of the open subagent page, while the view holds none of it: the
-// link's answer replaces it in place
-export function view_page_adopt(v: View, copy: Server[]): void {
-  const page = v.page;
-  if (page === null || page.log !== null) {
-    return;
-  }
-  const made = view_new(v.agent);
-  made.on = v.agent;
-  made.pages.set(page.name, { ...page, asides: new Map(page.asides) });
-  copy.forEach((msg) => view_heard(made, msg));
-  for (const [url, d] of made.dims) {
-    view_dim(v, url, d[0], d[1]);
-  }
-  Object.assign(page, made.pages.get(page.name));
 }
 
 // a copy of the wanted chat, or a page's first messages, while the view
@@ -1321,16 +1192,6 @@ export function view_act(v: View, act: Act): Client[] {
     case "Talk": {
       return [{ $: "talk", on: act.on }];
     }
-    case "Goto": {
-      if (act.name === null) {
-        v.page = null;
-        return [];
-      }
-      const known = v.pages.get(act.name);
-      v.page = known ?? { name: act.name, log: null, asides: new Map(), live: [], from: 0, loading: false, done: false, how: null };
-      v.pages.set(act.name, v.page);
-      return known === undefined ? [{ $: "agent", name: act.name }] : [];
-    }
     case "Plug": {
       const asked = v.out.flatMap((p) => (p.msg.$ === "mcp" && p.msg.agent === v.agent && p.msg.name === act.name ? [p.msg.on] : [])).at(-1);
       const on = asked ?? v.mcp.find((p) => p.name === act.name)?.on;
@@ -1345,44 +1206,9 @@ export function view_act(v: View, act: Act): Client[] {
 }
 
 export function view_body(v: View): Row[] {
-  if (v.page !== null) {
-    const sub = view_sub(v);
-    const rows = page_rows(v.page, v.thinking !== false, sub);
-    return backgrounded(sub === undefined ? rows : running(rows, 0), v.bg);
-  }
   const last = v.parts.at(-1);
   const rows = view_lines([...view_rows(v, v.parts).flat(), ...aside_rows(v, last === undefined ? 0 : last[0] + last[1])]);
   return backgrounded(v.busy ? running(rows, v.turn) : rows, v.bg);
-}
-
-// a subagent's page shown near its top: its earlier entries (#143)
-export function view_earlier(v: View): Client[] {
-  const page = v.page;
-  if (page === null || page.log === null || page.from === 0 || page.loading) {
-    return [];
-  }
-  page.loading = true;
-  return [{ $: "agent", name: page.name, before: page.from }];
-}
-
-// the shown subagent page's row in the chat list, while it runs
-export function view_sub(v: View): SubRow | undefined {
-  return v.team.find((m) => m.id === v.agent)?.subs?.find((s) => s.name === v.page?.name);
-}
-
-// a subagent's page: its log, earlier entries as it scrolls up (#143),
-// the messages it took but hasn't answered marked (#144)
-function page_rows(page: Page, minds: boolean, sub: SubRow | undefined): Row[] {
-  const all = page.log ?? [];
-  const log = all.filter((e) => e.role !== true && (minds || e.kind !== "mind"));
-  const earlier: Row[] = page.from > 0 ? [{ $: "Cap", text: page.loading ? "Loading…" : "", earlier: true }] : [];
-  const rows = log.flatMap((e, k) => [
-    ...(e.id === undefined ? [] : aside_list_rows(page.asides.get(e.id), minds)),
-    ...(minds ? mind_rows(e) : []),
-    ...sent_rows(e.id !== undefined && sub?.sent.includes(e.id) === true, whole_rows(e.id ?? null, e, log[k - 1])),
-  ]);
-  const end = all.reduce((n, e) => (e.id === undefined ? n : Math.max(n, e.id + 1)), page.from);
-  return [...earlier, ...view_lines(rows), ...aside_list_rows(page.asides.get(end), minds), ...(page.done && page.log !== null ? [Cap("Done: its report is in the chat that spawned it.")] : [])];
 }
 
 // each tool call and its result are one line that opens in place (#121);
@@ -1548,17 +1374,6 @@ export function view_tail(v: View): Row[] {
     WAITS.set(key, rows);
     return rows;
   };
-  if (v.page !== null) {
-    const live = v.page.live;
-    const page = live.filter((l) => v.thinking !== false || l.kind !== "mind");
-    const thought = v.thinking === false && live.some((_, k) => thinks(live, k)) ? [THINKING] : [];
-    const sub = view_sub(v);
-    const queued = (sub?.queue ?? []).flatMap((text) => waits("user", text, true));
-    const last = v.page.log?.at(-1);
-    const limit = sub?.limit ?? null;
-    const idle = sub !== undefined && v.page.live.length === 0 && (last?.kind !== "tool" || last.echo !== undefined) && limit === null;
-    return [...thought, ...live_rows(page, sub !== undefined), ...(idle ? [WAITING] : []), ...(limit === null ? [] : limit_rows(limit)), ...queued];
-  }
   const thought = v.thinking === false && (v.live.some((_, k) => thinks(v.live, k)) || (v.live.length === 0 && v.busy && v.wait === "" && thought_last(v))) ? [THINKING] : [];
   const rows = [...thought, ...live_rows(v.live.filter((l) => v.thinking !== false || l.kind !== "mind"), v.busy && v.wait === "")];
   const load = v.importing !== null ? [Cap(progress_show(v.importing))] : [];
@@ -1593,9 +1408,9 @@ function limit_rows(limit: Parked): Row[] {
 // the one usage-limit note: the parked wait's row, a call ended by one
 // (Limit.off), a subagent's in its spawner's turn (#170); with the reason
 // its vendor gave (#201)
-export function limit_note(limit: { vendor: Vendor; until: number | null; why?: string }, does: string, now = Date.now(), since: number | null = null): string {
+export function limit_note(limit: { vendor: Vendor; until: number | null; why?: string }, does: string, now = Date.now()): string {
   const { vendor, until, why } = limit;
-  return "Usage limit on " + vendor + (since === null ? "" : " since " + clock(since, now)) + ", " + (until === null ? "reset time unknown" : does + " at " + clock(until, now)) + (why === undefined ? "" : " (" + why + ")");
+  return "Usage limit on " + vendor + ", " + (until === null ? "reset time unknown" : does + " at " + clock(until, now)) + (why === undefined ? "" : " (" + why + ")");
 }
 
 function clock(at: number, now = Date.now()): string {
@@ -1615,18 +1430,11 @@ export function view_stoppable(v: View): boolean {
   return v.busy || v.limit !== null;
 }
 
-// a subagent's page shows its model and effort, not to be changed (#156),
-// also once it's done (#180)
 export function view_pick(v: View): Knob[] {
-  if (v.page !== null) {
-    const sub = view_sub(v) ?? v.page.how ?? undefined;
-    const shown = (text: string, move: Move): Knob[] => (text === "" ? [] : [{ text, move, hint: text, choices: [] }]);
-    return sub === undefined ? [] : sub.pick !== null ? view_knobs(v, sub.pick, false) : [...shown(sub.model, "model"), ...shown(sub.effort, "effort")];
-  }
-  return v.pick === null ? [] : view_knobs(v, v.pick, true);
+  return v.pick === null ? [] : view_knobs(v, v.pick);
 }
 
-function view_knobs(v: View, pick: Pick, menus: boolean): Knob[] {
+function view_knobs(v: View, pick: Pick): Knob[] {
   const { model, effort, speed, profile } = pick;
   if (model === "" && profile === undefined) {
     return [];
@@ -1634,7 +1442,7 @@ function view_knobs(v: View, pick: Pick, menus: boolean): Knob[] {
   const prof = profile === undefined ? undefined : Pick.profile_of(profile, v);
   const name = prof?.name;
   const ranks = (prof?.falls ?? []).map((f) => f.model.label).join(", ");
-  const choices = (move: Move) => (menus ? view_choices(pick, move, v) : []);
+  const choices = (move: Move) => view_choices(pick, move, v);
   return [
     { text: name ?? model, move: "model", hint: name === undefined ? model : name + ": " + ranks, choices: choices("model") },
     ...(effort === "" ? [] : [{ text: effort, move: "effort" as const, hint: effort + " effort", choices: choices("effort") }]),

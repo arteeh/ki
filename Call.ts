@@ -20,7 +20,7 @@ const READS = new Map<string, (x: Input) => Shown>([
   ["view_media", (x) => ({ head: text_of(x.path), blocks: [] })],
   ["upload",     (x) => ({ head: list(x.paths).map((p) => text_of(p)).join(" "), blocks: [] })],
   ["download",   (x) => ({ head: text_of(x.url) + (typeof x.path === "string" && x.path !== "" ? " -> " + x.path : ""), blocks: [] })],
-  ["zoom",       (x) => ({ head: (typeof x.agent === "string" && x.agent.trim() !== "" ? x.agent.trim() + " " : "") + msg_show(x.id, x.n) + (x.depth === undefined ? "" : " depth " + text_of(x.depth, "null")) + (x.at === undefined ? "" : " from char " + text_of(x.at, "null")), blocks: [] })],
+  ["zoom",       (x) => ({ head: [(typeof x.agent === "string" && x.agent.trim() !== "" ? x.agent.trim() : ""), x.id === undefined ? "" : msg_show(x.id, x.n), x.depth === undefined ? "" : "depth " + text_of(x.depth, "null"), x.at === undefined ? "" : "from char " + text_of(x.at, "null")].filter((s) => s !== "").join(" "), blocks: [] })],
   ["search_memory", (x) => {
     const parts: string[] = [];
     if (typeof x.agent === "string" && x.agent.trim() !== "") {
@@ -35,13 +35,15 @@ const READS = new Map<string, (x: Input) => Shown>([
     }
     return { head: parts.join(" "), blocks: [] };
   }],
-  ["spawn",      (x) => ({ head: tasks_show(x.tasks), blocks: list(x.tasks).flatMap(task_block) })],
-  ["tell",       (x) => said_show(x.name, x.message)],
-  ["stop",       (x) => ({ head: text_of(x.name), blocks: text_block(x.why) })],
+  ["message",    (x) => said_show(x.agent, x.text)],
+  ["agent",      agent_shown],
   ["stop_job",   (x) => ({ head: text_of(x.job), blocks: [] })],
   ["web_search", (x) => (typeof x.type === "string" ? search_shown(x) : input_shown(x))],
   ["schedule",   schedule_shown],
   // history-only renderers for removed tools
+  ["spawn",      (x) => ({ head: tasks_show(x.tasks), blocks: list(x.tasks).flatMap(task_block) })],
+  ["tell",       (x) => said_show(x.name, x.message)],
+  ["stop",       (x) => ({ head: text_of(x.name), blocks: text_block(x.why) })],
   ["host",       (x) => ({ head: list(x.paths).map((p) => text_of(p)).join(" "), blocks: [] })],
   ["view_image", (x) => ({ head: text_of(x.path), blocks: [] })],
   ["read",       (x) => ({ head: text_of(x.path) + lines_show(x.offset, x.limit), blocks: [] })],
@@ -141,6 +143,33 @@ function knobs_show(vendor: unknown, model: unknown, effort: unknown, memory: un
 
 function task_block(t: unknown): Md.Code[] {
   return typeof t === "string" ? text_block(t) : text_block(get(t, "task")).map((b) => ({ ...b, k: knobs_show(get(t, "vendor"), get(t, "model"), get(t, "effort"), get(t, "memory")) }));
+}
+
+function agent_shown(x: Input): Shown {
+  const action = typeof x.action === "string" ? x.action.trim() : "";
+  if (action === "create") {
+    const bits = [
+      "create",
+      text_of(x.name),
+      x.temp === true ? "(temp)" : "",
+      knobs_show(x.vendor, x.model, x.effort, undefined),
+      x.clone_memory === true ? "clone" : "",
+    ].filter((s) => s !== "");
+    const blocks: Md.Code[] = [
+      ...(typeof x.about === "string" && x.about !== "" ? [{ $: "Code" as const, k: "about", x: x.about }] : []),
+      ...(typeof x.instructions === "string" && x.instructions !== "" ? [{ $: "Code" as const, k: "instructions", x: x.instructions }] : []),
+      ...(typeof x.task === "string" && x.task !== "" ? [{ $: "Code" as const, k: "task", x: x.task }] : []),
+    ];
+    return { head: bits.join(" "), blocks };
+  }
+  if (action === "edit" || action === "stop" || action === "archive") {
+    const blocks: Md.Code[] = [
+      ...text_block(x.why),
+      ...(typeof x.instructions === "string" && x.instructions !== "" ? [{ $: "Code" as const, k: "instructions", x: x.instructions }] : []),
+    ];
+    return { head: [action, text_of(x.agent)].filter((s) => s !== "").join(" "), blocks };
+  }
+  return input_shown(x);
 }
 
 function schedule_shown(x: Input): Shown {
