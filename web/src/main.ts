@@ -955,8 +955,8 @@ function chat(): void {
   addEventListener("resize", resized);
   ListTree.list_init($("#list .rows"), async (id, parent, index) => {
     const out = await View.post("/api/agents/" + id + "/move", { parent, index });
-    if (out.error !== undefined) {
-      toast(text_of(out.error));
+    if (out.ok !== true || out.error !== undefined) {
+      toast(text_of(out.error) || "Couldn't move agent.");
       return false;
     }
     return true;

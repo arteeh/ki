@@ -5,6 +5,17 @@ const ROW_H = [60, 48, 42, 38];
 const ROWS_PAD = 24;
 const OVERRIDES_KEY = "ki.tree.overrides";
 const TOUCH_MOVE_PX = 8;
+const BUSY_PERIOD_MS = 3000;
+const MOVE_HOLD_MS = 5000;
+
+type PendingMove = {
+  id          : string;
+  parent_id   : string | null;
+  index       : number;
+  base_struct : string;
+  settled     : boolean;
+  timer       : ReturnType<typeof setTimeout> | null;
+};
 
 type DropTarget =
   | { kind: "into"; parent_id: string }
@@ -42,6 +53,9 @@ let drop_line_el: HTMLElement | null = null;
 let on_move: OnMove = () => Promise.resolve(true);
 
 let active_agents: View.Mate[] = [];
+let last_server_team: View.Mate[] = [];
+let last_raw_struct = "";
+let pending_moves: PendingMove[] = [];
 let selected_id: string | null = null;
 let overrides = new Map<string, boolean>();
 let auto_expanded = new Set<string>();
@@ -50,6 +64,20 @@ let last_render_key = "";
 let drag: DragState | null = null;
 let pending_draw: { team: View.Mate[]; here: string | null } | null = null;
 let suppress_click_until = 0;
+
+function sync_spinner(el: HTMLElement): void {
+  el.style.setProperty("--spin-delay", "-" + (performance.now() % BUSY_PERIOD_MS).toFixed(1) + "ms");
+}
+
+function set_busy_state(el: HTMLElement, busy: boolean): void {
+  const was = el.classList.contains("busy");
+  el.classList.toggle("busy", busy);
+  if (busy && !was) {
+    sync_spinner(el);
+  } else if (!busy && was) {
+    el.style.removeProperty("--spin-delay");
+  }
+}
 
 function load_overrides(): void {
   try {
@@ -245,6 +273,10 @@ function render_node(a: View.Mate, depth: number): HTMLElement {
 
   const pic_wrap = document.createElement("span");
   pic_wrap.className = "pic-wrap" + (a.busy ? " busy" : "");
+  pic_wrap.dataset.pic = a.picture + ":" + (a.temp ? 1 : 0);
+  if (a.busy) {
+    sync_spinner(pic_wrap);
+  }
   pic_wrap.innerHTML = Html.face_html(a.picture, a.temp);
   const img = pic_wrap.querySelector("img");
   if (img !== null) {
@@ -285,9 +317,13 @@ function render_node(a: View.Mate, depth: number): HTMLElement {
       const minis = document.createElement("span");
       minis.className = "minis";
       for (const k of kids.slice(0, 3)) {
-        const k_stats = subtree_stats(k.id);
+        const k_busy = k.busy || subtree_stats(k.id).busy;
         const m = document.createElement("span");
-        m.className = "mini" + (k.temp ? " temp" : "") + (k.busy || k_stats.busy ? " busy" : "");
+        m.className = "mini" + (k.temp ? " temp" : "") + (k_busy ? " busy" : "");
+        m.dataset.pic = k.picture;
+        if (k_busy) {
+          sync_spinner(m);
+        }
         m.innerHTML = mini_face_html(k.picture);
         minis.appendChild(m);
       }
@@ -296,6 +332,9 @@ function render_node(a: View.Mate, depth: number): HTMLElement {
         const overflow_busy = kids.slice(3).some((k) => k.busy || subtree_stats(k.id).busy);
         const more = document.createElement("span");
         more.className = "more-count" + (overflow_busy ? " busy" : "");
+        if (overflow_busy) {
+          sync_spinner(more);
+        }
         more.textContent = "+" + (kids.length - 3);
         btn.appendChild(more);
       }
@@ -346,6 +385,162 @@ function list_sync_margin(): void {
   const gutter = Math.max(0, Math.round((rows_el.offsetWidth - rows_el.clientWidth) / 2));
   const side_pad = Math.max(2, 12 - gutter);
   rows_el.style.setProperty("--side-pad", side_pad + "px");
+}
+
+function tree_matches(container: HTMLElement, list: View.Mate[], depth: number): boolean {
+  const nodes = [...container.children].filter((el): el is HTMLElement => el instanceof HTMLElement && el.classList.contains("node"));
+  if (nodes.length !== list.length) {
+    return false;
+  }
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    const node_el = nodes[i];
+    if (node_el.dataset.id !== a.id || node_el.dataset.depth !== String(depth)) {
+      return false;
+    }
+    const kids = kids_of(a.id);
+    const is_open = kids.length > 0 && is_expanded(a.id);
+    const kids_el = node_el.querySelector<HTMLElement>(":scope > .kids");
+    if (is_open !== (kids_el !== null)) {
+      return false;
+    }
+    const end = node_el.querySelector<HTMLElement>(":scope > .mate > .end");
+    const cluster = end?.querySelector<HTMLElement>(":scope > .cluster") ?? null;
+    if ((kids.length > 0) !== (cluster !== null)) {
+      return false;
+    }
+    if (kids.length > 0 && !is_open && cluster !== null) {
+      const minis = cluster.querySelectorAll<HTMLElement>(":scope > .minis > .mini");
+      if (minis.length !== Math.min(3, kids.length)) {
+        return false;
+      }
+      const more = cluster.querySelector<HTMLElement>(":scope > .more-count");
+      if ((kids.length > 3) !== (more !== null)) {
+        return false;
+      }
+    }
+    if (is_open && kids_el !== null && !tree_matches(kids_el, kids, depth + 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function reconcile_nodes(container: HTMLElement, list: View.Mate[], depth: number): void {
+  const nodes = [...container.children].filter((el): el is HTMLElement => el instanceof HTMLElement && el.classList.contains("node"));
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    const node_el = nodes[i];
+    const kids = kids_of(a.id);
+    const is_open = kids.length > 0 && is_expanded(a.id);
+    const stats = kids.length > 0 ? subtree_stats(a.id) : { busy: false, unread: 0 };
+
+    const row = node_el.querySelector<HTMLElement>(":scope > .mate");
+    if (row !== null) {
+      if (a.id === selected_id) {
+        row.setAttribute("aria-current", "page");
+      } else {
+        row.removeAttribute("aria-current");
+      }
+      const pic_wrap = row.querySelector<HTMLElement>(":scope > .pic-wrap");
+      if (pic_wrap !== null) {
+        set_busy_state(pic_wrap, a.busy);
+        const pic_key = a.picture + ":" + (a.temp ? 1 : 0);
+        if (pic_wrap.dataset.pic !== pic_key) {
+          pic_wrap.dataset.pic = pic_key;
+          pic_wrap.innerHTML = Html.face_html(a.picture, a.temp);
+          const img = pic_wrap.querySelector("img");
+          if (img !== null) {
+            img.draggable = false;
+          }
+        }
+      }
+      const b = row.querySelector<HTMLElement>(":scope > .text > b");
+      if (b !== null && b.textContent !== a.name) {
+        b.textContent = a.name;
+      }
+      const sm = row.querySelector<HTMLElement>(":scope > .text > small");
+      if (sm !== null && sm.textContent !== a.last) {
+        sm.textContent = a.last;
+      }
+      const end = row.querySelector<HTMLElement>(":scope > .end");
+      if (end !== null) {
+        const pill_want = a.unread > 0
+          ? { cls: "pill", text: String(a.unread) }
+          : !is_open && stats.unread > 0
+            ? { cls: "pill soft", text: String(stats.unread) }
+            : null;
+        const pill = end.querySelector<HTMLElement>(":scope > .pill");
+        if (pill_want === null) {
+          pill?.remove();
+        } else if (pill !== null) {
+          if (pill.className !== pill_want.cls) {
+            pill.className = pill_want.cls;
+          }
+          if (pill.textContent !== pill_want.text) {
+            pill.textContent = pill_want.text;
+          }
+        } else {
+          const made = document.createElement("span");
+          made.className = pill_want.cls;
+          made.textContent = pill_want.text;
+          end.prepend(made);
+        }
+        const btn = end.querySelector<HTMLElement>(":scope > .cluster");
+        if (btn !== null) {
+          btn.classList.toggle("open", is_open);
+          btn.classList.toggle("busy-inside", !is_open && stats.busy);
+          btn.setAttribute("aria-expanded", String(is_open));
+          btn.setAttribute("aria-label", is_open ? "Collapse " + a.name : "Expand " + a.name);
+          if (!is_open) {
+            const minis = btn.querySelectorAll<HTMLElement>(":scope > .minis > .mini");
+            for (let k = 0; k < Math.min(3, kids.length); k++) {
+              const kid = kids[k];
+              const m = minis[k];
+              const k_busy = kid.busy || subtree_stats(kid.id).busy;
+              m.classList.toggle("temp", Boolean(kid.temp));
+              set_busy_state(m, k_busy);
+              if (m.dataset.pic !== kid.picture) {
+                m.dataset.pic = kid.picture;
+                m.innerHTML = mini_face_html(kid.picture);
+              }
+            }
+            const more = btn.querySelector<HTMLElement>(":scope > .more-count");
+            if (more !== null) {
+              const overflow_busy = kids.slice(3).some((k) => k.busy || subtree_stats(k.id).busy);
+              set_busy_state(more, overflow_busy);
+              const txt = "+" + (kids.length - 3);
+              if (more.textContent !== txt) {
+                more.textContent = txt;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (is_open) {
+      const kids_el = node_el.querySelector<HTMLElement>(":scope > .kids");
+      if (kids_el !== null) {
+        const stem = kids_el.querySelector<HTMLElement>(":scope > .stem");
+        if (stem !== null) {
+          stem.setAttribute("aria-label", "Collapse " + a.name);
+        }
+        reconcile_nodes(kids_el, kids, depth + 1);
+      }
+    }
+  }
+}
+
+function reconcile_in_place(): boolean {
+  if (rows_inner_el === null) {
+    return false;
+  }
+  const roots = kids_of(null);
+  if (!tree_matches(rows_inner_el, roots, 0)) {
+    return false;
+  }
+  reconcile_nodes(rows_inner_el, roots, 0);
+  return true;
 }
 
 function render(recalc_auto: boolean): void {
@@ -477,14 +672,48 @@ function update_drop_target(client_x: number, client_y: number): void {
   const inner_rect = rows_inner_el.getBoundingClientRect();
   const local_x = client_x - inner_rect.left;
 
+  const all_rows: Array<{ el: HTMLElement; r: DOMRect }> = [];
   const candidates: Array<{ el: HTMLElement; id: string; depth: number; r: DOMRect }> = [];
   for (const el of rows_el.querySelectorAll<HTMLElement>(".mate")) {
     const id = el.dataset.id ?? "";
+    const r = el.getBoundingClientRect();
+    all_rows.push({ el, r });
     if (id === "" || id === drag.id || is_descendant(id, drag.id)) {
       continue;
     }
-    candidates.push({ el, id, depth: Number(el.dataset.depth ?? 0), r: el.getBoundingClientRect() });
+    candidates.push({ el, id, depth: Number(el.dataset.depth ?? 0), r });
   }
+
+  const row_index = new Map<HTMLElement, number>();
+  all_rows.forEach((row, i) => row_index.set(row.el, i));
+  const seam_above = (el: HTMLElement): number => {
+    const idx = row_index.get(el);
+    if (idx === undefined) {
+      return el.getBoundingClientRect().top - inner_rect.top;
+    }
+    return idx > 0
+      ? (all_rows[idx - 1].r.bottom + all_rows[idx].r.top) / 2 - inner_rect.top
+      : all_rows[0].r.top - inner_rect.top;
+  };
+  const seam_below = (el: HTMLElement): number => {
+    const idx = row_index.get(el);
+    if (idx === undefined) {
+      return el.getBoundingClientRect().bottom - inner_rect.top;
+    }
+    return idx + 1 < all_rows.length
+      ? (all_rows[idx].r.bottom + all_rows[idx + 1].r.top) / 2 - inner_rect.top
+      : all_rows[idx].r.bottom - inner_rect.top;
+  };
+  const seam_before_node = (node_id: string, fallback: HTMLElement): number => {
+    const row = rows_el?.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(node_id)}"] > .mate`) ?? null;
+    return seam_above(row ?? fallback);
+  };
+  const seam_after_node = (node_id: string, fallback: HTMLElement): number => {
+    const node = rows_el?.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(node_id)}"]`) ?? null;
+    const mates = node?.querySelectorAll<HTMLElement>(".mate");
+    const tail = mates !== undefined && mates.length > 0 ? mates[mates.length - 1] : fallback;
+    return seam_below(tail);
+  };
 
   rows_el.querySelectorAll(".mate.drop-into").forEach((el) => el.classList.remove("drop-into"));
   drop_line_el.style.display = "none";
@@ -498,7 +727,7 @@ function update_drop_target(client_x: number, client_y: number): void {
   if (client_y < first.r.top + 4) {
     cancel_spring();
     drag.target = { kind: "before", ref_id: first.id, parent_id: null };
-    show_line(first.r.top - inner_rect.top - 1, 0);
+    show_line(seam_above(first.el), 0);
     return;
   }
 
@@ -509,15 +738,13 @@ function update_drop_target(client_x: number, client_y: number): void {
     if (target_depth < last.depth) {
       const anc = ancestor_at_depth(last.id, target_depth);
       if (anc !== undefined) {
-        const anc_node = rows_el.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(anc.id)}"]`);
-        const y = (anc_node ? anc_node.getBoundingClientRect().bottom : last.r.bottom) - inner_rect.top + 1;
         drag.target = { kind: "after", ref_id: anc.id, parent_id: anc.parent };
-        show_line(y, target_depth);
+        show_line(seam_after_node(anc.id, last.el), target_depth);
         return;
       }
     }
     drag.target = { kind: "root_end", parent_id: null };
-    show_line(last.r.bottom - inner_rect.top + 4, 0);
+    show_line(seam_below(last.el), 0);
     return;
   }
 
@@ -578,64 +805,102 @@ function update_drop_target(client_x: number, client_y: number): void {
     if (pulled_out) {
       const anc = ancestor_at_depth(ref_id, out_depth);
       if (anc !== undefined) {
-        const anc_node = rows_el.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(anc.id)}"]`);
-        const y = (anc_node ? anc_node.getBoundingClientRect().top : hit.r.top) - inner_rect.top - 1;
         drag.target = { kind: "before", ref_id: anc.id, parent_id: anc.parent };
-        show_line(y, out_depth);
+        show_line(seam_before_node(anc.id, hit.el), out_depth);
         return;
       }
     }
     drag.target = { kind: "before", ref_id, parent_id: ref.parent };
-    show_line(hit.r.top - inner_rect.top - 1, ref_depth);
+    show_line(seam_above(hit.el), ref_depth);
     return;
   }
 
   const ref_open = is_expanded(ref_id) && kids_of(ref_id).length > 0;
   if (ref_open && !pulled_out) {
     drag.target = { kind: "first_child", parent_id: ref_id };
-    show_line(hit.r.bottom - inner_rect.top, ref_depth + 1);
+    show_line(seam_below(hit.el), ref_depth + 1);
   } else if (pulled_out) {
     const anc = ancestor_at_depth(ref_id, out_depth);
     if (anc !== undefined) {
-      const anc_node = rows_el.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(anc.id)}"]`);
-      const y = (anc_node ? anc_node.getBoundingClientRect().bottom : hit.r.bottom) - inner_rect.top + 1;
       drag.target = { kind: "after", ref_id: anc.id, parent_id: anc.parent };
-      show_line(y, out_depth);
+      show_line(seam_after_node(anc.id, hit.el), out_depth);
       return;
     }
   } else {
     drag.target = { kind: "after", ref_id, parent_id: ref.parent };
-    show_line(hit.r.bottom - inner_rect.top + 1, ref_depth);
+    show_line(seam_below(hit.el), ref_depth);
   }
 }
 
-function apply_local_move(item_id: string, parent_id: string | null, index: number): void {
-  const item = by_id(item_id);
+function kids_in(list: View.Mate[], parent_id: string | null): View.Mate[] {
+  return list
+    .filter((a) => a.parent === parent_id)
+    .sort((a, b) => a.ord - b.ord || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+function struct_of(list: View.Mate[]): string {
+  return list.map((m) => m.id + ":" + (m.parent ?? "") + ":" + m.ord).join("|");
+}
+
+function apply_move_in(list: View.Mate[], item_id: string, parent_id: string | null, index: number): void {
+  const item = list.find((a) => a.id === item_id);
   if (item === undefined) {
     return;
   }
-  const sibs = kids_of(parent_id).filter((a) => a.id !== item.id);
+  if (parent_id !== null) {
+    if (parent_id === item.id || list.find((a) => a.id === parent_id) === undefined) {
+      return;
+    }
+    let cur = list.find((a) => a.id === parent_id);
+    const seen = new Set<string>([parent_id]);
+    while (cur !== undefined && cur.parent !== null && !seen.has(cur.parent)) {
+      if (cur.parent === item.id) {
+        return;
+      }
+      seen.add(cur.parent);
+      cur = list.find((a) => a.id === cur?.parent);
+    }
+  }
+  const sibs = kids_in(list, parent_id).filter((a) => a.id !== item.id);
   const old_parent = item.parent;
   item.parent = parent_id;
   const next_sibs = [...sibs];
   next_sibs.splice(Math.max(0, Math.min(next_sibs.length, index)), 0, item);
   next_sibs.forEach((a, k) => (a.ord = k));
   if (old_parent !== parent_id) {
-    kids_of(old_parent).filter((a) => a.id !== item.id).forEach((a, k) => (a.ord = k));
+    kids_in(list, old_parent).filter((a) => a.id !== item.id).forEach((a, k) => (a.ord = k));
   }
 }
 
-function commit_drop(): { id: string; parent_id: string | null; index: number } | null {
+function matches_move(list: View.Mate[], m: PendingMove): boolean {
+  const item = list.find((a) => a.id === m.id);
+  if (item === undefined || item.parent !== m.parent_id) {
+    return false;
+  }
+  const sibs = kids_in(list, m.parent_id);
+  const clamped = Math.max(0, Math.min(sibs.length - 1, m.index));
+  return sibs[clamped]?.id === m.id;
+}
+
+function drop_pending(m: PendingMove): void {
+  if (m.timer !== null) {
+    clearTimeout(m.timer);
+    m.timer = null;
+  }
+  pending_moves = pending_moves.filter((x) => x !== m);
+}
+
+function commit_drop(): boolean {
   if (drag === null || !drag.active || !drag.moved || drag.target === null) {
-    return null;
+    return false;
   }
   const item = by_id(drag.id);
   if (item === undefined) {
-    return null;
+    return false;
   }
   const t = drag.target;
   if (t.parent_id !== null && (t.parent_id === item.id || is_descendant(t.parent_id, item.id))) {
-    return null;
+    return false;
   }
 
   const sibs = kids_of(t.parent_id).filter((a) => a.id !== item.id);
@@ -660,11 +925,12 @@ function commit_drop(): { id: string; parent_id: string | null; index: number } 
   const prev_sibs = kids_of(item.parent);
   const prev_idx = prev_sibs.findIndex((a) => a.id === item.id);
   if (item.parent === t.parent_id && prev_idx === index) {
-    return null;
+    return false;
   }
 
-  const snapshot = active_agents.map((a) => ({ ...a }));
-  apply_local_move(item.id, t.parent_id, index);
+  const move: PendingMove = { id: item.id, parent_id: t.parent_id, index, base_struct: last_raw_struct, settled: false, timer: null };
+  pending_moves.push(move);
+  apply_move_in(active_agents, item.id, t.parent_id, index);
 
   if (rows_el !== null) {
     const avail = Math.max(0, rows_el.clientHeight - ROWS_PAD);
@@ -676,21 +942,31 @@ function commit_drop(): { id: string; parent_id: string | null; index: number } 
     overrides.set(ensure_open, true);
     save_overrides();
   }
-  last_struct_key = "";
+  last_struct_key = struct_of(active_agents);
   last_render_key = "";
 
   void on_move(item.id, t.parent_id, index).then((ok) => {
     if (!ok) {
-      active_agents = snapshot;
+      drop_pending(move);
       last_struct_key = "";
       last_render_key = "";
-      render(true);
+      apply_team(last_server_team, selected_id, true);
+      return;
     }
+    move.settled = true;
+    const raw_active = last_server_team.filter((a) => a.archived === 0);
+    if (last_raw_struct !== move.base_struct || matches_move(raw_active, move)) {
+      drop_pending(move);
+      return;
+    }
+    move.timer = setTimeout(() => {
+      drop_pending(move);
+    }, MOVE_HOLD_MS);
   });
-  return { id: item.id, parent_id: t.parent_id, index };
+  return true;
 }
 
-function cleanup_drag(committed: { id: string; parent_id: string | null; index: number } | null | false): void {
+function cleanup_drag(committed: boolean): void {
   cancel_spring();
   if (drag !== null && drag.hold_timer !== null) {
     clearTimeout(drag.hold_timer);
@@ -708,24 +984,35 @@ function cleanup_drag(committed: { id: string; parent_id: string | null; index: 
   if (pending_draw !== null) {
     const queued = pending_draw;
     pending_draw = null;
-    if (committed !== null && committed !== false) {
-      apply_team(queued.team, queued.here, false);
-      apply_local_move(committed.id, committed.parent_id, committed.index);
+    if (committed) {
       last_struct_key = "";
       last_render_key = "";
-      render(true);
-    } else {
-      list_draw(queued.team, queued.here);
     }
+    apply_team(queued.team, queued.here, true);
     return;
   }
-  if (was_active) {
+  if (committed) {
     render(false);
   }
 }
 
 function apply_team(team: View.Mate[], here: string | null, draw_now: boolean): void {
-  const active = team.filter((m) => m.archived === 0);
+  last_server_team = team.map((m) => ({ ...m }));
+  const raw_active = team.filter((m) => m.archived === 0).map((m) => ({ ...m }));
+  const raw_struct = struct_of(raw_active);
+  last_raw_struct = raw_struct;
+
+  for (const m of [...pending_moves]) {
+    if (m.settled && (raw_struct !== m.base_struct || matches_move(raw_active, m))) {
+      drop_pending(m);
+    }
+  }
+
+  const active = raw_active;
+  for (const m of pending_moves) {
+    apply_move_in(active, m.id, m.parent_id, m.index);
+  }
+
   const alive_ids = new Set(active.map((m) => m.id));
   let pruned_overrides = false;
   for (const id of [...overrides.keys()]) {
@@ -738,17 +1025,20 @@ function apply_team(team: View.Mate[], here: string | null, draw_now: boolean): 
     save_overrides();
   }
 
-  const struct_key = active.map((m) => m.id + ":" + (m.parent ?? "") + ":" + m.ord).join("|");
+  const struct_key = struct_of(active);
   const render_key = struct_key + "#" + (here ?? "") + "#" + active.map((m) => [m.name, m.picture, m.last, m.unread, m.busy ? 1 : 0, m.temp ? 1 : 0].join(",")).join("|");
   if (draw_now && render_key === last_render_key) {
     return;
   }
-  active_agents = active.map((m) => ({ ...m }));
+  active_agents = active;
   selected_id = here;
   const struct_changed = struct_key !== last_struct_key;
   last_struct_key = struct_key;
   last_render_key = render_key;
   if (draw_now) {
+    if (!struct_changed && reconcile_in_place()) {
+      return;
+    }
     render(struct_changed);
   }
 }
@@ -778,7 +1068,13 @@ export function list_init(rows: HTMLElement, move: OnMove): void {
       return;
     }
     list_sync_margin();
-    render(true);
+    const avail = Math.max(0, rows.clientHeight - ROWS_PAD);
+    if (avail > 0) {
+      auto_expanded = compute_auto_expanded(avail);
+    }
+    if (!reconcile_in_place()) {
+      render(false);
+    }
   });
   ro.observe(rows);
 
@@ -880,7 +1176,7 @@ export function list_init(rows: HTMLElement, move: OnMove): void {
     if (drag === null || e.pointerId !== drag.pointer_id) {
       return;
     }
-    const committed = drag.active ? commit_drop() : null;
+    const committed = drag.active ? commit_drop() : false;
     cleanup_drag(committed);
   });
 
