@@ -299,7 +299,6 @@ export namespace Pick {
     return hit === undefined ? null : hit[1];
   }
 
-
   export function label(pick: Pick): string {
     return [pick.vendor, pick.model, pick.effort, pick.speed].join(":");
   }

@@ -36,6 +36,8 @@ create table if not exists web_pushes (endpoint text primary key, p256dh text no
 create trigger if not exists web_pushes_go after delete on sessions begin delete from web_pushes where session = old.hash; end;
 create table if not exists acts     (id text primary key, ans text not null, at integer not null);
 create index if not exists acts_big on acts (at) where ans <> '{}';
+create table if not exists known_devices (name text primary key);
+create table if not exists drops    (device text not null, agent text not null, primary key (device, agent));
 `;
 
 let DB: Database | null = null;
@@ -170,6 +172,28 @@ export namespace Owner {
   export function act_get(id: string): object | null {
     const row = Owner.open().query("select ans from acts where id = ?").get(id) as { ans: string } | null;
     return row === null ? null : (JSON.parse(row.ans) as object);
+  }
+
+  export function device_seen(name: string): void {
+    if (name !== "") {
+      Owner.open().query("insert or ignore into known_devices values (?)").run(name);
+    }
+  }
+
+  export function devices_seen(): string[] {
+    return (Owner.open().query("select name from known_devices").all() as Array<{ name: string }>).map((r) => r.name);
+  }
+
+  export function drop_add(device: string, agent: string): void {
+    Owner.open().query("insert or ignore into drops values (?, ?)").run(device, agent);
+  }
+
+  export function drop_done(device: string, agent: string): void {
+    Owner.open().query("delete from drops where device = ? and agent = ?").run(device, agent);
+  }
+
+  export function drops_for(device: string): string[] {
+    return (Owner.open().query("select agent from drops where device = ?").all(device) as Array<{ agent: string }>).map((r) => r.agent);
   }
 
   export async function http(req: Request): Promise<Response | null> {

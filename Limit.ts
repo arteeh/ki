@@ -93,7 +93,6 @@ export namespace Limit {
     on({ $: "Entry", kind: "mind", text: "The AI service is busy: asking again in " + Math.ceil(ms / 1e3) + " s." });
   }
 
-
   export function media_max_bytes(vendor: string): number | null {
     return vendor === "google-sub" ? AGY_ITEM_MAX : vendor === "openai-sub" ? CODEX_AUDIO_MAX : null;
   }

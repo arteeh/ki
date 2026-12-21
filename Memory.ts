@@ -23,9 +23,8 @@ type Root = Msg & { i: number; size: number; date: string };
 // before a reply or tool call, for the chat page only: nothing shows it the
 // model, nor counts it in a size (#204); lead: characters of inserted skill
 // text before the message as written (#203, #238, #240); cmds: skills
-// invoked in the message; aside: a subagent's note, for its page only:
-// nothing shows it the model, nor counts it in a size (#223)
-export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; media?: string[]; imported?: boolean; line?: string; more?: boolean; page?: boolean; act?: string; from?: string; copy?: number; mind?: string; lead?: number; cmds?: string[]; aside?: true } & Pair;
+// invoked in the message
+export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; media?: string[]; imported?: boolean; line?: string; more?: boolean; page?: boolean; act?: string; from?: string; copy?: number; mind?: string; lead?: number; cmds?: string[] } & Pair;
 
 // result: a tool call's message holds its result too, after the newline
 // at result in its whole text (#188)
@@ -64,7 +63,9 @@ type Used = { tokens: number; at: number };
 type TalkWas = { talk: number; cuts: number[]; head: string | null; used: Record<string, Used> };
 type Talked = { bytes: number; day: string; weekday: string; zone: string };
 
-type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_head_tag?: string; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; head_tag?: unknown; used?: unknown } | null; turn_at?: number; active_at?: number; used?: unknown; hop?: number; origin?: string | null; draft?: string; report_to?: string | null; report_from?: number; dropped?: string[] };
+type ReportPending = { id: string; to: string; text: string; hop: number; origin: string | null };
+
+type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_head_tag?: string; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; head_tag?: unknown; used?: unknown } | null; turn_at?: number; used?: unknown; hop?: number; origin?: string | null; draft?: string; report_to?: string | null; report_from?: number; report_hop?: number; report_origin?: string | null; report_id?: string | null; report_pending?: ReportPending | null; dropped?: string[] };
 
 // main: the run's inbox, as it was last; held: what came for an archived
 // agent, delivered on its restore
@@ -95,18 +96,21 @@ type Chosen = {
   talk_cuts  : number[];
   talk_head  : string | null;
   talk_was   : TalkWas | null;
-  turn_at    : number;
-  active_at  : number;
-  talked     : Map<number, Talked>;
-  used       : Record<string, Used>;
-  work       : string[];
-  timers     : Timer[];
-  hop        : number;
-  origin     : string | null;
-  draft      : string;
-  report_to  : string | null;
-  report_from: number;
-  dropped    : string[];
+  turn_at       : number;
+  talked        : Map<number, Talked>;
+  used          : Record<string, Used>;
+  work          : string[];
+  timers        : Timer[];
+  hop           : number;
+  origin        : string | null;
+  draft         : string;
+  report_to     : string | null;
+  report_from   : number;
+  report_hop    : number;
+  report_origin : string | null;
+  report_id     : string | null;
+  report_pending: ReportPending | null;
+  dropped       : string[];
 };
 
 type Unlogged = {
@@ -192,7 +196,7 @@ export namespace Memory {
     fs.mkdirSync(dir, { recursive: true });
     Memory.cache_drop(dir + "\0");
     const mem: Memory = {
-      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, active_at: 0, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, draft: "", report_to: null, report_from: 0, dropped: [], queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
+      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, draft: "", report_to: null, report_from: 0, report_hop: 0, report_origin: null, report_id: null, report_pending: null, dropped: [], queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: config.MEMORY_CONTEXT }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
       leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null, burst: null, pauses: 0, tail_at: null,
     };
@@ -210,6 +214,13 @@ export namespace Memory {
     mem.draft = typeof saved?.draft === "string" ? saved.draft : "";
     mem.report_to = typeof saved?.report_to === "string" && saved.report_to !== "" ? saved.report_to : null;
     mem.report_from = typeof saved?.report_from === "number" && Number.isInteger(saved.report_from) && saved.report_from >= 0 ? saved.report_from : 0;
+    mem.report_hop = typeof saved?.report_hop === "number" && Number.isInteger(saved.report_hop) && saved.report_hop >= 0 ? saved.report_hop : 0;
+    mem.report_origin = typeof saved?.report_origin === "string" && saved.report_origin !== "" ? saved.report_origin : null;
+    mem.report_id = typeof saved?.report_id === "string" && saved.report_id !== "" ? saved.report_id : null;
+    const rp = saved?.report_pending;
+    mem.report_pending = rec(rp) && typeof rp.id === "string" && rp.id !== "" && typeof rp.to === "string" && rp.to !== "" && typeof rp.text === "string"
+      ? { id: rp.id, to: rp.to, text: rp.text, hop: typeof rp.hop === "number" && Number.isInteger(rp.hop) && rp.hop >= 0 ? rp.hop : 0, origin: typeof rp.origin === "string" && rp.origin !== "" ? rp.origin : null }
+      : null;
     mem.dropped = Array.isArray(saved?.dropped) ? saved.dropped.filter((d): d is string => typeof d === "string") : [];
     const queues = Memory.queues(dir);
     mem.queue = queues.main;
@@ -227,7 +238,6 @@ export namespace Memory {
       ? { talk: saved.talk_was.talk, cuts: Array.isArray(saved.talk_was.cuts) ? saved.talk_was.cuts.filter((n) => typeof n === "number") : [], head: typeof saved.talk_was.head === "string" && saved.talk_was.head_tag === tag ? saved.talk_was.head : null, used: Memory.read_used(saved.talk_was.used, saved.talk_was.talk, mem.count) }
       : null;
     mem.turn_at = typeof saved?.turn_at === "number" ? Math.min(Math.max(0, saved.turn_at), mem.count) : Memory.last_turn(mem);
-    mem.active_at = typeof saved?.active_at === "number" && Number.isFinite(saved.active_at) && saved.active_at >= 0 ? saved.active_at : Memory.last_active(mem);
     if (fs.existsSync(dir + NOTES)) {
       for (const note of Memory.lines(dir + NOTES)) {
         const [at, text, kind] = [get(note, "at"), get(note, "text"), get(note, "kind")];
@@ -301,17 +311,116 @@ export namespace Memory {
     return Memory.line({ l: 0, i: j }, text, at).replace(/<\/chat>/gi, "<\\/chat>");
   }
 
-  // the lines of the work not laid yet, oldest first: the newest whole as
-  // long as room bytes hold them, the rest their start
-  export function pending_lines(mem: Memory, room: number): Array<{ j: number; text?: string }> {
-    const out: Array<{ j: number; text?: string }> = [];
-    for (let j = mem.leaves.length + Memory.pending(mem).length - 1; j >= mem.leaves.length; j--) {
-      const text = Memory.flat(Memory.leaf_text(mem, j));
-      const whole = Memory.bytes(text) <= room;
-      room = whole ? room - Memory.bytes(text) : 0;
-      out.push({ j, text: whole ? text : undefined });
+  // trim str to at most max_bytes UTF-8 bytes without splitting code points
+  function cut_utf8(str: string, max_bytes: number): string {
+    if (Memory.bytes(str) <= max_bytes) {
+      return str;
     }
-    return out.reverse();
+    let bytes = 0;
+    let i = 0;
+    while (i < str.length) {
+      const cp = str.codePointAt(i) as number;
+      const step = cp > 0xffff ? 2 : 1;
+      const add = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+      if (bytes + add > max_bytes) {
+        break;
+      }
+      bytes += add;
+      i += step;
+    }
+    return str.slice(0, i);
+  }
+
+  // paginate str starting at UTF-16 offset `at`, fitting within max_bytes UTF-8 bytes
+  function page_utf8(str: string, at: number, max_bytes: number): { text: string; done: boolean } {
+    const start = Math.max(0, Math.min(at, str.length));
+    const rest = str.slice(start);
+    if (Memory.bytes(rest) <= max_bytes) {
+      return { text: rest, done: true };
+    }
+    const reserve = 64;
+    const limit = Math.max(16, max_bytes - reserve);
+    let end = start;
+    let bytes = 0;
+    let last_nl = -1;
+    while (end < str.length) {
+      const cp = str.codePointAt(end) as number;
+      const step = cp > 0xffff ? 2 : 1;
+      const add = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+      if (bytes + add > limit) {
+        break;
+      }
+      bytes += add;
+      end += step;
+      if (cp === 0x0a) {
+        last_nl = end;
+      }
+    }
+    if (last_nl > start) {
+      end = last_nl;
+    } else if (end === start && start < str.length) {
+      const cp = str.codePointAt(start) as number;
+      end = start + (cp > 0xffff ? 2 : 1);
+    }
+    const footer = "\n[... truncated; pass at=" + end + " to continue]";
+    return { text: str.slice(start, end).replace(/\n$/, "") + footer, done: false };
+  }
+
+  // format pending unlaid leaves within max_bytes UTF-8 bytes, newest first
+  function pending_block(mem: Memory, max_bytes: number, prev_day: Day | null): string {
+    const pend_all = Memory.pending(mem);
+    if (pend_all.length === 0 || max_bytes <= 0) {
+      return "";
+    }
+    const first_j = mem.leaves.length;
+    const last_j = first_j + pend_all.length - 1;
+    const kept: Array<{ j: number; text?: string; trimmed?: string }> = [];
+    let used = 0;
+    let omitted_end = -1;
+    for (let j = last_j; j >= first_j; j--) {
+      const omit_note = j > first_j ? "[... " + (j - first_j) + " older pending leaves: ids " + first_j + "-" + (j - 1) + "]\n" : "";
+      const reserve = Memory.bytes(omit_note);
+      const sep = kept.length > 0 ? 1 : 0;
+      const day_pad = 36;
+      const whole = Memory.flat(Memory.leaf_text(mem, j));
+      const full_line = Memory.raw_line(mem, j, whole, "00:00");
+      const full_cost = sep + day_pad + Memory.bytes(full_line);
+      if (used + full_cost + reserve <= max_bytes) {
+        kept.push({ j, text: whole });
+        used += full_cost;
+        continue;
+      }
+      const short_line = Memory.raw_line(mem, j, undefined, "00:00");
+      const short_cost = sep + day_pad + Memory.bytes(short_line);
+      if (used + short_cost + reserve <= max_bytes) {
+        kept.push({ j, text: undefined });
+        used += short_cost;
+        continue;
+      }
+      if (kept.length === 0) {
+        const room = Math.max(32, max_bytes - reserve - day_pad);
+        kept.push({ j, trimmed: cut_utf8(short_line, room) });
+        if (j > first_j) {
+          omitted_end = j - 1;
+        }
+        break;
+      }
+      omitted_end = j;
+      break;
+    }
+    kept.reverse();
+    let prev = prev_day;
+    const lines: string[] = [];
+    if (omitted_end >= first_j) {
+      lines.push("[... " + (omitted_end - first_j + 1) + " older pending leaves: ids " + first_j + "-" + omitted_end + "]");
+    }
+    for (const item of kept) {
+      const [head, time_at, next] = day_step(Memory.leaf_date(mem, item.j), prev);
+      prev = next;
+      lines.push(head + (item.trimmed ?? Memory.raw_line(mem, item.j, item.text, time_at)));
+    }
+    const text = lines.join("\n");
+    return Memory.bytes(text) <= max_bytes ? text : cut_utf8(text, max_bytes);
   }
 
   export function laid(mem: Memory, ids: number[]): void {
@@ -828,7 +937,7 @@ export namespace Memory {
     const [chat, seen] = [mem.view, mem.seen].map((view): Kept => ({ parts: view.parts.map((part) => [part.l, part.i]), batch: view.batch }));
     const tag = head_tag();
     const talk_was = mem.talk_was === null ? null : { ...mem.talk_was, ...(mem.talk_was.head === null ? {} : { head_tag: tag }) };
-    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, ...(mem.talk_head === null ? {} : { talk_head_tag: tag }), talk_was, turn_at: mem.turn_at, active_at: mem.active_at, used: mem.used, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...(mem.draft === "" ? {} : { draft: mem.draft }), ...(mem.report_to === null ? {} : { report_to: mem.report_to, report_from: mem.report_from }), ...(mem.dropped.length === 0 ? {} : { dropped: mem.dropped }), ...mem.ends }));
+    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, ...(mem.talk_head === null ? {} : { talk_head_tag: tag }), talk_was, turn_at: mem.turn_at, used: mem.used, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...(mem.draft === "" ? {} : { draft: mem.draft }), ...(mem.report_from > 0 ? { report_from: mem.report_from } : {}), ...(mem.report_to === null ? {} : { report_to: mem.report_to, report_hop: mem.report_hop, ...(mem.report_origin === null ? {} : { report_origin: mem.report_origin }), ...(mem.report_id === null ? {} : { report_id: mem.report_id }) }), ...(mem.report_pending === null ? {} : { report_pending: mem.report_pending }), ...(mem.dropped.length === 0 ? {} : { dropped: mem.dropped }), ...mem.ends }));
     move_over(file + ".new", file);
     void Disk.wrote(file);
   }
@@ -881,7 +990,7 @@ export namespace Memory {
       talk_head: null,
       talk_was: null,
       turn_at: src.turn_at,
-      active_at: 0,
+      report_from: src.count,
       used: {},
       work: [],
       timers: [],
@@ -1977,11 +2086,11 @@ export namespace Memory {
     return pa === root.i && pb === root.i + 1;
   }
 
-  // compact <=16 KB mini-<chat> overview of a memory (plus <=4 KB pending),
-  // using Memory.merge; small/temp memories under budget stay uncompressed
+  // compact <=16 KiB mini-<chat> overview of a memory (plus <=4 KiB pending),
+  // enforcing UTF-8 byte ceilings on both laid history and pending suffix
   export function overview(mem: Memory, at = 0): string {
-    const pend = Memory.pending_lines(mem, OVERVIEW_PENDING);
-    if (mem.leaves.length === 0 && pend.length === 0) {
+    const has_pend = Memory.pending(mem).length > 0;
+    if (mem.leaves.length === 0 && !has_pend) {
       return "No messages yet.";
     }
     const base: Part[] = [...mem.view.parts];
@@ -2001,24 +2110,38 @@ export namespace Memory {
       return { lines, prev, bytes: Memory.bytes(lines.join("\n")) };
     };
     const total = base.reduce((n, part) => n + Memory.size(mem, part), 0);
-    let shown = format(base);
+    let cur = { parts: base, size: total };
+    let shown = format(cur.parts);
     if (shown.bytes > OVERVIEW_BUDGET) {
-      const first = Memory.merge(mem, { parts: base, size: total, high: OVERVIEW_BUDGET * 2, batch: false });
-      shown = format(first.parts);
-      if (shown.bytes > OVERVIEW_BUDGET) {
+      for (let high = OVERVIEW_BUDGET * 2; shown.bytes > OVERVIEW_BUDGET; ) {
+        const merged = Memory.merge(mem, { parts: cur.parts, size: cur.size, high, batch: false });
+        if (merged.parts.length >= cur.parts.length) {
+          break;
+        }
+        cur = { parts: merged.parts, size: merged.size };
+        shown = format(cur.parts);
+        if (shown.bytes <= OVERVIEW_BUDGET) {
+          break;
+        }
         const excess = shown.bytes - OVERVIEW_BUDGET;
-        const tighter = Memory.merge(mem, { parts: first.parts, size: first.size, high: Math.max(1024, (first.size - excess) * 2), batch: false });
-        shown = format(tighter.parts);
+        const next_high = Math.max(1024, Math.min(high - 1, (cur.size - excess) * 2));
+        if (next_high >= high) {
+          break;
+        }
+        high = next_high;
       }
     }
-    let prev = shown.prev;
-    const lines = shown.lines;
-    for (const item of pend) {
-      const [head, time_at, next] = day_step(Memory.leaf_date(mem, item.j), prev);
-      prev = next;
-      lines.push(head + Memory.raw_line(mem, item.j, item.text, time_at));
+    const laid = shown.lines.join("\n");
+    const pend = pending_block(mem, OVERVIEW_PENDING - (laid === "" ? 0 : 1), shown.prev);
+    if (laid === "") {
+      return pend === "" ? "No messages yet." : pend;
     }
-    return lines.length === 0 ? "No messages yet." : clip_page(lines.join("\n"), at);
+    const laid_budget = OVERVIEW_BUDGET;
+    const paged = page_utf8(laid, at, laid_budget);
+    if (pend !== "" && (at === 0 || paged.done)) {
+      return paged.text === "" ? pend : paged.text + "\n" + pend;
+    }
+    return paged.text === "" ? "No messages yet." : paged.text;
   }
 
   export function before(view: Part[], end: number): Part[] {
@@ -2211,19 +2334,6 @@ export namespace Memory {
     return mem.count;
   }
 
-  export function last_active(mem: Memory): number {
-    for (let i = mem.count - 1; i >= 0; i--) {
-      const root = Memory.at(mem, i);
-      if ((root.kind === "user" || root.kind === "reply") && !root.imported) {
-        const at = Date.parse(root.date);
-        if (!Number.isNaN(at) && at > 0) {
-          return at;
-        }
-      }
-    }
-    return 0;
-  }
-
   export function part(mem: Memory, id: number, n: number): Part | null {
     const l = Math.log2(n);
     const ok = Number.isInteger(id) && Number.isInteger(l) && id >= 0 && id % n === 0 && id + n <= mem.leaves.length;
@@ -2294,9 +2404,6 @@ export namespace Memory {
       || (kind === "chat" && (k === "user" || k === "reply"))
       || (kind === "work" && (k === "tool" || k === "echo" || k === "work"));
     const skip = (m: Root): boolean => {
-      if (m.aside === true) {
-        return true;
-      }
       if (m.kind === "tool") {
         const call = m.result === undefined ? m.text : m.text.slice(0, m.result);
         const name = m.tool !== undefined && m.tool !== "" ? tool_name(m.tool) : call_parse(call).name;
@@ -2570,7 +2677,6 @@ export namespace Memory {
     const head = [root ? "ROOT #" + i : "LVL" + l + " #" + a + (a === b ? "" : "-" + b), when, Memory.bytes(text) + " B"];
     return { h: head.join(" · "), t: text };
   }
-
 
 }
 

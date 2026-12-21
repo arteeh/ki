@@ -280,7 +280,7 @@ export namespace Tools {
       return a === null ? id : a.name + " (" + a.id + ")";
     };
     const jobs = [...tools.devices].flatMap(([device, d]) => d.bg.jobs.filter((j) => allowed.has(j.agent)).map((j) => j.id + " (" + [device, ...(d.bg.term === "" ? ["offline"] : []), ...(j.agent === who ? [] : [label(j.agent)]), j.command.replace(/\s+/g, " ").trim().slice(0, 60), Math.round((Date.now() - j.since) / 60e3) + " min"].join(", ") + ")"));
-    const text = (working.length === 0 ? "" : "Working direct reports: " + working.join(", ") + ".\n") + (jobs.length === 0 ? "" : Prompts.prompt("jobs", { jobs: jobs.join(", ") }) + "\n");
+    const text = (working.length === 0 ? "" : Prompts.prompt("working", { working: working.join(", ") }) + "\n") + (jobs.length === 0 ? "" : Prompts.prompt("jobs", { jobs: jobs.join(", ") }) + "\n");
     return { text: text === "" ? "" : text + "\n", mark: false, dynamic: true };
   }
 

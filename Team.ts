@@ -160,9 +160,11 @@ export namespace Team {
     return Team.active().filter((a) => a.parent === parent);
   }
 
-  // the first root active agent in manual order
+  // the first permanent root active agent in manual order
   export function first(): Agent {
-    return Team.children(null)[0] ?? Team.active()[0] ?? Team.all()[0];
+    const roots = Team.children(null);
+    const active = Team.active();
+    return roots.find((a) => a.temp === 0) ?? active.find((a) => a.temp === 0) ?? roots[0] ?? active[0] ?? Team.all()[0];
   }
 
   export function get(id: string): Agent | null {
@@ -257,6 +259,7 @@ export namespace Team {
     return out;
   }
 
+  // the fields a form sent, checked: a text saying what's wrong, or the fields to keep
   export function fields(x: unknown, id: string | null): Fields | string {
     const was = id === null ? null : Team.get(id);
     const given = (k: string) => field(x, k) !== undefined;
@@ -374,7 +377,7 @@ export namespace Team {
       if (agent.archived !== 0) {
         return null;
       }
-      if (Team.active().length <= 1) {
+      if (agent.temp === 0 && Team.active().filter((a) => a.temp === 0).length <= 1) {
         return "You can't archive the last active agent.";
       }
       db.transaction(() => {

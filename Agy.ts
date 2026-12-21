@@ -1534,7 +1534,7 @@ export namespace Agy {
     const start_at = ask.context?.at() ?? 0;
     const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, link: link_filter(), raw_len: 0, raw_trim: 0, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, handed: new Map() };
     let timer: Timer | undefined;
-    let why: "quiet" | "stop" | "steer" | null = null;
+    let why: "quiet" | "stop" | "steer" | "steer_abort" | null = null;
     let closed = false;
     let mcp_in_flight = 0;
     let mcp_returning = 0;
@@ -1549,7 +1549,7 @@ export namespace Agy {
         }
       }
     };
-    let halt = (_: "quiet" | "stop" | "steer") => {};
+    let halt = (_: "quiet" | "stop" | "steer" | "steer_abort") => {};
     const halted = new Promise<never>((_, fail) => (halt = (w) => {
       why ??= w;
       fail(new Halted(w));
@@ -1798,20 +1798,23 @@ export namespace Agy {
         );
         return prev === null ? Promise.resolve(true) : prev.then(() => true, () => false);
       };
-      type Ack = "ok" | "closed" | "timeout";
+      type Ack = "ok" | "closed" | "aborted" | "timeout";
       const wait_ack = async (ack: Promise<boolean>, call_signal: AbortSignal, ms: number): Promise<Ack> => {
-        if (closed || why !== null || call_signal.aborted) {
+        if (closed || why !== null || signal.aborted) {
           return "closed";
+        }
+        if (call_signal.aborted) {
+          return "aborted";
         }
         const timer_stop = new AbortController();
         const on_abort = new Promise<Ack>((resolve) => {
-          call_signal.addEventListener("abort", () => resolve("closed"), { once: true, signal: timer_stop.signal });
+          call_signal.addEventListener("abort", () => resolve(closed || why !== null || signal.aborted ? "closed" : "aborted"), { once: true, signal: timer_stop.signal });
         });
         try {
           return await Promise.race<Ack>([
             ack.then((ok): Ack => (ok ? "ok" : "closed")),
             on_abort,
-            Machine.nap(ms, timer_stop.signal).then((): Ack => (closed || why !== null || call_signal.aborted ? "closed" : "timeout")),
+            Machine.nap(ms, timer_stop.signal).then((): Ack => (closed || why !== null || signal.aborted ? "closed" : call_signal.aborted ? "aborted" : "timeout")),
             finished.then((): Ack => "closed", (): Ack => "closed"),
             halted.then((): Ack => "closed", (): Ack => "closed"),
           ]);
@@ -1819,7 +1822,7 @@ export namespace Agy {
           timer_stop.abort();
         }
       };
-      const steer_timeout = () => {
+      const steer_fail = (reason: "steer" | "steer_abort") => {
         if (s !== null) {
           s.invalidated = true;
         }
@@ -1827,7 +1830,7 @@ export namespace Agy {
         closed = true;
         t.prompting = false;
         peer.notify("session/cancel", { sessionId: id });
-        halt("steer");
+        halt(reason);
         if (s !== null) {
           void Agy.close(s);
         }
@@ -1862,7 +1865,9 @@ export namespace Agy {
         arm(IDLE);
         const res = await wait_ack(ack, call_signal, enc.media.length > 0 || enc.imgs.length > 0 ? STEER_ACK_MEDIA_WAIT : STEER_ACK_WAIT);
         if (res === "timeout") {
-          steer_timeout();
+          steer_fail("steer");
+        } else if (res === "aborted") {
+          steer_fail("steer_abort");
         }
         if (res !== "ok" || closed || why !== null || call_signal.aborted) {
           return strict && ok_media.length > 0 ? { error: "google-sub session did not accept media." } : null;
@@ -1904,7 +1909,9 @@ export namespace Agy {
             arm(IDLE);
             const res = await wait_ack(ack, call_signal, enc.media.length > 0 || enc.imgs.length > 0 ? STEER_ACK_MEDIA_WAIT : STEER_ACK_WAIT);
             if (res === "timeout") {
-              steer_timeout();
+              steer_fail("steer");
+            } else if (res === "aborted") {
+              steer_fail("steer_abort");
             }
             if (res === "ok" && !closed && why === null && !call_signal.aborted) {
               sent = true;
@@ -1930,7 +1937,7 @@ export namespace Agy {
       const got = await Promise.race([finished, halted]).catch(async (err: unknown) => {
         closed = true;
         t.prompting = false;
-        if (err instanceof Halted && why !== "steer") {
+        if (err instanceof Halted && why !== "steer" && why !== "steer_abort") {
           peer.notify("session/cancel", { sessionId: id });
           await Promise.race([Promise.allSettled([...active]), Bun.sleep(5e3)]);
         }
@@ -2032,6 +2039,9 @@ export namespace Agy {
       if (why === "steer") {
         return { text: "Antigravity CLI did not accept a mid-turn update in time.", why: "agy steer timed out", stop: "down" };
       }
+      if (why === "steer_abort") {
+        return { text: "Antigravity CLI cancelled a tool call while sending a mid-turn update.", why: "agy steer cancelled", stop: "down" };
+      }
       if (reused && !t.spoke && !t.acted.v && !signal.aborted) {
         const msg = err_why(err);
         if (err instanceof Gone || (err instanceof Refused && !QUOTA.test(msg) && msg !== SIGN_IN && !SIGNED_OUT.test(msg))) {
@@ -2052,7 +2062,7 @@ export namespace Agy {
         item.release();
       }
       if (t.tools.size > 0) {
-        Agy.close_tools(t, why === "stop" || signal.aborted ? "tool call cancelled (turn stopped)" : why === "quiet" || why === "steer" ? "tool call did not complete (timed out)" : "tool call did not complete before turn ended");
+        Agy.close_tools(t, why === "stop" || signal.aborted ? "tool call cancelled (turn stopped)" : why === "quiet" || why === "steer" ? "tool call did not complete (timed out)" : why === "steer_abort" ? "tool call cancelled" : "tool call did not complete before turn ended");
       }
       const warned = Agy.quota_warning(t.held);
       const combined = t.quota !== null && t.held !== "" ? Agy.quota_warning(t.held + t.quota_say) : null;
