@@ -120,12 +120,28 @@ function notify(msg) {
   return showing;
 }
 
+function icon_url(raw) {
+  if (typeof raw !== "string") {
+    return "/icon-maskable-192.png";
+  }
+  try {
+    const u = new URL(raw, self.location.origin);
+    if (u.origin !== self.location.origin) {
+      return "/icon-maskable-192.png";
+    }
+    if (u.pathname === "/icon-maskable-192.png" || u.pathname.startsWith("/heads/") || u.pathname.startsWith("/media/")) {
+      return u.pathname;
+    }
+  } catch {}
+  return "/icon-maskable-192.png";
+}
+
 // a push sent again (its first answer timed out) shows its line once
 async function show(msg) {
   const url = typeof msg.url === "string" ? msg.url : "/";
   const tag = String(msg.tag ?? "ki");
   const text = String(msg.text ?? "");
-  const icon = typeof msg.icon === "string" && msg.icon.startsWith("/") && !msg.icon.startsWith("//") ? msg.icon : "/icon-maskable-192.png";
+  const icon = icon_url(msg.icon);
   const had = (await self.registration.getNotifications({ tag })).flatMap((n) => n.body.split("\n")).filter((line) => line !== text);
   const body = [text, ...had].slice(0, SHOWN).join("\n");
   await self.registration.showNotification(String(msg.title ?? "Ki"), { body, tag, renotify: true, icon, badge: "/badge.png", data: { url } });

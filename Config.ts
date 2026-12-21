@@ -206,7 +206,7 @@ function preflight_legacy_profiles(raw: Record<string, unknown>): Array<[string,
   return out;
 }
 
-function migrate_pick_file(file: string, nested: boolean, lookup: (name: string) => string | undefined): void {
+function migrate_pick_file(file: string, lookup: (name: string) => string | undefined): void {
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");
@@ -228,18 +228,10 @@ function migrate_pick_file(file: string, nested: boolean, lookup: (name: string)
   if (!rec(parsed)) {
     return;
   }
-  if (nested) {
-    if (rec(parsed.pick) && typeof parsed.pick.profile === "string") {
-      const mapped = lookup(parsed.pick.profile);
-      if (mapped !== undefined) {
-        parsed.pick = { ...parsed.pick, profile: mapped };
-        write_whole(file, JSON.stringify(parsed) + "\n");
-      }
-    }
-  } else if (typeof parsed.profile === "string") {
-    const mapped = lookup(parsed.profile);
+  if (rec(parsed.pick) && typeof parsed.pick.profile === "string") {
+    const mapped = lookup(parsed.pick.profile);
     if (mapped !== undefined) {
-      parsed.profile = mapped;
+      parsed.pick = { ...parsed.pick, profile: mapped };
       write_whole(file, JSON.stringify(parsed) + "\n");
     }
   }
@@ -267,22 +259,7 @@ function migrate_agent_picks(map: Map<string, string>): void {
     if (!entry.isDirectory()) {
       continue;
     }
-    const dir = path.join(agents, entry.name);
-    migrate_pick_file(path.join(dir, "view.json"), true, lookup);
-    const subs = path.join(dir, "docs", "agent");
-    let sub_files: string[] = [];
-    try {
-      sub_files = fs.readdirSync(subs);
-    } catch (err) {
-      if (err_code(err) !== "ENOENT") {
-        throw err;
-      }
-    }
-    for (const sub of sub_files) {
-      if (sub.endsWith(".pick.json")) {
-        migrate_pick_file(path.join(subs, sub), false, lookup);
-      }
-    }
+    migrate_pick_file(path.join(agents, entry.name, "view.json"), lookup);
   }
 }
 

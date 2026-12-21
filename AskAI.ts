@@ -56,8 +56,8 @@ export type Ask = Pick & {
   yields?   : boolean;
   fallback? : boolean;
   no_wait?  : boolean;
-  // a subagent that has done nothing yet: a long usage limit ends its call
-  // while the call does nothing, so its spawner can try another model (#201)
+  // a temporary agent that has done nothing yet: a long usage limit ends its
+  // call immediately so its manager can try another model (#201)
   fresh?    : boolean;
   talk?     : boolean;
   repick?   : () => Pick;
@@ -140,7 +140,7 @@ const WEEK = 7 * 86400e3;
 
 // how long OpenRouter keeps a cache entry unused, in ms, as single flight
 // counts it (the plans' harnesses cache on their own): an hour for
-// Anthropic's models on chat/subagent calls (5m for compactor/import,
+// Anthropic's models on chat calls (5m for compactor/import,
 // OpenAI.ts body), five minutes at least for others
 const TTL: Partial<Record<Vendor, number>> = {
   "openrouter-api" : 300e3,

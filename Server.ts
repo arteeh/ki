@@ -2263,7 +2263,7 @@ namespace Chat {
       ? "/icon-maskable-192.png"
       : /^head-\d\d$/.test(agent.picture)
         ? "/heads/" + agent.picture + ".svg"
-        : agent.picture.startsWith("/") && !agent.picture.startsWith("//")
+        : /^\/media\/(?:[a-z0-9]{1,16}\/)?[0-9a-f]{16}\.(png|jpeg|webp)$/.test(agent.picture)
           ? agent.picture
           : "/icon-maskable-192.png";
     Push.notify(Owner.open(), text, { title: agent.name, url: "/a/" + agent.id, tag: "ki-" + agent.id, icon });
@@ -3644,7 +3644,7 @@ namespace Main {
     }
   }
 
-  // where what has no agent of its own goes: the oldest active agent's chat
+  // where what has no agent of its own goes: the first permanent active root agent's chat
   export function first(): Chat {
     return Main.chats.get(Team.first().id) as Chat;
   }
@@ -3770,7 +3770,7 @@ namespace Main {
   }
 
   // a device's acts go to the chat of the agent that ran them (else the
-  // oldest active agent's); a browser's to the chat it was made in (else the
+  // first active agent's); a browser's to the chat it was made in (else the
   // one it shows), or open another
   export function out_part(sock: Sock, msg: Record<string, unknown>): Record<string, unknown> | { error: string } | null {
     const [id, job, part, parts, data] = [text_of(msg.id), text_of(msg.job), msg.part, msg.parts, msg.data];
@@ -4230,7 +4230,7 @@ namespace Main {
         if (req.method !== "POST" || req.body === null) {
           return new Response("a file is posted or fetched", { status: 405 });
         }
-        // a device's upload names the agent or subagent it is for (#169)
+        // a device's upload names the agent it is for (#169)
         const q = new URL(req.url).searchParams;
         const who = q.get("who");
         const to = (who === null ? undefined : Main.by_who(who)) ?? chat;

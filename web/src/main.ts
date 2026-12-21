@@ -46,8 +46,8 @@ const NOTIFY = "ki.notify";
 const BLOCKED = "they're blocked in this browser's settings for this site.";
 const KEEP_EVERY = 60 * 60 * 1000;
 // this browser's copies of the server's (#185): that it is signed in, the
-// team, and each chat's last screenful, by agent, a subagent's page's by
-// agent/s/name; a chat bigger than COPY_MOST characters has none
+// team, and each chat's last screenful, by agent; a chat bigger than
+// COPY_MOST characters has none
 const SIGNED = "ki.signed";
 const TEAM_COPY = "ki.team";
 const COPY = "ki.copy.";
@@ -83,7 +83,7 @@ let TRIP = 0;
 // the first active agent in the list: as Server stamped it till the team
 // comes, then the team's
 const FIRST = document.documentElement.dataset.first ?? "";
-const first = () => v.team.find((m) => m.archived === 0 && m.parent === null)?.id ?? v.team.find((m) => m.archived === 0)?.id ?? FIRST;
+const first = () => v.team.find((m) => m.archived === 0 && !m.temp && m.parent === null)?.id ?? v.team.find((m) => m.archived === 0 && !m.temp)?.id ?? v.team.find((m) => m.archived === 0)?.id ?? FIRST;
 
 // the last chat opened, in this browser (#184)
 const LAST = "ki.chat";
@@ -122,7 +122,7 @@ const P = {
   after   : null as string | null,
   at      : "",
   copy    : 0,
-  // the chat or subagent page whose rows #log holds (shown_key)
+  // the chat page whose rows #log holds (shown_key)
   drawn   : "",
   composer: "",
 };
@@ -455,7 +455,7 @@ function parsed(text: string): unknown {
   }
 }
 
-// the chat held, or the subagent page open, from its last screenful's
+// the chat held, from its last screenful's
 // first row (on screen, its rows drawn; all of it when that is its
 // first), else its last COPY_PARTS; its first rows go while it is too big.
 // The team is kept whether the chat has a copy or not
@@ -844,7 +844,13 @@ function chat(): void {
       menu.addEventListener("toggle", () => here.setAttribute("autofocus", ""), { once: true });
     }
   }, true);
-  $("header .who").onclick = () => go("/a/" + v.agent + "/edit");
+  $("header .who").onclick = () => {
+    const mate = v.team.find((m) => m.id === v.agent);
+    if (mate !== undefined && mate.temp && mate.archived !== 0) {
+      return;
+    }
+    go("/a/" + v.agent + "/edit");
+  };
   $("header .brain").onclick = () => go("/tree?a=" + v.agent);
   $("header .back").onclick = () => go(up_to());
   WIDE.onchange = () => route();
@@ -1703,7 +1709,6 @@ function connect(): void {
 
 // the agent whose chat is on screen, if one is: not the list, Settings or
 // a memory page
-// a subagent's page isn't its spawner's chat (#152)
 function on_screen(): string | null {
   return document.visibilityState === "visible" && !$("#log").hidden ? v.agent : null;
 }
@@ -2597,6 +2602,7 @@ function bars(): void {
   BOX.dataset.placeholder = "Message " + (mate?.name ?? "");
   ListTree.list_draw(v.team, WIDE.matches || location.pathname !== "/" ? v.agent : null);
   $("header .who .name").textContent = mate?.name ?? "";
+  $("header .who", HTMLButtonElement).disabled = mate !== undefined && mate.temp && mate.archived !== 0;
   markup($("header .who .face"), [Html.face_html(mate?.picture ?? "")]);
   const stop = View.view_stoppable(v) && Box.box_blank();
   const send = $(".send", HTMLButtonElement);
@@ -3160,7 +3166,10 @@ async function agent_page(id: string | null): Promise<void> {
     if (all === null) {
       retry_note(el, "Could not read the agents. Try again in a moment.", () => void agent_page(id));
     } else {
-      el.innerHTML = `<p class="sub">No such agent.</p>`;
+      const mate = id === null ? undefined : v.team.find((m) => m.id === id);
+      el.innerHTML = mate !== undefined && mate.temp && mate.archived !== 0
+        ? `<p class="sub">${Html.esc(mate.name)} is a temporary agent that has finished and been archived.</p>`
+        : `<p class="sub">No such agent.</p>`;
     }
     if (all !== null && LAY === null && FORM.exec(location.pathname)?.[2] === id && stack().includes("/a/" + id)) {
       // no chat above: the list is, for < and the phone's back alike
@@ -3199,12 +3208,6 @@ async function agent_page(id: string | null): Promise<void> {
       document.activeElement.blur();
     }
   };
-  form.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.isComposing && ev.target instanceof HTMLInputElement && ev.target.type === "checkbox" && ev.target.getAttribute("role") === "switch") {
-      ev.preventDefault();
-      ev.target.click();
-    }
-  });
   // an agent's settings save as they change; a new one waits for Create
   if (a !== null) {
     form.onchange = (ev) => {
@@ -3224,7 +3227,13 @@ async function agent_page(id: string | null): Promise<void> {
     }
   };
   el.querySelector<HTMLButtonElement>(".archive")?.addEventListener("click", () => {
-    if (a !== null && confirm("Archive " + a.name + "? It leaves the chat list and the team. A running turn and its jobs finish; its timers pause. You can restore it in Settings.")) {
+    if (a === null) {
+      return;
+    }
+    const msg = (a.temp ?? 0) !== 0
+      ? "Archive " + a.name + "? This temporary agent leaves the chat list and can't be restored."
+      : "Archive " + a.name + "? It leaves the chat list and the team. A running turn and its jobs finish; its timers pause. You can restore it in Settings.";
+    if (confirm(msg)) {
       void View.post("/api/agents/" + a.id + "/archive", {}).then((out) => (out.error === undefined ? go("/") : toast(text_of(out.error))));
     }
   });

@@ -9,8 +9,7 @@ Features
 - **A memory system that keeps everything.** Messages are summarized into a tree that the agent sees every turn: recent messages in detail, older ones more broadly. It can zoom into any line, down to the original message.
 - **All your computers.** Run `ki device` on a machine and the agent can run commands and edit files there.
 - **Claude, ChatGPT and Google AI plans** as vendors (`claude-sub`, `openai-sub`, `google-sub`), and **OpenRouter** (`openrouter-api`) for pay-per-token models and voice dictation; profiles that fall back to the next model when one is out; auto-resume after hitting usage limits.
-- **Multiple agents** so each one can have specific knowledge.
-- **Subagents** to delegate grunt work while the agent keeps the big picture.
+- **Agent hierarchy** so agents can specialize, organize into a drag-and-drop tree, create permanent or temporary descendants (`agent` tool) that auto-report back when done, and inspect any agent's memory (`zoom(agent)`).
 - **Scheduling** (the `schedule` tool) to give your agent future or repeating tasks.
 - **Memory tree viewer** to browse what your agent knows.
 - **Web search** by the subscription vendors' own hosted tools (`claude-sub`, `openai-sub`, `google-sub`; on `openai-sub`, page reading too).
@@ -53,8 +52,7 @@ Use
 ---
 
 - **Web UI:** open the server's address. Install it as an app from your browser to get notifications when Ki replies.
-- **Agents:** **+** in the chat list makes another agent, with its own chat, memory and editable system prompt.
-- **Leader:** If you want an agent that automatically knows where the other agents are at, go to the agent's settings and enable Leader Mode. A leader will see the most recent memory of each agent.
+- **Agents:** **+** in the chat list makes another agent, with its own chat, memory and **Instructions**. Drag agents in the chat list to arrange managers and reports; managers can create or stop descendants (including temporary agents that auto-report and archive when done) with the `agent` tool, and check any agent's memory overview with `zoom(agent)`.
 - **Conversation mode:** the mode menu left of the model picker. From then on, your and the agent's messages stay word for word in its context, for a real back-and-forth. It costs more per turn and turns itself off when the model's context window fills up.
 - **Inbound messages & peers:** add a **Sender** in Settings to let external tools or another Ki server message selected agents via `POST /api/message/<agent>`, and add outbound **Peers** in Settings to let agents message `agent@peer`:
 
@@ -92,7 +90,7 @@ playwright-cli install-browser chromium
 playwright-cli install --skills agents --global
 ```
 
-Then add this line to the agent's system prompt (click the agent's name in the header): `Use playwright-cli (open --browser=chromium) to view and interact with websites.`
+Then add this line to the agent's Instructions (click the agent's name in the header): `Use playwright-cli (open --browser=chromium) to view and interact with websites.`
 
 **How can I reach Ki from outside my home network?**
 

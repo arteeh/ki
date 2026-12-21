@@ -996,7 +996,7 @@ export namespace Tools {
     return d !== undefined && [...d.terms.values()].some((t) => t.live());
   }
 
-  // a turn of who's (an agent's, a subagent's) starts, and ends
+  // a turn of who's starts, and ends
   export function hold(tools: Tools, who: string): void {
     Tools.free(tools, who);
     tools.held.set(who, Mcp.hold(tools.mcp));

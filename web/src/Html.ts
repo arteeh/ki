@@ -83,8 +83,8 @@ function dim_attrs(url: string): string {
   return ` width="${d[0]}" height="${d[1]}" style="--mw:${d[0]};--mh:${d[1]}"`;
 }
 
-// the names that link to their chat (#141): the team's, and the running
-// subagents' of the chat shown, but not its own. Every name is matched, so
+// the names that link to their chat (#141): every active agent in the team.
+// Every name is matched, so
 // one inside a longer one ("Ki" in "Ki Dev") stays part of it. here: the
 // agent shown, whose store its pictures are in (#169). key: mention and block
 // cache key; row: also includes team pictures for row HTML (#302)
@@ -356,7 +356,7 @@ export function timers_html(timers: Timer.Timer[]): string[] {
 }
 
 // an agent as its settings page reads and saves it
-export type Agent = { id: string; name: string; about: string; picture: string; prompt: string; archived: number };
+export type Agent = { id: string; name: string; about: string; picture: string; prompt: string; archived: number; temp?: number };
 
 export function agent_html(a: Agent | null): string {
   const heads = Array.from({ length: 24 }, (_, k) => "head-" + String(k + 1).padStart(2, "0"));
@@ -365,7 +365,8 @@ export function agent_html(a: Agent | null): string {
   const upload = `<button type="button" class="chip upload">Upload a picture</button><input type="file" class="upfile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>`;
   const set = (key: string, name: string, about: string, control: string) => `<div class="set" data-key="${key}"><label for="ag-${key}">${esc(name)}${about === "" ? "" : `<small>${esc(about)}</small>`}</label><div class="field">${control}</div><p class="err"></p></div>`;
   const history = a === null ? "" : section_html("History", `<div class="item"><p>Import history<small>Past Claude and ChatGPT chats, into its memory.</small></p><button type="button" class="chip imp">Import</button></div>`);
-  const archive = a === null ? "" : section_html("Archive", `<div class="item"><p>Archive ${esc(a.name)}<small>Settings can restore it.</small></p><button type="button" class="chip red archive">Archive</button></div>`);
+  const archive_note = (a?.temp ?? 0) !== 0 ? "Temporary agents can't be restored." : "Settings can restore it.";
+  const archive = a === null ? "" : section_html("Archive", `<div class="item"><p>Archive ${esc(a.name)}<small>${archive_note}</small></p><button type="button" class="chip red archive">Archive</button></div>`);
   // an agent saves as it's edited (#125); a new one is made with Create
   const create = a === null ? `<div class="save"><p class="why"></p><button class="chip go">Create</button></div>` : "";
   return `<form class="settings agent" autocomplete="off">`

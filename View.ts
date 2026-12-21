@@ -1406,7 +1406,7 @@ function limit_rows(limit: Parked): Row[] {
 }
 
 // the one usage-limit note: the parked wait's row, a call ended by one
-// (Limit.off), a subagent's in its spawner's turn (#170); with the reason
+// (Limit.off); with the reason
 // its vendor gave (#201)
 export function limit_note(limit: { vendor: Vendor; until: number | null; why?: string }, does: string, now = Date.now()): string {
   const { vendor, until, why } = limit;
@@ -1425,7 +1425,7 @@ export function progress_show(p: Progress): string {
   return phase + (p.why === null ? "" : " · paused");
 }
 
-// the user's Stop is for the agent's own turn: its subagents go on
+// the user's Stop ends the agent's own turn (and its direct reports go on)
 export function view_stoppable(v: View): boolean {
   return v.busy || v.limit !== null;
 }

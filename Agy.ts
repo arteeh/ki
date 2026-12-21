@@ -20,7 +20,7 @@ import { VERSION } from "./Update.ts";
 // the Google AI plan (google-sub, #202): Google's own Antigravity CLI as an
 // ACP server (agy acp), in a folder of its own that holds Ki's custom agent:
 // Ki's system prompt, and of agy's tools only its web search; Ki's tools come
-// in as Ki's MCP server. Active chat/subagent sessions stay warm across
+// in as Ki's MCP server. Active chat sessions stay warm across
 // consecutive turns for prompt caching (#331)
 
 type Session = {
