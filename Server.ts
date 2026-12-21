@@ -2001,7 +2001,42 @@ namespace Chat {
         return { text: "Created " + created.name + " (" + created.id + ")" + (task !== "" ? " and started its task." : "."), fail: false };
       }
 
-      case "edit": {
+      case "read": {
+        const raw = opt_str("agent");
+        if (raw === null || raw === "") {
+          return { text: "Specify target `agent` (name or ID).", fail: true };
+        }
+        const hit = Team.resolve(raw, true);
+        if (hit === null) {
+          return { text: "No agent " + raw + ".", fail: true };
+        }
+        const parent = hit.parent === null ? null : Team.get(hit.parent);
+        const parent_line = hit.parent === null ? "none" : parent !== null ? parent.name + " (" + parent.id + ")" : hit.parent;
+        const target_chat = Main.chats.get(hit.id);
+        let model_line = "unavailable";
+        if (hit.archived === 0 && target_chat !== undefined && target_chat.pick.model !== "") {
+          const p = target_chat.pick;
+          const base = [p.vendor, p.model, p.effort].filter((x) => x !== "").join(" / ");
+          const prof = p.profile === undefined ? undefined : (Pick.profile_of(p.profile, config.OFFER)?.name ?? config.PROFILE_NAMES.get(p.profile) ?? p.profile);
+          model_line = prof !== undefined ? base + " (profile: " + prof + ")" : base;
+        }
+        const status = hit.archived !== 0 ? "archived" : target_chat?.main.busy ? "busy" : "idle";
+        const lines = [
+          "Name: " + hit.name,
+          "ID: " + hit.id,
+          "About: " + hit.about,
+          "Parent: " + parent_line,
+          "Temp: " + (hit.temp !== 0 ? "true" : "false"),
+          "Archived: " + (hit.archived !== 0 ? "true" : "false"),
+          "MCP: " + (hit.mcp !== 0 ? "true" : "false"),
+          "Model: " + model_line,
+          "Status: " + status,
+          hit.prompt === "" ? "Instructions: (empty)" : "Instructions:\n" + hit.prompt,
+        ];
+        return { text: lines.join("\n"), fail: false };
+      }
+
+      case "update": {
         const target = resolve_descendant(opt_str("agent"));
         if (typeof target === "string") {
           return { text: target, fail: true };
@@ -2128,7 +2163,7 @@ namespace Chat {
       }
 
       default: {
-        return { text: 'agent action must be "create", "edit", "stop", or "archive".', fail: true };
+        return { text: 'agent action must be "create", "read", "update", "stop", or "archive".', fail: true };
       }
     }
   }

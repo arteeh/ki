@@ -162,7 +162,7 @@ function agent_shown(x: Input): Shown {
     ];
     return { head: bits.join(" "), blocks };
   }
-  if (action === "edit" || action === "stop" || action === "archive") {
+  if (action === "read" || action === "update" || action === "edit" || action === "stop" || action === "archive") {
     const blocks: Md.Code[] = [
       ...text_block(x.why),
       ...(typeof x.instructions === "string" && x.instructions !== "" ? [{ $: "Code" as const, k: "instructions", x: x.instructions }] : []),
