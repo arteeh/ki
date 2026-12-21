@@ -39,6 +39,7 @@ export type Seat = {
   note   : (text: string) => void;
   report : (text: string) => void;
   timed  : () => void;
+  cancel : (id: string) => void;
   message: (to: string, text: string) => Promise<Out>;
   agent  : (args: Record<string, unknown>) => Promise<Out>;
   working: () => string[];
@@ -51,6 +52,7 @@ type Hub = {
   note    : (text: string) => void;
   change  : () => void;
   devices : (names: string[]) => void;
+  online  : (device: string) => void;
   off     : () => string[];
 };
 
@@ -99,13 +101,19 @@ const OWN: Spec[] = [
     to      : INT,
     agent   : STR,
   }, ["pattern"]),
-  spec("schedule", "Manage scheduled messages to yourself (delivered as \"[Timer id]\"). action: \"add\" (needs message, zone, and at or cron), \"list\", or \"cancel\" (needs id).", {
+  spec("schedule", "Manage schedules. action: \"add\" (needs zone, at or cron, and one of: message to self; to + message to message another agent at 0 tokens; or device + command for a 0-token-when-silent shell check), \"list\", or \"cancel\" (needs id).", {
     action  : { type: "string", enum: ["add", "list", "cancel"] },
     id      : { type: "string", description: "For cancel: schedule id." },
-    message : { type: "string", description: "For add: self-contained task to do then." },
+    message : { type: "string", description: "For add: task/message (required for self or to; optional context included only on wake for device+command)." },
     at      : { type: "string", description: "For add (once): YYYY-MM-DD HH:MM in zone." },
     cron    : { type: "string", description: "For add (recurring): 5-field cron in zone." },
     zone    : { type: "string", description: "For add: IANA time zone (e.g. Europe/Amsterdam, UTC)." },
+    to      : { type: "string", description: "For add: target agent name/ID to message instead of prompting yourself (0 tokens on you)." },
+    device  : { type: "string", description: "For add (with command): device name to run a shell command on." },
+    command : { type: "string", description: "For add (with device): shell command to run (0 tokens when silent)." },
+    when    : { type: "string", enum: ["fail", "output"], description: "For device+command: wake on non-zero exit only (\"fail\", default) or also non-empty trimmed output (\"output\")." },
+    offline : { type: "string", enum: ["fail", "defer", "skip"], description: "For device+command when device is offline: \"fail\" (~60s grace then wake, default), \"defer\" (run once on reconnect), or \"skip\"." },
+    timeout : { type: "integer", minimum: 1, description: "For device+command: hard timeout in seconds (default 60; kills process tree instead of backgrounding)." },
   }, ["action"]),
   spec("message", "Message any active agent by name or ID: starts an idle agent, queues/steers a busy agent, or wakes a limit-parked agent (no ack-only messages).", { agent: STR, text: STR }, ["agent", "text"]),
 ];
@@ -732,7 +740,7 @@ export namespace Tools {
           return Tools.unschedule(seat, id) ? { text: "Cancelled " + id + ".", fail: false } : { text: "No schedule " + id + ".", fail: true };
         }
         if (action === "add") {
-          return Tools.schedule(seat, Timer.timer_new(args, Date.now()));
+          return Tools.schedule(tools, seat, Timer.timer_new(args, Date.now()));
         }
         return { text: 'schedule action must be "add", "list", or "cancel".', fail: true };
       }
@@ -769,7 +777,8 @@ export namespace Tools {
         }
       }
       default: {
-        const { device, ...input } = args;
+        const { device, ...rest } = args;
+        const input = name === "shell" ? (({ hard: _hard, ...clean }) => clean)(rest) : rest;
         return Tools.job(tools, String(device), { name, input, cwd: who }, signal, id);
       }
     }
@@ -779,7 +788,7 @@ export namespace Tools {
     return tools.seats.get(id);
   }
 
-  export function schedule(seat: Seat, timer: Timer.Timer | string): Out {
+  export function schedule(tools: Tools, seat: Seat, timer: Timer.Timer | string): Out {
     const mem = seat.mem;
     if (typeof timer === "string") {
       return { text: timer, fail: true };
@@ -787,10 +796,13 @@ export namespace Tools {
     mem.timers = [...mem.timers, timer];
     Memory.save(mem);
     seat.timed();
-    return { text: "Scheduled " + timer.id + ": " + Timer.timer_when(timer) + ".", fail: false };
+    const offline = timer.device !== undefined && !Tools.live(tools.devices.get(timer.device))
+      ? " Note: device " + timer.device + " is currently offline."
+      : "";
+    return { text: "Scheduled " + timer.id + ": " + Timer.timer_when(timer) + "." + offline, fail: false };
   }
 
-  export function unschedule(seat: Pick<Seat, "mem" | "timed">, id: string): boolean {
+  export function unschedule(seat: Pick<Seat, "mem" | "timed" | "cancel">, id: string): boolean {
     const mem = seat.mem;
     const left = mem.timers.filter((t) => t.id !== id);
     if (left.length === mem.timers.length) {
@@ -798,6 +810,7 @@ export namespace Tools {
     }
     mem.timers = left;
     Memory.save(mem);
+    seat.cancel(id);
     seat.timed();
     return true;
   }
@@ -832,6 +845,7 @@ export namespace Tools {
     Tools.sync(d, term, () => true);
     void Tools.look(tools, name);
     Tools.plug(tools);
+    tools.hub.online(name);
     return name;
   }
 
@@ -1067,7 +1081,8 @@ export namespace Tools {
       const [type, data] = [get(img, "type"), get(img, "data")];
       return typeof type === "string" && typeof data === "string" ? [{ type, data }] : [];
     });
-    return { text: text_of(get(x, "text")), fail: get(x, "fail") === true, ...(get(x, "imgs") === undefined ? {} : { imgs }) };
+    const empty = get(x, "empty");
+    return { text: text_of(get(x, "text")), fail: get(x, "fail") === true, ...(get(x, "imgs") === undefined ? {} : { imgs }), ...(typeof empty === "boolean" ? { empty } : {}) };
   }
 
   export function done(tools: Tools, device: string, id: string, out: Out): void {

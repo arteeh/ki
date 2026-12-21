@@ -1,7 +1,25 @@
 import { err_why } from "./Err.ts";
 import { text_of } from "./Json.ts";
 
-export type Timer = { id: string; text: string; at: string; cron: string | null; zone: string };
+type TimerWhen = "fail" | "output";
+type TimerOffline = "fail" | "defer" | "skip";
+export type TimerLast = { at: string; ok: boolean; woke: boolean; note?: string };
+
+export type Timer = {
+  id       : string;
+  text     : string;
+  at       : string;
+  cron     : string | null;
+  zone     : string;
+  to?      : string;
+  device?  : string;
+  command? : string;
+  when?    : TimerWhen;
+  offline? : TimerOffline;
+  timeout? : number;
+  pending? : boolean;
+  last?    : TimerLast;
+};
 
 type Wall = { y: number; mo: number; d: number; h: number; mi: number };
 
@@ -83,11 +101,57 @@ function cron_next(expr: string, zone: string, after: number): number | null | s
   }
 }
 
-export function timer_new(args: { message?: unknown; at?: unknown; cron?: unknown; zone?: unknown }, now: number): Timer | string {
+export function timer_new(args: Record<string, unknown>, now: number): Timer | string {
   const text = text_of(args.message).trim();
   const zone = text_of(args.zone);
   const [at, cron] = [args.at, args.cron].map((x) => (x === undefined || x === null || x === "" ? null : text_of(x)));
-  if (text === "") {
+  const has = (v: unknown) => v !== undefined && v !== null;
+  const to = has(args.to) ? (typeof args.to === "string" ? args.to.trim() : "") : null;
+  const device = has(args.device) ? (typeof args.device === "string" ? args.device.trim() : "") : null;
+  const command = has(args.command) ? (typeof args.command === "string" ? args.command.trim() : "") : null;
+  if (to === "") {
+    return "to must be a non-empty agent name or ID.";
+  }
+  if (device === "") {
+    return "device must be a non-empty device name.";
+  }
+  if (command === "") {
+    return "command must be a non-empty shell command.";
+  }
+  const is_to = to !== null;
+  const is_cmd = device !== null || command !== null;
+  if (is_to && is_cmd) {
+    return "to and device/command are mutually exclusive.";
+  }
+  if ((device === null) !== (command === null)) {
+    return "device and command must be provided together.";
+  }
+  if (!is_cmd && (has(args.when) || has(args.offline) || has(args.timeout))) {
+    return "when, offline, and timeout are only valid with device and command.";
+  }
+  let when: TimerWhen | undefined;
+  let offline: TimerOffline | undefined;
+  let timeout: number | undefined;
+  if (is_cmd) {
+    if (has(args.when)) {
+      if (args.when !== "fail" && args.when !== "output") {
+        return 'when must be "fail" or "output".';
+      }
+      when = args.when;
+    }
+    if (has(args.offline)) {
+      if (args.offline !== "fail" && args.offline !== "defer" && args.offline !== "skip") {
+        return 'offline must be "fail", "defer", or "skip".';
+      }
+      offline = args.offline;
+    }
+    if (has(args.timeout)) {
+      if (typeof args.timeout !== "number" || !Number.isInteger(args.timeout) || args.timeout < 1) {
+        return "timeout must be a whole number >= 1 (seconds).";
+      }
+      timeout = args.timeout;
+    }
+  } else if (text === "") {
     return "A schedule needs a message.";
   }
   if (!zone_ok(zone)) {
@@ -107,7 +171,19 @@ export function timer_new(args: { message?: unknown; at?: unknown; cron?: unknow
     return wall_show(ms, zone) + " " + zone + " has passed; it is " + wall_show(now, zone) + " there now.";
   }
   const id = crypto.randomUUID().slice(0, 6);
-  return { id, text, at: new Date(ms).toISOString(), cron: cron === null ? null : cron.trim(), zone };
+  return {
+    id,
+    text,
+    at      : new Date(ms).toISOString(),
+    cron    : cron === null ? null : cron.trim(),
+    zone,
+    ...(to === null ? {} : { to }),
+    ...(device === null ? {} : { device }),
+    ...(command === null ? {} : { command }),
+    ...(when === undefined ? {} : { when }),
+    ...(offline === undefined ? {} : { offline }),
+    ...(timeout === undefined ? {} : { timeout }),
+  };
 }
 
 export function timer_after(t: Timer, now: number): Timer | null {
@@ -126,6 +202,38 @@ export function timer_when(t: Timer): string {
   return t.cron === null ? "once, " + next : "cron " + t.cron + ", next " + next;
 }
 
+export function timer_status(t: Timer): string {
+  const bits: string[] = [];
+  if (t.pending === true) {
+    bits.push("pending (device offline)");
+  }
+  if (t.last !== undefined) {
+    const ms = Date.parse(t.last.at);
+    const at = Number.isFinite(ms) ? (zone_ok(t.zone) ? wall_show(ms, t.zone) : t.last.at.slice(0, 16).replace("T", " ")) : t.last.at;
+    const outcome = t.last.ok ? "ok" : "failed";
+    const how = t.last.woke ? "woke" : "silent";
+    const note = t.last.note !== undefined && t.last.note !== "" ? ", " + t.last.note : "";
+    bits.push("last " + at + ": " + outcome + " (" + how + note + ")");
+  }
+  return bits.join(" · ");
+}
+
 export function timer_line(t: Timer): string {
-  return t.id + ": " + timer_when(t) + ": " + t.text.replace(/\s+/g, " ");
+  const flat = (s: string) => s.replace(/\s+/g, " ");
+  const status = timer_status(t);
+  const tail = status === "" ? "" : " [" + status + "]";
+  if (t.to !== undefined) {
+    return t.id + ": " + timer_when(t) + " | to " + t.to + ": " + flat(t.text) + tail;
+  }
+  if (t.device !== undefined && t.command !== undefined) {
+    const opts = [
+      t.when === undefined ? "" : "when=" + t.when,
+      t.offline === undefined ? "" : "offline=" + t.offline,
+      t.timeout === undefined ? "" : "timeout=" + t.timeout + "s",
+    ].filter((s) => s !== "");
+    const opt = opts.length === 0 ? "" : " (" + opts.join(", ") + ")";
+    const note = t.text === "" ? "" : " — " + flat(t.text);
+    return t.id + ": " + timer_when(t) + " | on " + t.device + opt + ": $ " + flat(t.command) + note + tail;
+  }
+  return t.id + ": " + timer_when(t) + ": " + flat(t.text) + tail;
 }

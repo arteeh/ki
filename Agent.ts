@@ -7,7 +7,7 @@ import * as config from "./Config.ts";
 import { err_why } from "./Err.ts";
 import { get } from "./Json.ts";
 
-export type Out = { text: string; fail: boolean; imgs?: Img[]; media?: Media[] };
+export type Out = { text: string; fail: boolean; imgs?: Img[]; media?: Media[]; empty?: boolean };
 
 export type Tool = Spec;
 

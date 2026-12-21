@@ -180,8 +180,14 @@ function schedule_shown(x: Input): Shown {
   if (action === "cancel") {
     return { head: "cancel " + text_of(x.id), blocks: [] };
   }
-  if (action === "add" || (x.action === undefined && (x.at !== undefined || x.cron !== undefined || x.message !== undefined))) {
-    return { head: (x.cron === undefined ? text_of(x.at) : "cron " + text_of(x.cron, "null")) + " " + text_of(x.zone), blocks: text_block(x.message) };
+  if (action === "add" || (x.action === undefined && (x.at !== undefined || x.cron !== undefined || x.message !== undefined || x.command !== undefined || x.to !== undefined))) {
+    const when = (x.cron === undefined ? text_of(x.at) : "cron " + text_of(x.cron, "null")) + " " + text_of(x.zone);
+    const target = typeof x.to === "string" && x.to !== "" ? " -> " + x.to : typeof x.command === "string" && x.command !== "" ? " $ " + x.command.replace(/\s+/g, " ") : "";
+    const blocks: Md.Code[] = [
+      ...(typeof x.command === "string" && x.command !== "" ? [{ $: "Code" as const, k: "command", x: x.command }] : []),
+      ...text_block(x.message),
+    ];
+    return { head: when + target, blocks };
   }
   return input_shown(x);
 }

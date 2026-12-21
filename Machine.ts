@@ -146,7 +146,7 @@ export namespace Machine {
           if (!(Number.isInteger(secs) && secs >= TIMEOUT_MIN)) {
             return { text: "shell's timeout is the seconds to wait for the command, a whole number >= " + TIMEOUT_MIN + " (then it moves to the background). Nothing was run.", fail: true };
           }
-          return await Machine.shell(cwd, String(input.command), secs * 1e3, signal);
+          return await Machine.shell(cwd, String(input.command), secs * 1e3, signal, input.hard === true);
         }
         case "stop_job": {
           return await Machine.stop_job(String(input.id), listed(input.agents).map(String));
@@ -179,12 +179,12 @@ export namespace Machine {
     }
   }
 
-  export async function shell(cwd: string, command: string, ms: number, signal: AbortSignal): Promise<Out> {
+  export async function shell(cwd: string, command: string, ms: number, signal: AbortSignal, hard = false): Promise<Out> {
     Machine.tidy();
-    return Machine.shell_run(cwd, command, ms, signal, performance.now(), !WIN && Machine.scoped());
+    return Machine.shell_run(cwd, command, ms, signal, performance.now(), !WIN && Machine.scoped(), hard);
   }
 
-  export async function shell_run(cwd: string, command: string, ms: number, signal: AbortSignal, start: number, scoped: boolean): Promise<Out> {
+  export async function shell_run(cwd: string, command: string, ms: number, signal: AbortSignal, start: number, scoped: boolean, hard = false): Promise<Out> {
     const agent = path.basename(cwd);
     const mark = crypto.randomUUID();
     const jobs = Machine.jobs_dir();
@@ -224,43 +224,59 @@ export namespace Machine {
     const ended = await Machine.within(read, ms);
     signal.removeEventListener("abort", kill);
     const took = () => (performance.now() - start) / 1000;
+    let timed_out = false;
     if (ended === "late" && !signal.aborted) {
-      const job: Bg = { id: Machine.job_id(jobs), agent, command, since: Date.now() };
-      const file = path.join(jobs, job.id + ".log");
-      try {
-        fs.renameSync(log.file, file);
-        log.file = file;
-      } catch {
-        log.ok = false;
+      if (hard) {
+        timed_out = true;
+        const until = Date.now() + GONE;
+        while (Date.now() <= until && Machine.end_own(group)) {
+          if (await Machine.within(read, 100) !== "late") {
+            break;
+          }
+        }
+        await Machine.within(read, GONE);
+      } else {
+        const job: Bg = { id: Machine.job_id(jobs), agent, command, since: Date.now() };
+        const file = path.join(jobs, job.id + ".log");
+        try {
+          fs.renameSync(log.file, file);
+          log.file = file;
+        } catch {
+          log.ok = false;
+        }
+        const where = "output in " + log.file + (log.ok ? "" : " (in a file of its own: it couldn't be named for the job)");
+        kept = { ...kept, job, named: log.ok };
+        try {
+          Machine.keep(kept);
+        } catch (err) {
+          console.error("ki: job " + job.id + "'s record can't be written (" + err_why(err) + "): a restart of this device loses it");
+        }
+        const t: Tracked = { g: group, job, kept };
+        JOBS.running.set(job.id, job);
+        TRACKED.set(job.id, t);
+        group.busy = false;
+        JOBS.changed();
+        void read.then(() => Machine.job_end(t, out));
+        return { text: Machine.shown(out) + MOVED + Math.round(took()) + " s as job " + job.id + ", pid " + proc.pid + ", " + where + "; it reports back when it ends)", fail: false, empty: out.empty() };
       }
-      const where = "output in " + log.file + (log.ok ? "" : " (in a file of its own: it couldn't be named for the job)");
-      kept = { ...kept, job, named: log.ok };
-      try {
-        Machine.keep(kept);
-      } catch (err) {
-        console.error("ki: job " + job.id + "'s record can't be written (" + err_why(err) + "): a restart of this device loses it");
-      }
-      const t: Tracked = { g: group, job, kept };
-      JOBS.running.set(job.id, job);
-      TRACKED.set(job.id, t);
-      group.busy = false;
-      JOBS.changed();
-      void read.then(() => Machine.job_end(t, out));
-      return { text: Machine.shown(out) + MOVED + Math.round(took()) + " s as job " + job.id + ", pid " + proc.pid + ", " + where + "; it reports back when it ends)", fail: false };
     }
     try {
       if (!WIN) {
-        await proc.exited;
+        if (timed_out) {
+          await Machine.within(proc.exited, GONE);
+        } else {
+          await proc.exited;
+        }
       }
-      if (scoped && !signal.aborted && proc.signalCode === null && proc.exitCode !== 0 && !fs.existsSync(exit) && !fs.existsSync(exit + ".part") && out.text() === "") {
+      if (scoped && !signal.aborted && !timed_out && proc.signalCode === null && proc.exitCode !== 0 && !fs.existsSync(exit) && !fs.existsSync(exit + ".part") && out.text() === "") {
         fs.rmSync(log.file, { force: true });
         group.busy = false;
         Machine.let_go(group);
         SCOPED = null;
         console.error("ki: systemd-run failed (exit " + String(proc.exitCode) + "), retrying shell directly");
-        return await Machine.shell_run(cwd, command, ms, signal, start, false);
+        return await Machine.shell_run(cwd, command, ms, signal, start, false, hard);
       }
-      const code = signal.aborted ? "stopped" : Machine.exit(exit, proc) ?? "ended";
+      const code = signal.aborted ? "stopped" : timed_out ? "timed out" : Machine.exit(exit, proc) ?? "ended";
       let saved: string | null = null;
       if (out.cut()) {
         const kept_log = path.join(jobs, "out-" + mark + ".log");
@@ -275,7 +291,7 @@ export namespace Machine {
         fs.rm(log.file, { force: true }, () => {});
       }
       await Machine.settle(group);
-      return { text: Machine.shown(out) + "(" + code + " in " + took().toFixed(1) + " s" + (saved === null ? "" : "; full output in " + saved) + ")", fail: code !== "exit 0" };
+      return { text: Machine.shown(out) + "(" + code + " in " + took().toFixed(1) + " s" + (saved === null ? "" : "; full output in " + saved) + ")", fail: timed_out || code !== "exit 0", empty: out.empty() };
     } finally {
       group.busy = false;
       if (SHELLS.has(group) && (Machine.held(group) === "none" || (WIN && group.win === null && Machine.gone(group)))) {

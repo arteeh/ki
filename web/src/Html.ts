@@ -341,7 +341,15 @@ export function mcp_html(plugs: View.Plug[]): string[] {
 export function timers_html(timers: Timer.Timer[]): string[] {
   return timers.map((t) => {
     const cancel = `<button class="cancel"${act_html({ $: "Unschedule", id: t.id })}>Cancel</button>`;
-    return `<li data-id="${esc(t.id)}"><span class="when">${esc(Timer.timer_when(t))}</span><span class="text">${esc(t.text)}</span>${cancel}</li>`;
+    const target = t.to !== undefined
+      ? `<span class="target">to ${esc(t.to)}</span>`
+      : t.device !== undefined && t.command !== undefined
+        ? `<span class="target">on ${esc(t.device)}</span><code class="cmd">${esc(t.command)}</code>`
+        : "";
+    const text = t.text === "" ? "" : `<span class="text">${esc(t.text)}</span>`;
+    const status = Timer.timer_status(t);
+    const meta = status === "" ? "" : `<span class="status">${esc(status)}</span>`;
+    return `<li data-id="${esc(t.id)}"><span class="when">${esc(Timer.timer_when(t))}</span>${target}${text}${meta}${cancel}</li>`;
   });
 }
 

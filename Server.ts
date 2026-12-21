@@ -102,6 +102,8 @@ type Doing = {
   held        : Array<() => void> | null;
   after       : Promise<void>;
   bell        : ReturnType<typeof setTimeout> | undefined;
+  running_timers : Set<string>;
+  timer_aborts   : Map<string, AbortController>;
   draft_rev   : number;
   draft_save  : ReturnType<typeof setTimeout> | null;
   recording   : Set<Sock>;
@@ -179,8 +181,10 @@ const SPARE      = 2 ** 30;
 
 const TIMER_TEXT = 200;
 const LAST       = 120;
-const RING       = 60000;
-const WAKE       = 60000;
+const RING          = 60000;
+const WAKE          = 60000;
+const OFFLINE_GRACE = 60000;
+const CMD_TIMEOUT   = 60;
 
 const QUEUED_TEXT = 4000;
 
@@ -291,7 +295,7 @@ namespace Chat {
     const pick = Pick.load(mem.pick, config.OFFER, Pick.default_pick(config.OFFER));
     const chat: Chat = {
       id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", asked: false,
-      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, draft_rev: 0, draft_save: null, recording: new Set(), transcribing: 0, fresh: true, told: false, gist: -1, stopped: false, noted: false, failed_at: null, report_why: null, partial_reply: "",
+      eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, running_timers: new Set(), timer_aborts: new Map(), draft_rev: 0, draft_save: null, recording: new Set(), transcribing: 0, fresh: true, told: false, gist: -1, stopped: false, noted: false, failed_at: null, report_why: null, partial_reply: "",
       talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, turn_tail: false, tail_settle: false, cut: defer ? cut : null, resumed_turn: false,
     };
     const a_row = Team.get(id);
@@ -300,6 +304,7 @@ namespace Chat {
       note    : (text) => Chat.note(chat, text),
       report  : (text) => Chat.report(chat, text, true),
       timed   : () => Chat.timed(chat),
+      cancel  : (id) => Chat.timer_abort(chat, id),
       message : (to, text) => Chat.message(chat, to, text),
       agent   : (args) => Chat.agent_act(chat, args),
       working : () => Chat.working_reports(chat),
@@ -1108,10 +1113,10 @@ namespace Chat {
 
   // another agent's message, as it lands in that one's chat: a turn there,
   // one hop on from this turn's
-  export async function message(chat: Chat, to: string, text: string): Promise<Done> {
+  export async function message(chat: Chat, to: string, text: string, base_hop = chat.mem.hop, origin = chat.mem.origin ?? chat.id): Promise<Done> {
     const name = Chat.name(chat);
     const them = Team.resolve(to, true) ?? Team.by_name(to);
-    const hop = chat.mem.hop + 1;
+    const hop = base_hop + 1;
     if (them === null || them.id === chat.id) {
       const others = Team.active().filter((a) => a.id !== chat.id).map((a) => a.name);
       return { text: (them === null ? "No agent " + to + "." : "That's you.") + " The others: " + (others.join(", ") || "none") + ".", fail: true };
@@ -1132,7 +1137,7 @@ namespace Chat {
       there.mem.report_from = there.mem.count;
       Memory.save(there.mem);
     }
-    const why = await Run.take(there.main, { kind: "work", text: "[" + name + "] " + text, images: [], hop, from: chat.id, origin: chat.mem.origin ?? chat.id });
+    const why = await Run.take(there.main, { kind: "work", text: "[" + name + "] " + text, images: [], hop, from: chat.id, origin });
     if (why !== null) {
       return { text: why, fail: true };
     }
@@ -2336,9 +2341,35 @@ namespace Chat {
     Memory.save_queue(chat.mem);
   }
 
+  export function timer_abort(chat: Chat, id: string): void {
+    const abort = chat.timer_aborts.get(id);
+    if (abort !== undefined) {
+      chat.timer_aborts.delete(id);
+      abort.abort();
+    }
+  }
+
+  export function timers_abort(chat: Chat): void {
+    for (const abort of chat.timer_aborts.values()) {
+      abort.abort();
+    }
+    chat.timer_aborts.clear();
+  }
+
+  export function timer_last(chat: Chat, id: string, last: Timer.TimerLast): void {
+    const idx = chat.mem.timers.findIndex((t) => t.id === id);
+    if (idx < 0) {
+      return;
+    }
+    chat.mem.timers = chat.mem.timers.map((t, k) => (k === idx ? { ...t, last } : t));
+    Memory.save(chat.mem);
+    Chat.change(chat);
+  }
+
   export function timed(chat: Chat, retry = false): void {
     clearTimeout(chat.bell);
-    const first = retry ? Date.now() + RING : Math.min(...chat.mem.timers.map((t) => Date.parse(t.at)));
+    const due = chat.mem.timers.filter((t) => !(t.cron === null && t.pending === true));
+    const first = retry ? Date.now() + RING : Math.min(...due.map((t) => Date.parse(t.at)));
     if (first < Infinity) {
       chat.bell = setTimeout(() => Chat.fire(chat, Date.now()), Math.min(WAKE, Math.max(0, first - Date.now())));
     }
@@ -2349,10 +2380,11 @@ namespace Chat {
     if (Chat.archived(chat)) {
       return;
     }
+    const launches: Array<() => void> = [];
     Chat.hold(chat, () => {
       const mem = chat.mem;
       const at = Math.max(now, Date.now());
-      const dues = mem.timers.filter((t) => Date.parse(t.at) <= at);
+      const dues = mem.timers.filter((t) => !(t.cron === null && t.pending === true) && Date.parse(t.at) <= at);
       try {
         if (dues.length > 0 && Chat.full()) {
           console.error("ki: the schedules wait: " + FULL);
@@ -2360,9 +2392,72 @@ namespace Chat {
         }
         if (dues.length > 0) {
           const act = (t: Timer.Timer) => "timer " + t.id + " " + t.at;
-          const fresh = dues.filter((t) => Owner.act_get(act(t)) === null && !chat.main.queue.some((x) => x.q.act === act(t)));
-          mem.timers = mem.timers.flatMap((t) => (dues.includes(t) ? (Timer.timer_after(t, at) ?? []) : [t]));
-          fresh.forEach((t) => void Run.take(chat.main, { kind: "work", text: Timer.timer_say(t, at), images: [], act: act(t) }));
+          const due_set = new Set(dues);
+          const next_timers: Timer.Timer[] = [];
+          for (const t of mem.timers) {
+            if (!due_set.has(t)) {
+              next_timers.push(t);
+              continue;
+            }
+            const next = Timer.timer_after(t, at);
+            const key = act(t);
+            if (t.device !== undefined && t.command !== undefined) {
+              if (chat.running_timers.has(t.id)) {
+                if (next !== null) {
+                  next_timers.push(next);
+                }
+                continue;
+              }
+              if (!Tools.live(chat.tools.devices.get(t.device))) {
+                const offline = t.offline ?? "fail";
+                if (offline === "skip") {
+                  const last: Timer.TimerLast = { at: new Date(at).toISOString(), ok: true, woke: false, note: "offline (skipped)" };
+                  if (next !== null) {
+                    next_timers.push({ ...next, last });
+                  }
+                  continue;
+                }
+                if (offline === "defer") {
+                  next_timers.push(next === null ? { ...t, pending: true } : { ...next, pending: true });
+                  continue;
+                }
+                if (next !== null) {
+                  next_timers.push(next);
+                }
+                if (Owner.act_get(key) === null) {
+                  Owner.act_put(key, {});
+                  launches.push(() => void Chat.fire_cmd(chat, t, true));
+                }
+                continue;
+              }
+              if (next !== null) {
+                const { pending: _, ...clean } = next;
+                next_timers.push(clean);
+              }
+              if (Owner.act_get(key) === null) {
+                Owner.act_put(key, {});
+                launches.push(() => void Chat.fire_cmd(chat, t, false));
+              }
+              continue;
+            }
+            if (t.to !== undefined) {
+              if (next !== null) {
+                next_timers.push(next);
+              }
+              if (!chat.running_timers.has(t.id) && Owner.act_get(key) === null) {
+                Owner.act_put(key, {});
+                launches.push(() => void Chat.fire_to(chat, t));
+              }
+              continue;
+            }
+            if (next !== null) {
+              next_timers.push(next);
+            }
+            if (Owner.act_get(key) === null && !chat.main.queue.some((x) => x.q.act === key)) {
+              void Run.take(chat.main, { kind: "work", text: Timer.timer_say(t, at), images: [], act: key });
+            }
+          }
+          mem.timers = next_timers;
           mem.queue = chat.main.queue.map((x) => x.q);
           Memory.save_queue(mem);
           Memory.save(mem);
@@ -2373,6 +2468,103 @@ namespace Chat {
         Chat.timed(chat, true);
       }
     });
+    launches.forEach((fn) => fn());
+  }
+
+  export function fire_pending(chat: Chat, device: string): void {
+    if (Chat.archived(chat) || chat.cut !== null) {
+      return;
+    }
+    const ready = chat.mem.timers.filter((t) => t.device === device && t.command !== undefined && t.pending === true && !chat.running_timers.has(t.id));
+    if (ready.length === 0) {
+      return;
+    }
+    const ready_set = new Set(ready);
+    chat.mem.timers = chat.mem.timers.flatMap((t) => {
+      if (!ready_set.has(t)) {
+        return [t];
+      }
+      if (t.cron === null) {
+        return [];
+      }
+      const { pending: _, ...clean } = t;
+      return [clean];
+    });
+    Memory.save(chat.mem);
+    Chat.timed(chat);
+    ready.forEach((t) => void Chat.fire_cmd(chat, t, false));
+  }
+
+  export async function fire_to(chat: Chat, t: Timer.Timer): Promise<void> {
+    const target = t.to ?? "";
+    chat.running_timers.add(t.id);
+    try {
+      const out = await Chat.message(chat, target, t.text, 0, chat.id);
+      if (Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
+        return;
+      }
+      const last: Timer.TimerLast = { at: new Date().toISOString(), ok: !out.fail, woke: out.fail, ...(out.fail ? { note: out.text.slice(0, 120) } : {}) };
+      Chat.timer_last(chat, t.id, last);
+      if (out.fail) {
+        void Run.take(chat.main, { kind: "work", text: "[Timer " + t.id + "] to " + target + " (failed)\n" + out.text, images: [] });
+      }
+    } finally {
+      chat.running_timers.delete(t.id);
+    }
+  }
+
+  export async function fire_cmd(chat: Chat, t: Timer.Timer, grace: boolean): Promise<void> {
+    const device = t.device ?? "";
+    const command = t.command ?? "";
+    const when = t.when ?? "fail";
+    const secs = t.timeout ?? CMD_TIMEOUT;
+    const abort = new AbortController();
+    chat.running_timers.add(t.id);
+    chat.timer_aborts.set(t.id, abort);
+    const start = performance.now();
+    const elapsed = () => ((performance.now() - start) / 1000).toFixed(1) + " s";
+    const format = (status: string, body: string) => {
+      const head = "[Timer " + t.id + "] on " + device + " (" + status + ", " + elapsed() + ")";
+      const note = t.text === "" ? "" : "\n" + t.text;
+      const out = body === "" ? "" : "\n" + body;
+      return head + note + "\n\n$ " + command + out;
+    };
+    try {
+      if (grace && !Tools.live(chat.tools.devices.get(device))) {
+        const ok = await Main.wait_device(device, OFFLINE_GRACE, abort.signal);
+        if (abort.signal.aborted || Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
+          return;
+        }
+        if (!ok && !Tools.live(chat.tools.devices.get(device))) {
+          Chat.timer_last(chat, t.id, { at: new Date().toISOString(), ok: false, woke: true, note: "offline" });
+          void Run.take(chat.main, { kind: "work", text: format("offline", "Device " + device + " is offline."), images: [] });
+          return;
+        }
+      }
+      if (abort.signal.aborted || Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
+        return;
+      }
+      const out = await Tools.job(chat.tools, device, { name: "shell", input: { command, timeout: secs, hard: true }, cwd: chat.who }, abort.signal, crypto.randomUUID());
+      if (abort.signal.aborted || Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
+        return;
+      }
+      const m = /\((exit \d+|timed out|killed by [A-Z0-9]+|stopped|ended) in [0-9.]+ s(?:; (full output in .+))?\)$/.exec(out.text);
+      const status = m !== null ? m[1] : out.fail ? "error" : "exit 0";
+      const raw_body = m !== null ? out.text.slice(0, m.index).trimEnd() : out.text.trimEnd();
+      const body = m?.[2] === undefined ? raw_body : (raw_body === "" ? "" : raw_body + "\n") + "(" + m[2] + ")";
+      const has_output = out.empty === undefined ? raw_body.trim() !== "" : !out.empty;
+      const woke = out.fail || (when === "output" && has_output);
+      const note = out.fail ? status : woke ? "output" : undefined;
+      Chat.timer_last(chat, t.id, { at: new Date().toISOString(), ok: !out.fail, woke, ...(note === undefined ? {} : { note }) });
+      if (woke) {
+        void Run.take(chat.main, { kind: "work", text: format(status, body), images: [] });
+      }
+    } finally {
+      chat.running_timers.delete(t.id);
+      if (chat.timer_aborts.get(t.id) === abort) {
+        chat.timer_aborts.delete(t.id);
+      }
+    }
   }
 
   export function full(): boolean {
@@ -2430,7 +2622,8 @@ namespace Chat {
     const batch = chat.batch;
     const why = chat.mem.hold[1];
     const importing = batch && { done: batch.all - Chat.time(batch), total: batch.all, why, msgs: batch.micros[0]?.length ?? 0, open: batch.open };
-    const timers = chat.mem.timers.map((t) => ({ ...t, text: t.text.length > TIMER_TEXT ? t.text.slice(0, TIMER_TEXT) + "…" : t.text }));
+    const cut_text = (text: string) => (text.length > TIMER_TEXT ? text.slice(0, TIMER_TEXT) + "…" : text);
+    const timers = chat.mem.timers.map((t) => ({ ...t, text: cut_text(t.text), ...(t.command === undefined ? {} : { command: cut_text(t.command) }) }));
     const off = Tools.off(chat.tools);
     const mcp = [...chat.tools.mcp.all.keys()].map((name) => ({ name, on: !off.includes(name) }));
     const talk = Chat.meter(chat);
@@ -2708,7 +2901,7 @@ namespace Chat {
         return device === "" ? { error: "Only a device reports jobs." } : Chat.job_done(chat, String(msg.id), typeof msg.agent === "string" ? msg.agent : chat.who, String(msg.text));
       }
       case "unschedule": {
-        Tools.unschedule({ mem: chat.mem, timed: () => Chat.timed(chat) }, String(msg.id));
+        Tools.unschedule({ mem: chat.mem, timed: () => Chat.timed(chat), cancel: (id) => Chat.timer_abort(chat, id) }, String(msg.id));
         return {};
       }
       case "talk": {
@@ -3091,6 +3284,7 @@ namespace Main {
   export const chats = new Map<string, Chat>();
   export const socks = new Set<Sock>();
   export const openings = new Map<string, OpeningSeed>();
+  const device_waiters = new Map<string, Set<() => void>>();
   export let tools: Tools;
   export let server: Bun.Server<Sock["data"]>;
   export let resuming: Promise<void> | null = null;
@@ -3157,7 +3351,49 @@ namespace Main {
     Main.save_devices(names);
   }
 
+  export function wait_device(device: string, ms: number, signal: AbortSignal): Promise<boolean> {
+    if (Tools.live(Main.tools.devices.get(device))) {
+      return Promise.resolve(true);
+    }
+    if (signal.aborted) {
+      return Promise.resolve(false);
+    }
+    return new Promise((ok) => {
+      let set = device_waiters.get(device);
+      if (set === undefined) {
+        set = new Set();
+        device_waiters.set(device, set);
+      }
+      const finish = (live: boolean) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", on_abort);
+        set.delete(on_live);
+        if (set.size === 0) {
+          device_waiters.delete(device);
+        }
+        ok(live);
+      };
+      const on_live = () => finish(true);
+      const on_abort = () => finish(false);
+      const timer = setTimeout(() => finish(Tools.live(Main.tools.devices.get(device))), ms);
+      set.add(on_live);
+      signal.addEventListener("abort", on_abort, { once: true });
+    });
+  }
+
+  export function device_online(device: string): void {
+    const waiters = device_waiters.get(device);
+    if (waiters !== undefined) {
+      device_waiters.delete(device);
+      waiters.forEach((fn) => fn());
+    }
+    for (const chat of [...Main.chats.values()]) {
+      Chat.fire_pending(chat, device);
+    }
+  }
+
   export function resume_chats(): void {
+    const live = Tools.live_devices(Main.tools);
     for (const chat of [...Main.chats.values()]) {
       const cut = chat.cut;
       if (cut === null) {
@@ -3166,6 +3402,7 @@ namespace Main {
       chat.cut = null;
       Main.event("resuming the chat", () => {
         Chat.timed(chat);
+        live.forEach((device) => Chat.fire_pending(chat, device));
         Chat.resume(chat, cut);
         Chat.change(chat);
       });
@@ -3463,10 +3700,12 @@ namespace Main {
       return { error: err };
     }
     if (on) {
+      Chat.timers_abort(chat);
       Agy.drop_chat(chat.id);
     } else if (chat.cut === null) {
       Chat.resume_main(chat, chat.mem.held.splice(0));
       Chat.timed(chat);
+      Tools.live_devices(Main.tools).forEach((device) => Chat.fire_pending(chat, device));
     }
     Main.chats.forEach((c) => Chat.change(c));
     Main.team_soon();
@@ -3480,6 +3719,7 @@ namespace Main {
 
   export async function prune_chat(chat: Chat): Promise<void> {
     Chat.stop(chat, null);
+    Chat.timers_abort(chat);
     Agy.drop_chat(chat.id);
     clearTimeout(chat.bell);
     if (chat.draft_save !== null) {
@@ -3892,6 +4132,7 @@ namespace Main {
       note    : (text) => Chat.note(Main.first(), text),
       change  : () => Main.chats.forEach((chat) => Chat.change(chat)),
       devices : (names) => Main.devices_changed(names),
+      online  : (device) => Main.device_online(device),
       off     : () => config.MCP_OFF,
     });
 
