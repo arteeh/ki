@@ -688,7 +688,7 @@ export namespace Machine {
     }
     const job = Win.open(mark);
     const fd = fs.openSync(log, "a");
-    let code = 1;
+    let code: number;
     try {
       const env = { ...process.env };
       delete env.KI_RELAY;

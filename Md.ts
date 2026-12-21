@@ -40,7 +40,7 @@ const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const TASK  = /^\[([ xX])\](?=[ \t]|$)[ \t]?/;
 const PUNCT = /[\p{P}\p{S}]/u;
 const AUTO  = /<((?:https?:\/\/|mailto:)[^\s<>]*)>/iy;
-const MAIL  = /<([A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/y;
+const MAIL  = /<([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/y;
 const BARE  = /https?:\/\/|www\./iy;
 const LOCAL = /[A-Za-z0-9._+-]/;
 const EMAIL = /[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+/y;
@@ -327,7 +327,7 @@ function link_ref(s: string, i: number, from: number): { k: string; t: string; e
   if (DEFS.size === 0) {
     return null;
   }
-  const full = s[i] === "[" ? /^\[((?:[^\[\]\\]|\\.){0,999})\]/.exec(s.slice(i, i + 2000)) : null;
+  const full = s[i] === "[" ? /^\[((?:[^[\]\\]|\\.){0,999})\]/.exec(s.slice(i, i + 2000)) : null;
   if ((full === null || full[1] === "") && i - 1 - from > 999) {
     return null;
   }
@@ -420,7 +420,7 @@ function link_tail(s: string, i: number, unshut: Map<string, number>): { k: stri
     }
   };
   skip();
-  let k = "";
+  let k: string;
   if (s[j] === "<") {
     let e = j + 1;
     for (; e < s.length && s[e] !== ">" && s[e] !== "<" && s[e] !== "\n"; e++) {
@@ -483,7 +483,7 @@ function title_end(s: string, j: number, q: string, unshut: Map<string, number>)
 }
 
 function link_safe(k: string): boolean {
-  return /^(?:https?:\/\/|mailto:)[^\s\x00-\x1f]*$/i.test(k) || /^\/(?![\/\\])[^\s\x00-\x1f]*$/.test(k) || k === "/";
+  return /^(?:https?:\/\/|mailto:)[^\s\x00-\x1f]*$/i.test(k) || /^\/(?![/\\])[^\s\x00-\x1f]*$/.test(k) || k === "/";
 }
 
 // a bare url at i: to a space, a control character or <, its end's
@@ -701,7 +701,7 @@ function def_at(lines: string[], i: number): { label: string; k: string; t: stri
   if (ch() === "\n" && down()) {
     blanks();
   }
-  let k = "";
+  let k: string;
   const from = c;
   if (ch() === "<") {
     for (c++; ch() !== ">"; c++) {

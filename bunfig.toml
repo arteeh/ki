@@ -1,0 +1,14 @@
+[lint]
+typeAware = true
+typeCheck = true
+ignorePatterns = ["web/app.js", "web/model.js", "CodexTypes.ts"]
+
+[lint.rules]
+"@typescript-eslint/no-namespace" = "off"
+"no-empty" = "off"
+"no-control-regex" = "off"
+"@typescript-eslint/no-non-null-assertion" = "error"
+"@typescript-eslint/no-deprecated" = ["error", { allow = [{ from = "lib", name = "keyCode" }, { from = "lib", name = "caretRangeFromPoint" }] }]
+"@typescript-eslint/restrict-plus-operands" = ["error", { allowNumberAndString = true }]
+"@typescript-eslint/restrict-template-expressions" = ["error", { allowNumber = true }]
+"@typescript-eslint/no-unused-vars" = ["error", { argsIgnorePattern = "^_", ignoreRestSiblings = true }]

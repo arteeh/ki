@@ -501,7 +501,7 @@ async function model(req: Request, vendor: Vendor, url: URL): Promise<Response> 
   // Codex sends its requests zstd-compressed
   const bytes = new Uint8Array(await req.arrayBuffer());
   const raw = new TextDecoder().decode(req.headers.get("content-encoding") === "zstd" ? Bun.zstdDecompressSync(bytes) : bytes);
-  let body: unknown = {};
+  let body: unknown;
   try {
     body = JSON.parse(raw);
   } catch {

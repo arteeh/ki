@@ -3296,7 +3296,7 @@ namespace Main {
   }
 
   export function heard(sock: Sock, text: string): void {
-    let msg: Record<string, unknown> = {};
+    let msg: Record<string, unknown>;
     try {
       const got: unknown = JSON.parse(text);
       msg = rec(got) ? got : {};

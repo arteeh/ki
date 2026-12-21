@@ -119,7 +119,7 @@ export namespace ClaudeSub {
       const run = Bun.spawn([bin, "auth", "status"], { env: ClaudeSub.env(), stdio: ["ignore", "pipe", "inherit"] });
       const out = await new Response(run.stdout).text();
       await run.exited;
-      let st: unknown = null;
+      let st: unknown;
       try {
         st = JSON.parse(out);
       } catch {

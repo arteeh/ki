@@ -1,4 +1,4 @@
-// Files Server.ts imports, typed for tsc: as files (Bun gives their
+// Files Server.ts imports, typed for bun check: as files (Bun gives their
 // paths) the app's page, script, styles, icons, manifest, service worker
 // and installer; as text, the chat's first message and the release key.
 // (Bun's own types take any .html for an HTML bundle; with { type: "file" }

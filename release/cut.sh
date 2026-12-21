@@ -11,7 +11,7 @@
 #     so nothing installs it but its own install line and an older beta's
 #     `ki update`.
 #   1. checks: worktree clean; to publish, = origin/main (origin/beta) and tag $VER unused
-#   2. `bun install --frozen-lockfile` then `bun run check` (tsc, eslint, knip) if package.json has a check
+#   2. `bun install --frozen-lockfile` then `bun run check` (bun check, bun lint, knip) if package.json has a check
 #      script, else strict tsc (no errors beyond base's)
 #   3. builds 6 targets into work-release/a$N/b$N, checks the linux-x64
 #      binary says "ki $VER", writes dist/: archives (tar.gz; zip for

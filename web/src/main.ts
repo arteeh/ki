@@ -483,7 +483,7 @@ function copy_save_chat(agent: string, page: View.View["page"], measure: boolean
   let from = top === undefined ? ids.at(-COPY_PARTS) ?? ids[0] : top === rows[0] ? ids[0] : Number(top.dataset.a);
   const key = COPY + shown;
   let msgs: View.Server[] = [];
-  let said = "";
+  let said: string;
   for (;;) {
     msgs = page === null ? View.view_copy(v, from, agent) : View.view_page_copy(page, from, v.thinking !== false, v.dims, agent);
     said = JSON.stringify(msgs);
@@ -859,7 +859,7 @@ function chat(): void {
     attach([...(file.files ?? [])]);
     file.value = "";
   };
-  onpopstate = popped;
+  window.onpopstate = popped;
   document.addEventListener("contextmenu", (ev) => {
     if (TOUCH.matches && ev.target instanceof Element && ev.target.closest("[data-go]") !== null) {
       ev.preventDefault();

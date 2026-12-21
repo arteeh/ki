@@ -129,7 +129,7 @@ export namespace Team {
   }
 
   export function new_id(): string {
-    let id = "";
+    let id: string;
     do {
       id = "a" + Math.random().toString(36).slice(2, 9);
     } while (Team.get(id) !== null);

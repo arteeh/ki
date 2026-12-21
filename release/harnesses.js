@@ -129,22 +129,17 @@ async function agy() {
     const got = new Uint8Array(await body.arrayBuffer());
     if (crypto.createHash("sha512").update(got).digest("hex") !== m.sha512) throw new Error(m.url + " doesn't match the sha512 in Google's manifest");
     const sha256 = crypto.createHash("sha256").update(got).digest("hex");
-    files[key] = [{ url: m.url, sha256, sha512: m.sha512, out: m.url.endsWith(".tar.gz") ? agy_out(got) : sha256 }];
+    files[key] = [{ url: m.url, sha256, sha512: m.sha512, out: m.url.endsWith(".tar.gz") ? await agy_out(got) : sha256 }];
   }
   return { version, files };
 }
 
 // the program in an Antigravity CLI tar.gz (Harness.ts unpacks the same)
-function agy_out(tgz) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ki-agy-"));
-  try {
-    fs.writeFileSync(path.join(tmp, "cli.tar.gz"), tgz);
-    const tar = Bun.spawnSync(["tar", "-xzf", path.join(tmp, "cli.tar.gz"), "-C", tmp, "antigravity"]);
-    if (tar.exitCode !== 0) throw new Error("tar: " + tar.stderr.toString());
-    return crypto.createHash("sha256").update(fs.readFileSync(path.join(tmp, "antigravity"))).digest("hex");
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+async function agy_out(tgz) {
+  const files = await new Bun.Archive(tgz).files("antigravity");
+  const entry = files.get("antigravity") ?? files.get("./antigravity");
+  if (entry === undefined) throw new Error("archive has no antigravity");
+  return crypto.createHash("sha256").update(await entry.bytes()).digest("hex");
 }
 
 // what checks Codex's sigstore bundles: Sigstore's public Fulcio CA and

@@ -118,7 +118,6 @@ function map_to_json(map: Map<string, string>): string {
 function with_profiles_lock<T>(fn: () => T): T {
   fs.mkdirSync(DIR, { recursive: true });
   const deadline = Date.now() + PROFILES_LOCK_WAIT;
-  let locked = false;
   for (;;) {
     try {
       const fd = fs.openSync(PROFILES_LOCK, "wx", 0o600);
@@ -127,7 +126,6 @@ function with_profiles_lock<T>(fn: () => T): T {
       } finally {
         fs.closeSync(fd);
       }
-      locked = true;
       break;
     } catch (err) {
       if (err_code(err) !== "EEXIST") {
@@ -139,7 +137,7 @@ function with_profiles_lock<T>(fn: () => T): T {
         continue;
       }
       if (Date.now() >= deadline) {
-        throw new Error("config: timed out waiting for profile migration lock " + PROFILES_LOCK);
+        throw new Error("config: timed out waiting for profile migration lock " + PROFILES_LOCK, { cause: err });
       }
       Bun.sleepSync(15 + (crypto.randomBytes(1)[0] % 25));
     }
@@ -147,9 +145,7 @@ function with_profiles_lock<T>(fn: () => T): T {
   try {
     return fn();
   } finally {
-    if (locked) {
-      fs.rmSync(PROFILES_LOCK, { force: true });
-    }
+    fs.rmSync(PROFILES_LOCK, { force: true });
   }
 }
 
@@ -161,13 +157,13 @@ function read_profiles_journal(): Map<string, string> | null {
     if (err_code(err) === "ENOENT") {
       return null;
     }
-    throw new Error("config: " + path.basename(PROFILES_MIGRATE) + " can't be read (" + (err_code(err) ?? String(err)) + ")");
+    throw new Error("config: " + path.basename(PROFILES_MIGRATE) + " can't be read (" + (err_code(err) ?? String(err)) + ")", { cause: err });
   }
   let raw: unknown;
   try {
     raw = JSON.parse(text) as unknown;
   } catch (err) {
-    throw new Error("config: corrupt profile migration journal " + PROFILES_MIGRATE + " (" + err_why(err) + ")");
+    throw new Error("config: corrupt profile migration journal " + PROFILES_MIGRATE + " (" + err_why(err) + ")", { cause: err });
   }
   if (!rec(raw)) {
     throw new Error("config: corrupt profile migration journal " + PROFILES_MIGRATE + " (expected JSON object)");
@@ -585,18 +581,24 @@ function config_text(file: string): string | null {
     if (err_code(err) === "ENOENT") {
       return null;
     }
-    throw new Error("config: " + path.basename(file) + " can't be read (" + (err_code(err) ?? String(err)) + ")");
+    throw new Error("config: " + path.basename(file) + " can't be read (" + (err_code(err) ?? String(err)) + ")", { cause: err });
   }
 }
 
 // a file's JSON, of its text; an Error names the file (keys.json's,
 // nothing more: a parser's message may quote what it read)
 function config_json(file: string, text: string): unknown {
+  if (file === KEYS_PATH) {
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new Error("config: " + path.basename(file) + " is no JSON");
+    }
+  }
   try {
     return JSON.parse(text) as unknown;
   } catch (err) {
-    const why = file === KEYS_PATH ? "" : " (" + err_why(err) + ")";
-    throw new Error("config: " + path.basename(file) + " is no JSON" + why);
+    throw new Error("config: " + path.basename(file) + " is no JSON (" + err_why(err) + ")", { cause: err });
   }
 }
 

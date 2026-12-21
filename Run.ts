@@ -100,7 +100,7 @@ export namespace Run {
     const kind = run.kind;
     run.busy = true;
     run.halt = new AbortController();
-    let again = false;
+    let again: boolean;
     try {
       kind.begin(run);
       await Run.logs(run);

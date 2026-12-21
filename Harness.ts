@@ -222,7 +222,7 @@ export namespace Harness {
           throw new Error("Refused " + title + " from " + host + ": " + refused + ". Nothing was installed.");
         }
         if (member !== undefined) {
-          Harness.untar(got_to, member, to);
+          await Harness.untar(got_to, member, to);
         }
         const out = member === undefined ? got.out : await Harness.sha256(to);
         if (out !== file.out) {
@@ -349,12 +349,16 @@ export namespace Harness {
     }
   }
 
-  export function untar(archive: string, member: string, to: string): void {
-    const tar = Bun.spawnSync(["tar", "-xzf", archive, "-C", path.dirname(archive), member], { stderr: "pipe" });
-    if (tar.exitCode !== 0) {
-      throw new Error("tar couldn't unpack " + member + ": " + tar.stderr.toString().trim());
+  export async function untar(archive: string, member: string, to: string): Promise<void> {
+    const files = await new Bun.Archive(Bun.file(archive)).files(member);
+    const entry = files.get(member) ?? files.get("./" + member);
+    if (entry === undefined) {
+      throw new Error("archive has no " + member);
     }
-    fs.renameSync(path.join(path.dirname(archive), member), to);
+    await Bun.write(to, entry);
+    if (!WIN) {
+      fs.chmodSync(to, 0o755);
+    }
     fs.rmSync(archive, { force: true });
   }
 

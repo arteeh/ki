@@ -12,4 +12,4 @@ function run(cmd: string[]): void {
 }
 
 run(["bun", "run", "web"]);
-run(["bun", "build", "--compile", "--target=" + target, "Cli.ts", "--outfile", out]);
+run(["bun", "build", "--compile", "--minify", "--trim", "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", "--target=" + target, "Cli.ts", "--outfile", out]);

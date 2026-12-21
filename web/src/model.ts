@@ -273,7 +273,7 @@ function freeze(viewer: Viewer): void {
     pos: gpu.camera.position.clone(),
     target: gpu.controls.target.clone(),
   };
-  let snap = "";
+  let snap: string;
   try {
     gpu.controls.update();
     gpu.renderer.render(gpu.scene, gpu.camera);

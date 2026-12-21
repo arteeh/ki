@@ -486,14 +486,14 @@ async function end_earlier_supervisors(part: Part): Promise<void> {
 }
 
 async function run_restarting(part: Part, args: string[], file: string, log: (line: string) => void, run: Supervised): Promise<number> {
-  let [tries, code] = [0, 0];
+  let tries = 0;
   while (true) {
     const began = Date.now();
     const env = { ...process.env, KI_SERVICE: part, KI_SUPERVISOR: String(process.pid) };
     const child = (run.child = Bun.spawn([...command(), part, ...args], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true }));
     fs.writeFileSync(file, process.pid + " " + child.pid + "\n");
     await Promise.all([lines(child.stdout, log), lines(child.stderr, log), child.exited]);
-    code = child.exitCode ?? 1;
+    const code = child.exitCode ?? 1;
     log("ki " + part + " ended (exit " + code + ")");
     tries = Date.now() - began > RAN ? 1 : tries + 1;
     if (code === 0 || run.stopping || tries > RESTARTS) {

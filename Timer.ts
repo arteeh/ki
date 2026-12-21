@@ -1,26 +1,13 @@
+import { err_why } from "./Err.ts";
 import { text_of } from "./Json.ts";
 
 export type Timer = { id: string; text: string; at: string; cron: string | null; zone: string };
 
-type Cron = { sets: Array<Set<number>>; day: boolean; week: boolean };
+type Wall = { y: number; mo: number; d: number; h: number; mi: number };
 
-type Wall = { y: number; mo: number; d: number; h: number; mi: number; wd: number };
-
-const LATE  = 60000;
-
-const AHEAD = 8 * 366;
+const LATE = 60000;
 
 const MINUTE = 60000;
-
-const FIELDS: Array<[number, number, string[]]> = [
-  [0, 59, []],
-  [0, 23, []],
-  [1, 31, []],
-  [1, 12, ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]],
-  [0, 7, ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]],
-];
-
-const DAYS: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 const CLOCKS = new Map<string, Intl.DateTimeFormat>();
 
@@ -30,7 +17,7 @@ function clock(zone: string): Intl.DateTimeFormat | null {
     return had;
   }
   try {
-    const fields = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", weekday: "short" } as const;
+    const fields = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" } as const;
     const made = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", ...fields });
     CLOCKS.set(zone, made);
     return made;
@@ -49,7 +36,7 @@ function wall(ms: number, zone: string): Wall {
     throw new Error("no time zone " + zone);
   }
   const parts = Object.fromEntries(c.formatToParts(ms).map((p) => [p.type, p.value]));
-  return { y: Number(parts.year), mo: Number(parts.month), d: Number(parts.day), h: Number(parts.hour) % 24, mi: Number(parts.minute), wd: DAYS[parts.weekday] };
+  return { y: Number(parts.year), mo: Number(parts.month), d: Number(parts.day), h: Number(parts.hour) % 24, mi: Number(parts.minute) };
 }
 
 function wall_key(w: Wall): number {
@@ -62,82 +49,16 @@ function wall_show(ms: number, zone: string): string {
   return w.y + "-" + two(w.mo) + "-" + two(w.d) + " " + two(w.h) + ":" + two(w.mi);
 }
 
-function wall_time(w: Omit<Wall, "wd">, zone: string): number | null {
-  return wall_times(w, zone)[0] ?? null;
-}
-
-function wall_times(w: Omit<Wall, "wd">, zone: string): number[] {
+function wall_time(w: Wall, zone: string): number | null {
   const want = Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi);
-  const key = wall_key({ ...w, wd: 0 });
+  const key = wall_key(w);
   const off = (ms: number) => {
     const at = wall(ms, zone);
     return Date.UTC(at.y, at.mo - 1, at.d, at.h, at.mi) - Math.floor(ms / MINUTE) * MINUTE;
   };
   const offs = new Set([-26, -14, 0, 14, 26].map((h) => off(want + h * 3600e3)));
   const times = [...offs].map((o) => want - o).filter((ms) => wall_key(wall(ms, zone)) === key);
-  return [...new Set(times)].sort((a, b) => a - b);
-}
-
-function cron_read(expr: string): Cron | string {
-  const fields = expr.trim().toLowerCase().split(/\s+/);
-  if (fields.length !== 5) {
-    return "A cron has five fields (minute hour day month weekday), not " + fields.length + ".";
-  }
-  const sets: Array<Set<number>> = [];
-  for (const [k, field] of fields.entries()) {
-    const set = field_read(field, FIELDS[k]);
-    if (typeof set === "string") {
-      return set;
-    }
-    sets.push(set);
-  }
-  if (sets[4].delete(7)) {
-    sets[4].add(0);
-  }
-  return { sets, day: !fields[2].startsWith("*"), week: !fields[4].startsWith("*") };
-}
-
-function field_read(field: string, [lo, hi, names]: [number, number, string[]]): Set<number> | string {
-  const set = new Set<number>();
-  const num = (s: string) => (names.includes(s) ? names.indexOf(s) + lo : /^\d+$/.test(s) ? Number(s) : NaN);
-  for (const item of field.split(",")) {
-    const m = /^(\*|([a-z0-9]+)(?:-([a-z0-9]+))?)(?:\/(\d+))?$/.exec(item);
-    const [a, b] = m === null ? [NaN, NaN] : m[1] === "*" ? [lo, hi] : [num(m[2]), m[3] === undefined ? (m[4] === undefined ? num(m[2]) : hi) : num(m[3])];
-    const step = Number(m?.[4] ?? 1);
-    if (!(a >= lo && b <= hi && a <= b && step >= 1)) {
-      return "No cron field " + JSON.stringify(field) + ": its values go from " + lo + " to " + hi + ".";
-    }
-    for (let n = a; n <= b; n += step) {
-      set.add(n);
-    }
-  }
-  return set;
-}
-
-function cron_day(c: Cron, w: Wall): boolean {
-  const [day, week] = [c.sets[2].has(w.d), c.sets[4].has(w.wd)];
-  return c.sets[3].has(w.mo) && (c.day && c.week ? day || week : day && week);
-}
-
-function cron_next(c: Cron, zone: string, after: number): number | null {
-  const w = wall(after, zone);
-  const [hours, minutes] = [c.sets[1], c.sets[0]].map((set) => [...set].sort((a, b) => a - b));
-  for (let k = 0; k <= AHEAD; k++) {
-    const date = new Date(Date.UTC(w.y, w.mo - 1, w.d + k));
-    const day = { y: date.getUTCFullYear(), mo: date.getUTCMonth() + 1, d: date.getUTCDate() };
-    if (!cron_day(c, { ...day, h: 0, mi: 0, wd: date.getUTCDay() })) {
-      continue;
-    }
-    for (const h of hours) {
-      for (const mi of minutes) {
-        const first = wall_times({ ...day, h, mi }, zone)[0];
-        if (first !== undefined && first > after) {
-          return first;
-        }
-      }
-    }
-  }
-  return null;
+  return [...new Set(times)].sort((a, b) => a - b)[0] ?? null;
 }
 
 function at_read(text: string, zone: string): number | string {
@@ -154,6 +75,14 @@ function at_read(text: string, zone: string): number | string {
   return ms ?? text + " doesn't exist in " + zone + ": a daylight-saving change skips it.";
 }
 
+function cron_next(expr: string, zone: string, after: number): number | null | string {
+  try {
+    return Bun.cron.parse(expr, after, { tz: zone })?.getTime() ?? null;
+  } catch (err) {
+    return err_why(err);
+  }
+}
+
 export function timer_new(args: { message?: unknown; at?: unknown; cron?: unknown; zone?: unknown }, now: number): Timer | string {
   const text = text_of(args.message).trim();
   const zone = text_of(args.zone);
@@ -167,11 +96,7 @@ export function timer_new(args: { message?: unknown; at?: unknown; cron?: unknow
   if ((at === null) === (cron === null)) {
     return "Give either at (once) or cron (again and again), not both or neither.";
   }
-  const read = cron === null ? null : cron_read(cron);
-  if (typeof read === "string") {
-    return read;
-  }
-  const ms = read !== null ? cron_next(read, zone, now) : at !== null ? at_read(at, zone) : null;
+  const ms = cron !== null ? cron_next(cron, zone, now) : at !== null ? at_read(at, zone) : null;
   if (typeof ms === "string") {
     return ms;
   }
@@ -186,9 +111,8 @@ export function timer_new(args: { message?: unknown; at?: unknown; cron?: unknow
 }
 
 export function timer_after(t: Timer, now: number): Timer | null {
-  const read = t.cron === null ? null : cron_read(t.cron);
-  const next = read === null || typeof read === "string" ? null : cron_next(read, t.zone, now);
-  return next === null ? null : { ...t, at: new Date(next).toISOString() };
+  const next = t.cron === null ? null : cron_next(t.cron, t.zone, now);
+  return typeof next === "number" ? { ...t, at: new Date(next).toISOString() } : null;
 }
 
 export function timer_say(t: Timer, now: number): string {

@@ -139,7 +139,7 @@ const ISO = "\\d{4}-\\d\\d-\\d\\dT[\\d:.]+(?:Z|[+-]\\d\\d:?\\d\\d)?";
 const QUOTA_PREFIX = new RegExp("^⚠[\\uFE0E\\uFE0F]?" + WS + "+");
 const QUOTA_NOUN = "(?:quota(?:" + WS + "+limit)?|(?:usage|rate|request|api|plan|subscription|account|model|daily|weekly|hourly|monthly|third[ \\t\\u00A0-]+party)[ \\t\\u00A0_-]+limit)";
 const QUOTA_END = "(?:(?:" + WS + "+(?:has" + WS + "+been|is|was))?" + WS + "+(?:reached|exceeded|exhausted)(?:" + WS + "+for" + WS + "+[^:\"'\\u201C\\u201D\\u2018\\u2019,;!?()\\[\\]]{1,60})?)";
-const QUOTA_HEAD_BAD = /^(?:["'\u201C\u201D\u2018\u2019(\[]|(?:if|when|whenever|unless|once|before|after|while|suppose|assuming|the[ \t\u00A0]+user|a[ \t\u00A0]+user|users?|someone|we|they|he|she)\b)/i;
+const QUOTA_HEAD_BAD = /^(?:["'\u201C\u201D\u2018\u2019([]|(?:if|when|whenever|unless|once|before|after|while|suppose|assuming|the[ \t\u00A0]+user|a[ \t\u00A0]+user|users?|someone|we|they|he|she)\b)/i;
 const QUOTA_FIRST = new RegExp(
   "^(?:"
   + "[^:\"'\\u201C\\u201D\\u2018\\u2019,;!?()\\[\\]]{0,100}\\b" + QUOTA_NOUN + QUOTA_END
