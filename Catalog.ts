@@ -117,8 +117,9 @@ export namespace Catalog {
       if (!id.startsWith("claude-") || models.find((x) => (x.resolvedModel ?? x.value) === id) !== m) {
         return [];
       }
-      const label = Pick.claude_label(id.replace(/\[1m\]$/, ""));
-      return [Catalog.meta("anthropic", { label, id: id.replace(/\[1m\]$/, ""), efforts: Pick.levels(m.supportedEffortLevels ?? []), effort: "", input: 0 }, lists)];
+      const base = id.replace(/\[1m\]$/, "");
+      const label = Pick.claude_label(base);
+      return [Catalog.meta("anthropic", { label, id: base, efforts: Pick.levels(m.supportedEffortLevels ?? []), effort: "", input: /\[1m\]$/.test(id) ? 1e6 : 0 }, lists)];
     });
   }
 

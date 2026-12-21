@@ -133,9 +133,12 @@ export namespace Pick {
     return m === undefined ? undefined : { ...m, label };
   }
 
-  // OpenRouter's entry for a google-sub model: Claude ids map to Anthropic's, others to Google's
   export function google_routed(id: string, lists: Lists): Listed | undefined {
-    const target = id.startsWith("claude-") ? "anthropic/claude-" + Pick.claude_label(id) : "google/" + id;
+    const target = id.startsWith("claude-")
+      ? "anthropic/claude-" + Pick.claude_label(id)
+      : id.startsWith("gpt-")
+        ? "openai/" + id.replace(/-(?:low|medium|high)$/, "")
+        : "google/" + id;
     return lists.router.find((r) => r.label === target);
   }
 

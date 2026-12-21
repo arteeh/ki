@@ -980,7 +980,7 @@ export namespace Agy {
   // are too, never the user's own Antigravity's
   export function env(): Record<string, string | undefined> {
     const home = Agy.home();
-    const base = { ...process.env, HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
+    const base = { ...process.env, HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", AGY_CLI_AUTO_COMPACT_OVERRIDE: "100%" };
     if (process.platform !== "win32") {
       return base;
     }

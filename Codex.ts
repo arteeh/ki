@@ -72,6 +72,23 @@ const CONFIG = {
   include_environment_context             : false,
 };
 
+function read_models_cache(): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(Harness.home("codex"), "models_cache.json"), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function cache_room(cache: unknown, slug: string): number {
+  const entry = list(get(cache, "models")).find((m) => get(m, "slug") === slug);
+  const pos = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  return Math.max(pos(get(entry, "context_window")), pos(get(entry, "max_context_window")));
+}
+
 // a thread can't change the files of the server nor run anything there, and
 // asks nobody first; every approval or question it asks anyway is declined
 const THREAD: Partial<ThreadStartParams> = { approvalPolicy: "never", sandbox: "read-only", ephemeral: false };
@@ -393,7 +410,16 @@ export namespace Codex {
   // A call without searches has no web search
   export async function thread(app: App, ask: Ask, tools: Tool[]): Promise<Thread> {
     const who = JSON.stringify([ask.chat, ask.who]);
-    const key = JSON.stringify([who, ask.model, OpenAI.system(ask), tools, ask.searches]);
+    const context = cache_room(read_models_cache(), ask.model) || (config.LISTS.own["openai-sub"]?.find((m) => m.id === ask.model || m.label === ask.model)?.input ?? 0);
+    const cfg: Record<string, number | string> = {};
+    if (context > 0) {
+      cfg.model_context_window = context;
+      cfg.model_auto_compact_token_limit = context;
+    }
+    if (!ask.searches) {
+      cfg.web_search = "disabled";
+    }
+    const key = JSON.stringify([who, ask.model, OpenAI.system(ask), tools, ask.searches, context]);
     const idle = app.pool.find((t) => t.key === key && !t.busy);
     if (idle !== undefined) {
       idle.busy = true;
@@ -408,7 +434,7 @@ export namespace Codex {
       cwd              : Harness.home("codex"),
       baseInstructions : OpenAI.system(ask),
       dynamicTools     : tools.map((t) => ({ type: "function", name: t.name, description: t.name === "view_media" || t.name === "zoom" ? t.info + CODEX_MEDIA_NOTE : t.info, inputSchema: t.schema })),
-      config           : ask.searches ? null : { web_search: "disabled" },
+      config           : Object.keys(cfg).length > 0 ? cfg : null,
     };
     const started = await app.call<ThreadStartResponse>("thread/start", params);
     const thread = { id: started.thread.id, key, who, busy: true, turns: 0, had_audio: false };
@@ -864,7 +890,7 @@ export namespace Codex {
   }
 
   // Codex's list of models, as the ChatGPT plan signed in has them, without
-  // ultra or persistent; each one's room (context_window) as its model cache has it
+  // ultra or persistent; each one's room as its model cache has it
   export async function models(): Promise<Listed[]> {
     const app = await Codex.app();
     const all: ModelListResponse["data"] = [];
@@ -873,16 +899,12 @@ export namespace Codex {
       all.push(...page.data);
       cursor = page.nextCursor;
     }
-    let cache: unknown = null;
-    try {
-      cache = JSON.parse(fs.readFileSync(path.join(Harness.home("codex"), "models_cache.json"), "utf8"));
-    } catch {}
-    const room = (slug: string) => Number(get(list(get(cache, "models")).find((m) => get(m, "slug") === slug), "context_window")) || 0;
+    const cache = read_models_cache();
     return all.filter((m) => !m.hidden).map((m) => {
       const { efforts, effort } = Pick.codex_efforts(m.supportedReasoningEfforts.map((e) => e.reasoningEffort), m.defaultReasoningEffort);
       const raw: readonly string[] = m.inputModalities;
       const modalities = MODALITIES.filter((k) => raw.includes(k));
-      return { label: m.id, id: m.model, efforts, effort, input: room(m.model), ...(modalities.length > 0 ? { modalities } : {}) };
+      return { label: m.id, id: m.model, efforts, effort, input: cache_room(cache, m.model), ...(modalities.length > 0 ? { modalities } : {}) };
     });
   }
 
