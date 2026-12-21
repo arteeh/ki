@@ -2060,7 +2060,14 @@ namespace Chat {
       console.log("push " + (agent?.name ?? chat.id) + ": skipped (" + not + ")");
       return;
     }
-    Push.notify(Owner.open(), text, { title: agent.name, url: "/a/" + agent.id, tag: "ki-" + agent.id });
+    const icon = agent.picture === "logo"
+      ? "/icon-maskable-192.png"
+      : /^head-\d\d$/.test(agent.picture)
+        ? "/heads/" + agent.picture + ".svg"
+        : agent.picture.startsWith("/") && !agent.picture.startsWith("//")
+          ? agent.picture
+          : "/icon-maskable-192.png";
+    Push.notify(Owner.open(), text, { title: agent.name, url: "/a/" + agent.id, tag: "ki-" + agent.id, icon });
   }
 
   export function after(chat: Chat): void {

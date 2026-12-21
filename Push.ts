@@ -19,7 +19,7 @@ import { get, text_of } from "./Json.ts";
 
 type Sub = { endpoint: string; p256dh: string; auth: string };
 
-type Who = { title: string; url: string; tag: string };
+type Who = { title: string; url: string; tag: string; icon: string };
 
 type Keys = { jwk: JsonWebKey; public: string };
 
@@ -78,7 +78,7 @@ let KEYS: Keys | Broken | undefined;
 
 export namespace Push {
 
-  // who: the agent whose reply it is, its name and chat
+  // who: the agent whose reply it is, its name, chat, and picture
   export function notify(db: Database, text: string, who: Who): void {
     Push.browsers(db, text, who);
   }
