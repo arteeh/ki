@@ -760,6 +760,8 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .models-dialog > input { flex: none; padding: 10px; border: 1px solid var(--frame); border-radius: 8px; background: var(--paper); color: inherit; font: inherit; font-size: 16px; }
 .models-dialog form { display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
 .models-dialog .set > label { font-size: 14px; font-weight: 500; }
+.models-dialog fieldset.checks-group { border: 0; margin: 0; padding: 0; min-width: 0; }
+.models-dialog fieldset.checks-group legend { display: block; padding: 0; font-size: 14px; font-weight: 500; }
 .models-dialog .checks { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 6px; }
 .models-dialog .check { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
 .models-dialog .err { margin: 0; color: var(--red); font-size: 13px; }
@@ -781,6 +783,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   .madd, .one-pick, .set .field input:not([type=checkbox]), #account .profiles .pdel, .chip { height: 44px; }
   .seg span { height: 36px; }
   .item, .set .row, .set .opt { min-height: 44px; }
+  .models-dialog .check { min-height: 44px; min-width: 44px; padding: 0 8px; }
 }
 
 body.tree { height: 100dvh; } html:has(> body.tree) { overscroll-behavior-y: contain; }

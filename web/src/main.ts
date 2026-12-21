@@ -2967,7 +2967,6 @@ function chat_to(agent: string): void {
 }
 
 function route(): void {
-  document.querySelectorAll<HTMLDialogElement>(".models-dialog[open]").forEach((d) => d.close());
   const p = location.pathname;
   const form = FORM.test(p);
   const page = PAGES.includes(p) || form;
@@ -3018,6 +3017,9 @@ function route(): void {
   $("#tree").hidden = !tree;
   const at = location.pathname + location.search + location.hash;
   const same = at === P.at;
+  if (!same || !page) {
+    document.querySelectorAll<HTMLDialogElement>(".models-dialog[open]").forEach((d) => d.close());
+  }
   if (!same) {
     if (page) {
       $("#account").innerHTML = "";
@@ -3450,10 +3452,32 @@ async function notify_draw(seq: number, refocus = false): Promise<void> {
   }
 }
 
+type FormResult = { ok: true } | { ok: false; error: string };
+
+function api_key_error(msg: string | undefined, fallback: string): string {
+  if (msg === undefined || msg === "") {
+    return fallback;
+  }
+  return msg
+    .replace(/\bA sender\b/g, "An API key")
+    .replace(/\ba sender\b/g, "an API key")
+    .replace(/\bSender\b/g, "API key")
+    .replace(/\bsender\b/g, "API key");
+}
+
+function server_error(msg: string | undefined, fallback: string): string {
+  if (msg === undefined || msg === "") {
+    return fallback;
+  }
+  return msg
+    .replace(/\bPeer\b/g, "Server")
+    .replace(/\bpeer\b/g, "server");
+}
+
 function open_form_dialog(
   markup_html: string,
-  on_submit: (form: HTMLFormElement, err: HTMLElement | null) => Promise<boolean>,
-  on_closed?: () => void,
+  on_submit: (form: HTMLFormElement) => Promise<FormResult>,
+  on_saved: () => void,
 ): void {
   const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const dialog = document.createElement("dialog");
@@ -3462,8 +3486,28 @@ function open_form_dialog(
   dialog.innerHTML = markup_html;
   $("#account").appendChild(dialog);
 
+  let submitting = false;
+  let closed = false;
   let handled_focus = false;
+
+  const form = dialog.querySelector<HTMLFormElement>("form");
+  const set_busy = (busy: boolean) => {
+    submitting = busy;
+    for (const btn of dialog.querySelectorAll<HTMLButtonElement>("button[type=submit], .close-dlg, .cancel-dlg")) {
+      btn.disabled = busy;
+    }
+  };
+
+  dialog.addEventListener("cancel", (ev) => {
+    if (submitting) {
+      ev.preventDefault();
+    }
+  });
+
   dialog.onclick = (ev) => {
+    if (submitting) {
+      return;
+    }
     const target = ev.target as HTMLElement;
     if (target.closest(".close-dlg, .cancel-dlg") !== null) {
       dialog.close();
@@ -3478,30 +3522,41 @@ function open_form_dialog(
     }
   };
 
-  const form = dialog.querySelector<HTMLFormElement>("form");
   if (form !== null) {
     form.onsubmit = async (ev) => {
       ev.preventDefault();
+      if (submitting) {
+        return;
+      }
       const err = form.querySelector<HTMLElement>(".err");
-      const submit = form.querySelector<HTMLButtonElement>("button[type=submit]");
       if (err !== null) {
         err.textContent = "";
       }
-      if (submit !== null) {
-        submit.disabled = true;
+      set_busy(true);
+      RENEW.saving++;
+      let res: FormResult;
+      try {
+        res = await on_submit(form);
+      } finally {
+        RENEW.saving--;
       }
-      const ok = await on_submit(form, err);
-      if (ok) {
-        handled_focus = true;
-        dialog.close();
-        on_closed?.();
-      } else if (submit !== null) {
-        submit.disabled = false;
+      set_busy(false);
+      if (res.ok) {
+        if (!closed && dialog.open) {
+          handled_focus = true;
+          dialog.close();
+        }
+        on_saved();
+      } else if (!closed && dialog.open && err !== null) {
+        err.textContent = res.error;
+      } else if (res.error !== "") {
+        toast(res.error);
       }
     };
   }
 
   dialog.onclose = () => {
+    closed = true;
     if (form !== null) {
       RENEW.dirty.delete(form);
     }
@@ -3544,38 +3599,54 @@ async function senders_load(seq: number): Promise<void> {
     : (loaded_agents ?? []).filter((a) => a.archived === 0 && a.temp === 0).map((a) => ({ id: a.id, name: a.name })));
   let senders = data.senders;
   let created: { id: string; name: string; token: string } | null = null;
+  const still_here = () => seq === PAGE_SEQ && PAGES.includes(location.pathname);
 
   const open_sender_modal = (existing: Sender | null) => {
     open_form_dialog(
       Html.sender_dialog_html(existing, active_agents()),
-      async (form, err) => {
+      async (form): Promise<FormResult> => {
         const name = (form.elements.namedItem("name") as HTMLInputElement).value.trim();
         const agents = [...form.querySelectorAll<HTMLInputElement>('input[name="agents"]:checked')].map((el) => el.value);
         if (existing === null) {
           const r = await fetch("/api/senders", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, agents }) }).catch(() => null);
+          if (r?.status === 401) {
+            signed_out();
+            return { ok: false, error: "" };
+          }
           const out = r === null ? null : ((await r.json().catch(() => null)) as { sender?: Sender; token?: string; error?: string } | null);
           if (r?.ok && out?.sender !== undefined && typeof out.token === "string") {
+            if (!still_here()) {
+              toast("API key " + out.sender.name + " created; open Settings to manage it.");
+              return { ok: true };
+            }
             senders = [...senders, out.sender];
             created = { id: out.sender.id, name: out.sender.name, token: out.token };
-            return true;
+            return { ok: true };
           }
-          if (err !== null) {
-            err.textContent = out?.error ?? "Could not create API key.";
-          }
-          return false;
+          return { ok: false, error: api_key_error(out?.error, "Could not create API key.") };
         }
         const r = await fetch("/api/senders/" + encodeURIComponent(existing.id), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, agents }) }).catch(() => null);
+        if (r?.status === 401) {
+          signed_out();
+          return { ok: false, error: "" };
+        }
         const out = r === null ? null : ((await r.json().catch(() => null)) as { sender?: Sender; error?: string } | null);
         if (r?.ok && out?.sender !== undefined) {
-          senders = senders.map((x) => (x.id === existing.id ? out.sender as Sender : x));
-          return true;
+          if (still_here()) {
+            const saved = out.sender;
+            senders = senders.map((x) => (x.id === existing.id ? saved : x));
+            if (created?.id === saved.id) {
+              created = { ...created, name: saved.name };
+            }
+          }
+          return { ok: true };
         }
-        if (err !== null) {
-          err.textContent = out?.error ?? "Could not save API key.";
-        }
-        return false;
+        return { ok: false, error: api_key_error(out?.error, "Could not save API key.") };
       },
       () => {
+        if (!still_here()) {
+          return;
+        }
         draw();
         const fresh = document.querySelector<HTMLElement>("#account .senders");
         if (existing === null) {
@@ -3588,6 +3659,9 @@ async function senders_load(seq: number): Promise<void> {
   };
 
   const draw = () => {
+    if (!still_here()) {
+      return;
+    }
     const slot = document.querySelector<HTMLElement>("#account .senders");
     if (slot === null) {
       return;
@@ -3596,7 +3670,7 @@ async function senders_load(seq: number): Promise<void> {
     const copy_btn = slot.querySelector<HTMLButtonElement>(".copy-tok");
     if (copy_btn !== null && created !== null) {
       const tok = created.token;
-      copy_btn.onclick = () => void navigator.clipboard.writeText(tok).then(() => toast("Token copied."), () => toast("Could not copy token."));
+      copy_btn.onclick = () => void navigator.clipboard.writeText(tok).then(() => toast("API key copied."), () => toast("Could not copy API key."));
     }
     const dismiss_btn = slot.querySelector<HTMLButtonElement>(".dismiss-tok");
     if (dismiss_btn !== null) {
@@ -3621,9 +3695,20 @@ async function senders_load(seq: number): Promise<void> {
     for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-revoke]")) {
       btn.onclick = async () => {
         const id = btn.dataset.revoke ?? "";
+        const hit = senders.find((x) => x.id === id);
+        if (!confirm("Remove API key " + (hit?.name ?? "this API key") + "? Scripts or other Ki servers using it will stop working.")) {
+          return;
+        }
         btn.disabled = true;
         const r = await fetch("/api/senders/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => null);
+        if (r?.status === 401) {
+          signed_out();
+          return;
+        }
         if (r?.ok) {
+          if (!still_here()) {
+            return;
+          }
           senders = senders.filter((x) => x.id !== id);
           if (created?.id === id) {
             created = null;
@@ -3631,8 +3716,11 @@ async function senders_load(seq: number): Promise<void> {
           draw();
           document.querySelector<HTMLButtonElement>("#account .senders .sender-add-btn")?.focus();
         } else {
-          btn.disabled = false;
-          toast("Could not remove API key.");
+          const out = r === null ? null : ((await r.json().catch(() => null)) as { error?: string } | null);
+          if (still_here()) {
+            btn.disabled = false;
+          }
+          toast(api_key_error(out?.error, "Could not remove API key."));
         }
       };
     }
@@ -3659,39 +3747,50 @@ async function peers_load(seq: number): Promise<void> {
     return;
   }
   let peers = data.peers;
+  const still_here = () => seq === PAGE_SEQ && PAGES.includes(location.pathname);
 
   const open_peer_modal = (existing: Peer | null) => {
     open_form_dialog(
       Html.peer_dialog_html(existing),
-      async (form, err) => {
+      async (form): Promise<FormResult> => {
         const name = (form.elements.namedItem("name") as HTMLInputElement).value.trim();
         const url = (form.elements.namedItem("url") as HTMLInputElement).value.trim();
         const token = (form.elements.namedItem("token") as HTMLInputElement).value.trim();
         if (existing === null) {
           const r = await fetch("/api/peers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, url, token }) }).catch(() => null);
+          if (r?.status === 401) {
+            signed_out();
+            return { ok: false, error: "" };
+          }
           const out = r === null ? null : ((await r.json().catch(() => null)) as { peer?: Peer; error?: string } | null);
           if (r?.ok && out?.peer !== undefined) {
-            peers = [...peers, out.peer];
-            return true;
+            if (still_here()) {
+              peers = [...peers, out.peer];
+            }
+            return { ok: true };
           }
-          if (err !== null) {
-            err.textContent = out?.error ?? "Could not add server.";
-          }
-          return false;
+          return { ok: false, error: server_error(out?.error, "Could not add server.") };
         }
         const body = token === "" ? { name, url } : { name, url, token };
         const r = await fetch("/api/peers/" + encodeURIComponent(existing.id), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+        if (r?.status === 401) {
+          signed_out();
+          return { ok: false, error: "" };
+        }
         const out = r === null ? null : ((await r.json().catch(() => null)) as { peer?: Peer; error?: string } | null);
         if (r?.ok && out?.peer !== undefined) {
-          peers = peers.map((x) => (x.id === existing.id ? out.peer as Peer : x));
-          return true;
+          if (still_here()) {
+            const saved = out.peer;
+            peers = peers.map((x) => (x.id === existing.id ? saved : x));
+          }
+          return { ok: true };
         }
-        if (err !== null) {
-          err.textContent = out?.error ?? "Could not save server.";
-        }
-        return false;
+        return { ok: false, error: server_error(out?.error, "Could not save server.") };
       },
       () => {
+        if (!still_here()) {
+          return;
+        }
         draw();
         const fresh = document.querySelector<HTMLElement>("#account .peers");
         if (existing === null) {
@@ -3704,6 +3803,9 @@ async function peers_load(seq: number): Promise<void> {
   };
 
   const draw = () => {
+    if (!still_here()) {
+      return;
+    }
     const slot = document.querySelector<HTMLElement>("#account .peers");
     if (slot === null) {
       return;
@@ -3724,15 +3826,29 @@ async function peers_load(seq: number): Promise<void> {
     for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-remove]")) {
       btn.onclick = async () => {
         const id = btn.dataset.remove ?? "";
+        const hit = peers.find((x) => x.id === id);
+        if (!confirm("Remove server " + (hit?.name ?? "this server") + "? Your agents will no longer be able to message agents on it.")) {
+          return;
+        }
         btn.disabled = true;
         const r = await fetch("/api/peers/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => null);
+        if (r?.status === 401) {
+          signed_out();
+          return;
+        }
         if (r?.ok) {
+          if (!still_here()) {
+            return;
+          }
           peers = peers.filter((x) => x.id !== id);
           draw();
           document.querySelector<HTMLButtonElement>("#account .peers .peer-add-btn")?.focus();
         } else {
-          btn.disabled = false;
-          toast("Could not remove server.");
+          const out = r === null ? null : ((await r.json().catch(() => null)) as { error?: string } | null);
+          if (still_here()) {
+            btn.disabled = false;
+          }
+          toast(server_error(out?.error, "Could not remove server."));
         }
       };
     }
