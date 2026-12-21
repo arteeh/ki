@@ -716,8 +716,12 @@ function config_compactor(text: string, offer: Offer, full: Offer["catalog"], kn
     return { pick: mended, why: null };
   }
   const v = parts.length <= 4 ? VENDORS.find((x) => x === vendor) : undefined;
-  if (v !== undefined && offer.models.includes(model) && Pick.model(full, v, model) !== undefined) {
-    const why = !offer.vendors.includes(v) ? v + " is disabled" : "no Zero Data Retention";
+  if (v !== undefined && offer.models.includes(model)) {
+    const why = !offer.vendors.includes(v)
+      ? v + " is disabled"
+      : Pick.model(full, v, model) !== undefined
+        ? "no Zero Data Retention"
+        : "not offered by " + v;
     return { pick: { vendor: v, model: "", effort: "", speed: "slow" }, why: "Compactor model " + v + ":" + model + " is unavailable (" + why + "): re-enable it or pick another in Settings" };
   }
   throw new Error("config: compactor is no vendor:model:effort:speed or profile offered here: " + text);
@@ -808,10 +812,10 @@ function config_fall(name: string, f: string, offer: Offer, full: Offer["catalog
   }
   const model = offer.vendors.includes(vendor) ? Pick.model(offer.catalog, vendor, label) : undefined;
   if (model === undefined) {
-    if (Pick.model(full, vendor, label) !== undefined) {
-      return null;
+    if (Pick.model(full, vendor, label) === undefined) {
+      config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + " isn't offered by " + vendor + ": skipped");
     }
-    throw new Error("config: profile " + JSON.stringify(name) + " has no vendor:model[:effort[:speed]] offered here: " + f);
+    return null;
   }
   // an effort or speed its model no longer has: its own (#229, #250)
   const pin_effort = effort === undefined ? undefined : Pick.take(model, effort);

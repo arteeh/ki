@@ -65,7 +65,7 @@ export namespace Catalog {
   export function gone(was: Lists, now: Lists): string[] {
     const has = (l: Lists, label: string) => label.includes("/")
       ? l.router.some((m) => m.label === label)
-      : (Object.keys(l.own) as Vendor[]).some((v) => l.own[v]?.some((m) => m.label === label)) || (["anthropic", "openai", "google"] as const).some((c) => Pick.routed(c, label, l) !== undefined);
+      : (Object.keys(l.own) as Vendor[]).some((v) => l.own[v]?.some((m) => m.label === label));
     return config.OFFER.models.filter((label) => has(was, label) && !has(now, label));
   }
 
