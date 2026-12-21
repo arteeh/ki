@@ -108,7 +108,7 @@ export namespace Pick {
   // Claude's ids: claude-opus-5-5 (or claude-opus-5-5-20260921) is
   // opus-5.5, claude-3-5-sonnet is 3.5-sonnet
   export function claude_label(id: string): string {
-    return id.replace(/^claude-/, "").replace(/-\d{8}$/, "").replace(/(\d)-(?=\d)/g, "$1.");
+    return id.replace(/^claude-/, "").replace(/\[1m\]$/, "").replace(/-\d{8}$/, "").replace(/(\d)-(?=\d)/g, "$1.");
   }
 
   // its efforts in LEVELS's order

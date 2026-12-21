@@ -80,13 +80,13 @@ function read_models_cache(): unknown {
   }
 }
 
+function pos_int(v: unknown): number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0;
+}
+
 function cache_room(cache: unknown, slug: string): number {
   const entry = list(get(cache, "models")).find((m) => get(m, "slug") === slug);
-  const pos = (v: unknown) => {
-    const n = Number(v);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  };
-  return Math.max(pos(get(entry, "context_window")), pos(get(entry, "max_context_window")));
+  return Math.max(pos_int(get(entry, "context_window")), pos_int(get(entry, "max_context_window")));
 }
 
 // a thread can't change the files of the server nor run anything there, and
@@ -410,7 +410,7 @@ export namespace Codex {
   // A call without searches has no web search
   export async function thread(app: App, ask: Ask, tools: Tool[]): Promise<Thread> {
     const who = JSON.stringify([ask.chat, ask.who]);
-    const context = cache_room(read_models_cache(), ask.model) || (config.LISTS.own["openai-sub"]?.find((m) => m.id === ask.model || m.label === ask.model)?.input ?? 0);
+    const context = pos_int(config.LISTS.own["openai-sub"]?.find((m) => m.id === ask.model || m.label === ask.model)?.input);
     const cfg: Record<string, number | string> = {};
     if (context > 0) {
       cfg.model_context_window = context;

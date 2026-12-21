@@ -111,16 +111,24 @@ export namespace Catalog {
       return null;
     }
     const models = await Promise.race([ClaudeSub.models(), Bun.sleep(WAIT * 3).then(() => { throw new Error("Claude Code gave no models list"); })]);
-    // (its aliases name a model twice: "default" and "opus", say)
-    return models.flatMap((m): Listed[] => {
+    // (its aliases name a model twice: "default" and "opus", say; prefer [1m] over base)
+    const by_base = new Map<string, { id: string; base: string; efforts: string[]; input: number }>();
+    for (const m of models) {
       const id = m.resolvedModel ?? m.value;
-      if (!id.startsWith("claude-") || models.find((x) => (x.resolvedModel ?? x.value) === id) !== m) {
-        return [];
+      if (!id.startsWith("claude-")) {
+        continue;
       }
       const base = id.replace(/\[1m\]$/, "");
-      const label = Pick.claude_label(base);
-      return [Catalog.meta("anthropic", { label, id: base, efforts: Pick.levels(m.supportedEffortLevels ?? []), effort: "", input: /\[1m\]$/.test(id) ? 1e6 : 0 }, lists)];
-    });
+      const input = id !== base ? 1e6 : 0;
+      const efforts = Pick.levels(m.supportedEffortLevels ?? []);
+      const prev = by_base.get(base);
+      if (prev === undefined || input > prev.input) {
+        by_base.set(base, { id, base, efforts: efforts.length > 0 ? efforts : (prev?.efforts ?? []), input });
+      } else if (prev.efforts.length === 0 && efforts.length > 0) {
+        prev.efforts = efforts;
+      }
+    }
+    return [...by_base.values()].map((m) => Catalog.meta("anthropic", { label: Pick.claude_label(m.base), id: m.id, efforts: m.efforts, effort: "", input: m.input }, lists));
   }
 
   // Codex's, signed in to a ChatGPT plan
