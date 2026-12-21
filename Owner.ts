@@ -47,6 +47,11 @@ export namespace Owner {
     if (DB === null) {
       fs.mkdirSync(config.DIR, { recursive: true, mode: 0o700 });
       DB = Disk.db(FILE);
+      if (process.platform !== "win32") {
+        try {
+          fs.chmodSync(FILE, 0o600);
+        } catch {}
+      }
       DB.run(SCHEMA);
     }
     return DB;

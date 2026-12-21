@@ -2,6 +2,7 @@ import type { Vendor } from "../../AskAI.ts";
 import * as Call from "../../Call.ts";
 import * as Md from "../../Md.ts";
 import { Pick, VENDORS, type Catalog, type Company } from "../../Pick.ts";
+import type { Sender } from "../../Senders.ts";
 import type { Key, Page, Row } from "../../Settings.ts";
 import * as Theme from "../../Theme.ts";
 import * as Timer from "../../Timer.ts";
@@ -390,7 +391,26 @@ export function archived_html(team: View.Mate[]): string {
 // are no settings to show
 export function account_html(): string {
   const foot = `<div class="foot"><button class="chip out">Sign out</button><span class="ver"></span></div>`;
-  return `<div class="owned"></div><div class="notify-slot"></div>` + section_html("MCP servers", `<div class="mcp"></div>`) + `<div class="archived"></div>` + foot;
+  return `<div class="owned"></div><div class="notify-slot"></div>` + section_html("MCP servers", `<div class="mcp"></div>`) + section_html("Senders", `<div class="senders"></div>`) + `<div class="archived"></div>` + foot;
+}
+
+export function senders_html(senders: Sender[], agents: Array<{ id: string; name: string }>, created: { name: string; token: string } | null, editing: string | null): string {
+  const names = new Map(agents.map((a) => [a.id, a.name]));
+  const checks = (picked: string[]) => agents.length === 0
+    ? `<p class="muted">No active agents.</p>`
+    : `<div class="checks">${agents.map((a) => `<label class="check"><input type="checkbox" name="agents" value="${esc(a.id)}"${picked.includes(a.id) ? " checked" : ""}><span>${esc(a.name)}</span></label>`).join("")}</div>`;
+  const banner = created === null ? "" : `<div class="card token-once"><p>Token for <b>${esc(created.name)}</b> — copy it now; it won't be shown again.</p><div class="token-row"><code>${esc(created.token)}</code><button type="button" class="chip copy-tok">Copy</button><button type="button" class="chip dismiss-tok">Dismiss</button></div></div>`;
+  const row = (x: Sender) => {
+    if (editing === x.id) {
+      return `<form class="card sender-edit" data-id="${esc(x.id)}"><div class="set"><label>Name</label><div class="field"><input name="name" value="${esc(x.name)}" required></div></div><div class="set"><label>Allowed agents</label>${checks(x.agents)}</div><p class="err"></p><div class="actions"><button type="submit" class="chip">Save</button><button type="button" class="chip cancel-edit">Cancel</button></div></form>`;
+    }
+    const allowed = x.agents.map((id) => names.get(id)).filter((n): n is string => n !== undefined);
+    const used = x.used === 0 ? "Never used" : "Last used " + new Date(x.used).toLocaleString();
+    return `<div class="card sender-row" data-id="${esc(x.id)}"><div class="item"><p><b>${esc(x.name)}</b><small>Agents: ${esc(allowed.length === 0 ? "none" : allowed.join(", "))} · ${esc(used)}</small></p><div class="actions"><button type="button" class="chip" data-edit="${esc(x.id)}">Edit</button><button type="button" class="chip red" data-revoke="${esc(x.id)}">Revoke</button></div></div></div>`;
+  };
+  const list = senders.length === 0 ? `<p class="muted">No senders configured. External requests to <code>POST /api/message/&lt;agent&gt;</code> are refused until you add one.</p>` : senders.map(row).join("");
+  const add = `<form class="card sender-add"><p class="card-head">Add sender</p><div class="set"><label>Name</label><div class="field"><input name="name" placeholder="unattended-upgrades" required></div></div><div class="set"><label>Allowed agents</label>${checks(agents.length === 1 ? [agents[0].id] : [])}</div><p class="err"></p><div class="actions"><button type="submit" class="chip">Create sender</button></div></form>`;
+  return banner + list + add;
 }
 
 export function notify_html(notify: Notify): string {

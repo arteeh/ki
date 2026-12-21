@@ -20,6 +20,7 @@ import { Catalog } from "./Catalog.ts";
 import { Pick } from "./Pick.ts";
 import { ACTIVE_MS, Push } from "./Push.ts";
 import { Reap } from "./Reap.ts";
+import { Senders } from "./Senders.ts";
 import { Settings } from "./Settings.ts";
 import { Team, type Agent } from "./Team.ts";
 import * as Prompts from "./Prompts.ts";
@@ -195,7 +196,8 @@ const PAIR       = 200;
 const PAGE_CSP   = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-popups";
 const PAGE_BASE  = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>:root { color-scheme: light dark; } body { margin: 10px 12px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color: #111111; background: #ffffff; } a { color: inherit; } @media (prefers-color-scheme: dark) { body { color: #e3e3e6; background: #171719; } }</style><script>(()=>{const w=window,p=w.parent;if(p===w)return;const post=p.postMessage.bind(p),d=document,RO=w.ResizeObserver,MO=w.MutationObserver,raf=w.requestAnimationFrame.bind(w),cs=w.getComputedStyle.bind(w),ceil=Math.ceil,max=Math.max,min=Math.min,now=Date.now,seen=new Set(),clip=/^(hidden|clip|scroll|auto)$/;let h=-1,lastW=w.innerWidth,lastAt=0,burst=0,queued=false;const reset=()=>{seen.clear();burst=0};const measure=(r)=>{const b=r.getBoundingClientRect().height,sh=r.scrollHeight,ih=w.innerHeight;if(sh>ih)return max(b,sh);if(b<sh){let mb=b;const body=d.body;if(body){const sy=w.scrollY||0,st=[];for(let c=body.firstElementChild;c;c=c.nextElementSibling)st.push(c);while(st.length){const el=st.pop(),s=cs(el);if(s.display==="none")continue;const bt=el.getBoundingClientRect().bottom+sy;if(bt>mb)mb=bt;if(!clip.test(s.overflowY)){for(let c=el.firstElementChild;c;c=c.nextElementSibling)st.push(c)}}}return min(sh,max(b,mb))}return b};const send=()=>{const r=d.documentElement;if(!r)return;const n=ceil(measure(r));if(n===h)return;const iw=w.innerWidth,t=now();if(iw!==lastW||t-lastAt>250){lastW=iw;reset()}else if(seen.has(n)||burst>=6)return;seen.add(n);burst++;lastAt=t;h=n;post({ki_page:true,height:n},"*")};const sched=()=>{if(queued)return;queued=true;raf(()=>{queued=false;send()})};const watch=()=>{const r=d.documentElement;if(typeof RO==="function"&&r){const o=new RO(send);o.observe(r);if(d.body)o.observe(d.body)}if(typeof MO==="function"&&r){new MO(sched).observe(r,{subtree:true,childList:true,attributes:true,characterData:true})}send()};for(const ev of["pointerdown","keydown","click","input","change"])w.addEventListener(ev,reset,true);w.addEventListener("transitionend",sched,true);w.addEventListener("animationend",sched,true);d.readyState==="loading"?w.addEventListener("DOMContentLoaded",watch):watch();w.addEventListener("load",send)})()</script>\n`;
 
-const READ       = 2 ** 20;
+const READ        = 2 ** 20;
+const INBOUND_MAX = 2 ** 20;
 
 // what a socket may hold unsent (Bun's default, 16 MiB, drops the rest)
 const BUFFER     = 2 ** 31 - 1;
@@ -493,7 +495,7 @@ namespace Chat {
   export function posted(chat: Chat, post: Pending): Msg {
     const fresh = chat.fresh;
     const keep = post.kind !== "user" && (!fresh || post.kind === "note");
-    const hop = post.kind === "user" ? 0 : keep ? chat.mem.hop : post.hop ?? 0;
+    const hop = post.kind === "user" ? 0 : keep ? Math.max(chat.mem.hop, post.hop ?? 0) : post.hop ?? 0;
     const origin = post.kind === "user" ? null : keep ? chat.mem.origin : post.origin === undefined || post.origin === chat.id ? null : post.origin;
     chat.fresh = false;
     let save = hop !== chat.mem.hop || origin !== chat.mem.origin;
@@ -2698,7 +2700,7 @@ namespace Chat {
   }
 
   export function real(m: Log): boolean {
-    return (m.kind === "user" || m.kind === "reply" || (m.kind === "work" && m.from !== undefined)) && m.imported !== true;
+    return (m.kind === "user" || m.kind === "reply" || (m.kind === "work" && (m.from !== undefined || m.text.startsWith("[Sender ")))) && m.imported !== true;
   }
 
   // the first page of the last real message, imports aside
@@ -3730,6 +3732,7 @@ namespace Main {
     Main.chats.delete(chat.id);
     Tools.unseat(Main.tools, chat.who);
     Team.drop(chat.id);
+    Senders.drop_agent(chat.id);
     chat.socks.forEach((sock) => Chat.join(Main.first(), sock, chat.id));
     for (const [device] of Tools.opened(Main.tools)) {
       void Tools.job(Main.tools, device, { name: "drop", input: { agent: chat.who }, cwd: "main" }, AbortSignal.timeout(60e3), crypto.randomUUID());
@@ -3925,6 +3928,13 @@ namespace Main {
     if (one !== null) {
       return await Main.agent(req, one[1], one[2] ?? "");
     }
+    if (p === "/api/senders") {
+      return await Main.senders(req, null);
+    }
+    const sender_one = /^\/api\/senders\/(s[a-z0-9]{7})$/.exec(p);
+    if (sender_one !== null) {
+      return await Main.senders(req, sender_one[1]);
+    }
     switch (p) {
       case "/api/settings": {
         return await Main.settings(req);
@@ -4073,6 +4083,9 @@ namespace Main {
 
   export async function http(req: Request, server: Bun.Server<Sock["data"]>): Promise<Response | undefined> {
     const p = new URL(req.url).pathname;
+    if (p.startsWith("/api/message/")) {
+      return await Main.inbound(req, p.slice("/api/message/".length));
+    }
     const away = /^(cross|same)-site$/.test(req.headers.get("sec-fetch-site") ?? "");
     if (away && (req.method !== "GET" || p.startsWith("/api/") || p === "/ws")) {
       return new Response("not from another site", { status: 403 });
@@ -4255,6 +4268,151 @@ namespace Main {
         console.error("ki: " + note);
       }
     }
+  }
+
+  export async function read_limited(req: Request, max: number): Promise<string | null> {
+    const len = req.headers.get("content-length");
+    if (len !== null && Number(len) > max) {
+      return null;
+    }
+    if (req.body === null) {
+      return "";
+    }
+    const reader = req.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (let got = await reader.read(); !got.done; got = await reader.read()) {
+        total += got.value.byteLength;
+        if (total > max) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(got.value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  }
+
+  export async function inbound(req: Request, raw_target: string): Promise<Response> {
+    if (req.method !== "POST") {
+      return new Response("method not allowed", { status: 405 });
+    }
+    const q = new URL(req.url).searchParams;
+    if (["token", "access_token", "key", "auth", "bearer", "authorization"].some((k) => q.has(k))) {
+      return Response.json({ error: "Tokens in URL query strings are not accepted; use Authorization: Bearer." }, { status: 401 });
+    }
+    const auth = req.headers.get("authorization") ?? "";
+    const m = /^Bearer\s+(\S+)$/i.exec(auth.trim());
+    const sender = m === null ? null : Senders.auth(m[1]);
+    if (sender === null) {
+      return Response.json({ error: "Unauthorized." }, { status: 401 });
+    }
+    if (!Senders.rate_ok(sender.id)) {
+      return Response.json({ error: "Rate limit exceeded." }, { status: 429 });
+    }
+    let target: string;
+    try {
+      target = raw_target.includes("/") ? "" : decodeURIComponent(raw_target).trim();
+    } catch {
+      target = "";
+    }
+    if (Main.resuming !== null) {
+      await Main.resuming;
+    }
+    const agent = target === "" ? null : Team.resolve(target, false);
+    const chat = agent !== null && agent.temp === 0 && sender.agents.includes(agent.id) ? Main.chats.get(agent.id) : undefined;
+    if (chat === undefined) {
+      return Response.json({ error: "Not found." }, { status: 404 });
+    }
+    const raw = await Main.read_limited(req, INBOUND_MAX);
+    if (raw === null) {
+      return Response.json({ error: "Message too long." }, { status: 413 });
+    }
+    const ctype = (req.headers.get("content-type") ?? "").toLowerCase().split(";")[0].trim();
+    let text: string;
+    let from = "";
+    let hop = 1;
+    if (ctype === "application/json") {
+      let body: unknown;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        return Response.json({ error: "Invalid JSON." }, { status: 400 });
+      }
+      if (!rec(body)) {
+        return Response.json({ error: "JSON body must be an object." }, { status: 400 });
+      }
+      if (typeof body.text !== "string" || body.text.trim() === "") {
+        return Response.json({ error: "text must be a non-empty string." }, { status: 400 });
+      }
+      text = body.text;
+      if (body.from !== undefined && body.from !== null && body.from !== "") {
+        if (typeof body.from !== "string" || body.from.length > 64 || /[@\s\]\x00-\x1f\x7f]/.test(body.from)) {
+          return Response.json({ error: "from must be a plain agent name with no @ or whitespace." }, { status: 400 });
+        }
+        from = body.from;
+      }
+      if (body.hop !== undefined && body.hop !== null) {
+        if (typeof body.hop !== "number" || !Number.isInteger(body.hop) || body.hop < 0) {
+          return Response.json({ error: "hop must be a non-negative integer." }, { status: 400 });
+        }
+        hop = Math.max(body.hop, 1);
+      }
+    } else {
+      if (raw.trim() === "") {
+        return Response.json({ error: "Empty message." }, { status: 400 });
+      }
+      text = raw;
+    }
+    if (hop > config.HOPS) {
+      return Response.json({ error: "Hop limit reached." }, { status: 400 });
+    }
+    if (Chat.full()) {
+      return Response.json({ error: FULL }, { status: 507 });
+    }
+    const label = from === "" ? "[Sender " + sender.name + "]" : "[Sender " + from + "@" + sender.name + "]";
+    const why = await Run.take(chat.main, { kind: "work", text: label + "\n" + text, images: [], hop });
+    if (why !== null) {
+      return Response.json({ error: why }, { status: 500 });
+    }
+    Senders.touch(sender.id);
+    return Response.json({ ok: true }, { status: 202 });
+  }
+
+  export async function senders(req: Request, id: string | null): Promise<Response> {
+    const fresh = { "cache-control": "no-store" };
+    if (id === null) {
+      if (req.method === "GET") {
+        return Response.json({ senders: Senders.list() }, { headers: fresh });
+      }
+      if (req.method !== "POST") {
+        return new Response("senders are listed or created", { status: 405 });
+      }
+      const out = Senders.create(await req.json().catch(() => null));
+      if (typeof out === "string") {
+        return Response.json({ error: out }, { status: 400, headers: fresh });
+      }
+      return Response.json(out, { status: 201, headers: fresh });
+    }
+    if (req.method === "DELETE") {
+      return Senders.remove(id)
+        ? Response.json({ ok: true }, { headers: fresh })
+        : Response.json({ error: "No sender " + id + "." }, { status: 404, headers: fresh });
+    }
+    if (req.method !== "POST") {
+      return new Response("a sender is edited with POST or revoked with DELETE", { status: 405 });
+    }
+    const out = Senders.update(id, await req.json().catch(() => null));
+    if (out === null) {
+      return Response.json({ error: "No sender " + id + "." }, { status: 404, headers: fresh });
+    }
+    if (typeof out === "string") {
+      return Response.json({ error: out }, { status: 400, headers: fresh });
+    }
+    return Response.json({ sender: out }, { headers: fresh });
   }
 
   export async function settings(req: Request): Promise<Response> {

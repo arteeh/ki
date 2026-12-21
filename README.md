@@ -56,6 +56,13 @@ Use
 - **Agents:** **+** in the chat list makes another agent, with its own chat, memory and editable system prompt.
 - **Leader:** If you want an agent that automatically knows where the other agents are at, go to the agent's settings and enable Leader Mode. A leader will see the most recent memory of each agent.
 - **Conversation mode:** the mode menu left of the model picker. From then on, your and the agent's messages stay word for word in its context, for a real back-and-forth. It costs more per turn and turns itself off when the model's context window fills up.
+- **Inbound messages:** add a **Sender** in Settings to let external tools or webhooks message selected agents via `POST /api/message/<agent>`:
+
+```sh
+curl -X POST https://your-server/api/message/ops \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -d "Security updates installed; reboot required."
+```
 - `ki help` lists every command.
 
 From source (Bun): `bun install`, `bun run web`, `bun Cli.ts <command>`, `bun run build` for a single `ki` program.

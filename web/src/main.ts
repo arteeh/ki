@@ -3,6 +3,7 @@ import * as Import from "../../Import.ts";
 import { get, text_of } from "../../Json.ts";
 import type { Vendor } from "../../AskAI.ts";
 import { Pick, VENDORS, type Company } from "../../Pick.ts";
+import type { Sender } from "../../Senders.ts";
 import type { Page } from "../../Settings.ts";
 import { theme_css } from "../../Theme.ts";
 import * as View from "../../View.ts";
@@ -3382,6 +3383,7 @@ async function account(): Promise<void> {
   const owned = $("#account .owned");
   owned.innerHTML = `<p class="sub">Loading settings…</p>`;
   void notify_draw(seq);
+  void senders_load(seq);
   const set = await fetch("/api/settings", { signal: AbortSignal.timeout(PAGE_WAIT) }).catch(() => null);
   if (seq !== PAGE_SEQ || !PAGES.includes(location.pathname)) {
     return;
@@ -3435,6 +3437,111 @@ async function notify_draw(seq: number, refocus = false): Promise<void> {
   if (button !== null && !button.disabled && (had || (refocus && nowhere))) {
     button.focus();
   }
+}
+
+async function senders_load(seq: number): Promise<void> {
+  const box = document.querySelector<HTMLElement>("#account .senders");
+  if (box === null) {
+    return;
+  }
+  const [res, agents_res] = await Promise.all([
+    fetch("/api/senders", { signal: AbortSignal.timeout(PAGE_WAIT) }).catch(() => null),
+    v.team.length > 0 ? Promise.resolve(null) : fetch("/api/agents", { signal: AbortSignal.timeout(PAGE_WAIT) }).catch(() => null),
+  ]);
+  if (seq !== PAGE_SEQ || !PAGES.includes(location.pathname)) {
+    return;
+  }
+  if (res?.status === 401) {
+    signed_out();
+    return;
+  }
+  const data = res?.ok ? ((await res.json().catch(() => null)) as { senders?: Sender[] } | null) : null;
+  if (data?.senders === undefined) {
+    box.innerHTML = `<p class="muted">Could not load senders.</p>`;
+    return;
+  }
+  const loaded_agents = agents_res?.ok ? ((await agents_res.json().catch(() => null)) as { agents?: Array<{ id: string; name: string; archived: number; temp: number }> } | null)?.agents : undefined;
+  const active_agents = () => (v.team.length > 0
+    ? v.team.filter((a) => a.archived === 0 && !a.temp).map((a) => ({ id: a.id, name: a.name }))
+    : (loaded_agents ?? []).filter((a) => a.archived === 0 && a.temp === 0).map((a) => ({ id: a.id, name: a.name })));
+  let senders = data.senders;
+  let created: { name: string; token: string } | null = null;
+  let editing: string | null = null;
+  const draw = () => {
+    const slot = document.querySelector<HTMLElement>("#account .senders");
+    if (slot === null) {
+      return;
+    }
+    slot.innerHTML = Html.senders_html(senders, active_agents(), created, editing);
+    const copy_btn = slot.querySelector<HTMLButtonElement>(".copy-tok");
+    if (copy_btn !== null && created !== null) {
+      const tok = created.token;
+      copy_btn.onclick = () => void navigator.clipboard.writeText(tok).then(() => toast("Token copied."), () => toast("Could not copy token."));
+    }
+    const dismiss_btn = slot.querySelector<HTMLButtonElement>(".dismiss-tok");
+    if (dismiss_btn !== null) {
+      dismiss_btn.onclick = () => { created = null; draw(); };
+    }
+    for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-edit]")) {
+      btn.onclick = () => { editing = btn.dataset.edit ?? null; draw(); };
+    }
+    for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-revoke]")) {
+      btn.onclick = async () => {
+        const id = btn.dataset.revoke ?? "";
+        btn.disabled = true;
+        const r = await fetch("/api/senders/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => null);
+        if (r?.ok) {
+          senders = senders.filter((x) => x.id !== id);
+          if (editing === id) {
+            editing = null;
+          }
+          draw();
+        } else {
+          btn.disabled = false;
+          toast("Could not revoke sender.");
+        }
+      };
+    }
+    const edit_form = slot.querySelector<HTMLFormElement>("form.sender-edit");
+    if (edit_form !== null) {
+      edit_form.querySelector<HTMLButtonElement>(".cancel-edit")?.addEventListener("click", () => { editing = null; draw(); });
+      edit_form.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const id = edit_form.dataset.id ?? "";
+        const err = edit_form.querySelector<HTMLElement>(".err");
+        const name = (edit_form.elements.namedItem("name") as HTMLInputElement).value.trim();
+        const agents = [...edit_form.querySelectorAll<HTMLInputElement>('input[name="agents"]:checked')].map((el) => el.value);
+        const r = await fetch("/api/senders/" + encodeURIComponent(id), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, agents }) }).catch(() => null);
+        const out = r === null ? null : ((await r.json().catch(() => null)) as { sender?: Sender; error?: string } | null);
+        if (r?.ok && out?.sender !== undefined) {
+          senders = senders.map((x) => (x.id === id ? out.sender as Sender : x));
+          editing = null;
+          draw();
+        } else if (err !== null) {
+          err.textContent = out?.error ?? "Could not save sender.";
+        }
+      };
+    }
+    const add_form = slot.querySelector<HTMLFormElement>("form.sender-add");
+    if (add_form !== null) {
+      add_form.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const err = add_form.querySelector<HTMLElement>(".err");
+        const name = (add_form.elements.namedItem("name") as HTMLInputElement).value.trim();
+        const agents = [...add_form.querySelectorAll<HTMLInputElement>('input[name="agents"]:checked')].map((el) => el.value);
+        const r = await fetch("/api/senders", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, agents }) }).catch(() => null);
+        const out = r === null ? null : ((await r.json().catch(() => null)) as { sender?: Sender; token?: string; error?: string } | null);
+        if (r?.ok && out?.sender !== undefined && typeof out.token === "string") {
+          senders = [...senders, out.sender];
+          created = { name: out.sender.name, token: out.token };
+          draw();
+        } else if (err !== null) {
+          err.textContent = out?.error ?? "Could not create sender.";
+        }
+      };
+    }
+  };
+  draw();
 }
 
 function mcp_draw(): void {
