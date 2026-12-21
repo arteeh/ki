@@ -1,61 +1,61 @@
 {
   "claude": {
-    "version": "2.1.353",
+    "version": "2.1.354",
     "files": {
       "linux-x64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.353/linux-x64/claude.zst",
-          "sha256": "95c3acaccb362875218c36a2bb9f8f3019a7b92298f9bedbbcfc1bc4fa561bb2",
-          "out": "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.354/linux-x64/claude.zst",
+          "sha256": "0c55b4b22dc71e21a9083c3850a413c9659d820ef7fd56dd3faaacd463317b3b",
+          "out": "90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5"
         }
       ],
       "linux-arm64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.353/linux-arm64/claude.zst",
-          "sha256": "936c94327bf4a5adfdb073941fd44312425f7456a33b165c7ad8043f5cbe7763",
-          "out": "c0a351036fc325af165946ea617f801764388bfa24adf211f778fcbcefb5b75c"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.354/linux-arm64/claude.zst",
+          "sha256": "c7b5fbd26effa3ae3de5dfd302e590cba4e4fc334869b5010550899d2440512c",
+          "out": "55193c39ec51dd1c4629b69717761f1ce4ff2fa1f119f8d9d99e5a23c27546ef"
         }
       ],
       "linux-x64-musl": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.353/linux-x64-musl/claude.zst",
-          "sha256": "3acd2219a76848c037e921490c8f0f5db37b424014bf108b2aca00381b1d59d3",
-          "out": "c9d8ec0b92b337fa34e2ee6a4baebb2f4bef29b0f9ba414ae0257765842a4482"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.354/linux-x64-musl/claude.zst",
+          "sha256": "933553374d10b91c6095fc7fa001e1e0abd4f81d6e6ad31bd6703aca84d9ccbb",
+          "out": "2bc73f664d12b392fbe6d492e6b947734dc0b23d8b957749bef34c728a02b092"
         }
       ],
       "linux-arm64-musl": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.353/linux-arm64-musl/claude.zst",
-          "sha256": "97ad3b792ffc73847f0a85cd44544c4cddf4629e28b5ff37e7cafb5bf2de0f65",
-          "out": "1a7a3e4d4031ab7509dc022bb997682e517eb7ec98ea66e5bfc78ef7c63f8e49"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.354/linux-arm64-musl/claude.zst",
+          "sha256": "5b08dd6159e06a04c3ad7e0c88deac5ca90550e41412907537dc294d153fe27f",
+          "out": "d2d5cae70e2ccbcf85a6fa04b40b302c92d4aa22b26926f2162a3ddf9a72bc93"
         }
       ],
       "darwin-x64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.353/darwin-x64/claude.zst",
-          "sha256": "a8d8c78c9e0f3812919aff316843c083168564107ff154f59d7f2d0c12deb1d1",
-          "out": "3584f9a715d2de3bdcd79a77b593cf44031df376fca2add271a1bb6c1ecfa8f7"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.354/darwin-x64/claude.zst",
+          "sha256": "286138e9a6566233e8cae934e310bc314535e6dcc281d18397daf6a55b609ee9",
+          "out": "671920b2761e3bb95c2c2392d7500e1452d49662102b76c9e1125dbd00adf479"
         }
       ],
       "darwin-arm64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.353/darwin-arm64/claude.zst",
-          "sha256": "18ad07e85cb99016d24ea1de1b1c43c7db86621d554fe25fe4d1326a7ee5f9d8",
-          "out": "c4b5965ddbc5a048f030e4a4ffc7afe572c85de113ecaf26f1ed1dbe2b125de5"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.354/darwin-arm64/claude.zst",
+          "sha256": "a1b0784bb7e33f44664f9d5017838ccd266b2d63264b9087eb4b24e790a58ec0",
+          "out": "249230c523fc20284f09e5f944511769cc4662a0e5799b37dbe545bd8d887618"
         }
       ],
       "win32-x64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.353/win32-x64/claude.exe.zst",
-          "sha256": "f5626b3f7bdebb2c75b182b5fb3073e83fb63b8f9b27a427ff6895fbeeb9b046",
-          "out": "133e0a0bcd1da2ce0184474e050d8976e76b8697e499b46b537adb4af905c9db"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.354/win32-x64/claude.exe.zst",
+          "sha256": "3c0bcad9fa80dc5c31343815bd265e524e1b0e1287d127e1da342611ee663047",
+          "out": "93abcc68fac0d2ae8fd38ad83a4e87318b899e441faf9ab1403632f380bd874f"
         }
       ],
       "win32-arm64": [
         {
-          "url": "https://downloads.claude.ai/claude-code-releases/2.1.353/win32-arm64/claude.exe.zst",
-          "sha256": "9b639b22b08d3bb3fe6f70405ba922e17995d41af0856116fda1e980c4cd5d04",
-          "out": "13a63afc3a56f497cd1a3b02504a49d8e0462a61ae24ea12da434a95e5fca5ce"
+          "url": "https://downloads.claude.ai/claude-code-releases/2.1.354/win32-arm64/claude.exe.zst",
+          "sha256": "01b2e3996cbf6a8eff42b12b9ff101c4320ff335d49599953bf9ac25d0d659ca",
+          "out": "1c114c837ef64aad71ed479f94650ae7779a4310d3d9a3386948507ed550e6e3"
         }
       ]
     }
