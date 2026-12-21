@@ -393,39 +393,49 @@ export function archived_html(team: View.Mate[]): string {
 // are no settings to show
 export function account_html(): string {
   const foot = `<div class="foot"><button class="chip out">Sign out</button><span class="ver"></span></div>`;
-  return `<div class="owned"></div><div class="notify-slot"></div>` + section_html("MCP servers", `<div class="mcp"></div>`) + section_html("Senders", `<div class="senders"></div>`) + section_html("Peers", `<div class="peers"></div>`) + `<div class="archived"></div>` + foot;
+  return `<div class="owned"></div><div class="notify-slot"></div>` + section_html("MCP servers", `<div class="mcp"></div>`) + section_html("API", `<div class="senders"></div>`) + section_html("Other Ki servers", `<div class="peers"></div>`) + `<div class="archived"></div>` + foot;
 }
 
-export function senders_html(senders: Sender[], agents: Array<{ id: string; name: string }>, created: { name: string; token: string } | null, editing: string | null): string {
+export function senders_html(senders: Sender[], agents: Array<{ id: string; name: string }>, created: { name: string; token: string } | null): string {
   const names = new Map(agents.map((a) => [a.id, a.name]));
-  const checks = (picked: string[]) => agents.length === 0
-    ? `<p class="muted">No active agents.</p>`
-    : `<div class="checks">${agents.map((a) => `<label class="check"><input type="checkbox" name="agents" value="${esc(a.id)}"${picked.includes(a.id) ? " checked" : ""}><span>${esc(a.name)}</span></label>`).join("")}</div>`;
-  const banner = created === null ? "" : `<div class="card token-once"><p>Token for <b>${esc(created.name)}</b> — copy it now; it won't be shown again.</p><div class="token-row"><code>${esc(created.token)}</code><button type="button" class="chip copy-tok">Copy</button><button type="button" class="chip dismiss-tok">Dismiss</button></div></div>`;
+  const banner = created === null ? "" : `<div class="card token-once"><p>API key for <b>${esc(created.name)}</b> — copy it now; it won't be shown again.</p><div class="token-row"><code>${esc(created.token)}</code><button type="button" class="chip copy-tok">Copy</button><button type="button" class="chip dismiss-tok">Dismiss</button></div></div>`;
   const row = (x: Sender) => {
-    if (editing === x.id) {
-      return `<form class="card sender-edit" data-id="${esc(x.id)}"><div class="set"><label>Name</label><div class="field"><input name="name" value="${esc(x.name)}" required></div></div><div class="set"><label>Allowed agents</label>${checks(x.agents)}</div><p class="err"></p><div class="actions"><button type="submit" class="chip">Save</button><button type="button" class="chip cancel-edit">Cancel</button></div></form>`;
-    }
     const allowed = x.agents.map((id) => names.get(id)).filter((n): n is string => n !== undefined);
     const used = x.used === 0 ? "Never used" : "Last used " + new Date(x.used).toLocaleString();
-    return `<div class="card sender-row" data-id="${esc(x.id)}"><div class="item"><p><b>${esc(x.name)}</b><small>Agents: ${esc(allowed.length === 0 ? "none" : allowed.join(", "))} · ${esc(used)}</small></p><div class="actions"><button type="button" class="chip" data-edit="${esc(x.id)}">Edit</button><button type="button" class="chip red" data-revoke="${esc(x.id)}">Revoke</button></div></div></div>`;
+    const summary = (allowed.length === 0 ? "No agents" : allowed.join(", ")) + " · " + used;
+    return `<li data-id="${esc(x.id)}"><button type="button" class="edit-row" data-edit="${esc(x.id)}"><span>${esc(x.name)}<small>${esc(summary)}</small></span></button><button type="button" class="out" data-revoke="${esc(x.id)}" aria-label="Remove ${esc(x.name)}">×</button></li>`;
   };
-  const list = senders.length === 0 ? `<p class="muted">No senders configured. External requests to <code>POST /api/message/&lt;agent&gt;</code> are refused until you add one.</p>` : senders.map(row).join("");
-  const add = `<form class="card sender-add"><p class="card-head">Add sender</p><div class="set"><label>Name</label><div class="field"><input name="name" placeholder="unattended-upgrades" required></div></div><div class="set"><label>Allowed agents</label>${checks(agents.length === 1 ? [agents[0].id] : [])}</div><p class="err"></p><div class="actions"><button type="submit" class="chip">Create sender</button></div></form>`;
-  return banner + list + add;
+  const rows = senders.length === 0 ? "" : `<ol class="mlist">${senders.map(row).join("")}</ol>`;
+  const add = `<button type="button" class="madd sender-add-btn">Add API key</button>`;
+  return banner + rows + add;
 }
 
-export function peers_html(peers: Peer[], editing: string | null): string {
+export function sender_dialog_html(sender: Sender | null, agents: Array<{ id: string; name: string }>): string {
+  const picked = sender !== null ? sender.agents : (agents.length === 1 ? [agents[0].id] : []);
+  const checks = agents.length === 0
+    ? `<p class="muted">No active agents.</p>`
+    : `<div class="checks">${agents.map((a) => `<label class="check"><input type="checkbox" name="agents" value="${esc(a.id)}"${picked.includes(a.id) ? " checked" : ""}><span>${esc(a.name)}</span></label>`).join("")}</div>`;
+  const title = sender === null ? "Add API key" : "Edit API key";
+  const submit = sender === null ? "Create API key" : "Save";
+  return `<div class="bar"><h2 id="dlg-title">${title}</h2><button type="button" class="chip close-dlg">Close</button></div><form><div class="set"><label for="api-key-name">Name</label><div class="field"><input id="api-key-name" name="name" value="${esc(sender?.name ?? "")}" placeholder="unattended-upgrades" required></div></div><div class="set"><label>Allow messages to these agents</label>${checks}</div><p class="err" role="alert"></p><div class="actions"><button type="button" class="chip cancel-dlg">Cancel</button><button type="submit" class="chip primary">${submit}</button></div></form>`;
+}
+
+export function peers_html(peers: Peer[]): string {
+  const desc = `<p class="muted">Add a server to let your agents message the other server's agents.</p>`;
   const row = (x: Peer) => {
-    if (editing === x.id) {
-      return `<form class="card peer-edit" data-id="${esc(x.id)}"><div class="set"><label>Name</label><div class="field"><input name="name" value="${esc(x.name)}" required></div></div><div class="set"><label>URL</label><div class="field"><input name="url" value="${esc(x.url)}" required></div></div><div class="set"><label>Token</label><div class="field"><input name="token" type="password" placeholder="Leave blank to keep current token"></div></div><p class="err"></p><div class="actions"><button type="submit" class="chip">Save</button><button type="button" class="chip cancel-edit">Cancel</button></div></form>`;
-    }
     const tok = x.tail === "" ? "Token set" : "Token …" + x.tail;
-    return `<div class="card peer-row" data-id="${esc(x.id)}"><div class="item"><p><b>${esc(x.name)}</b><small>${esc(x.url)} · ${esc(tok)}</small></p><div class="actions"><button type="button" class="chip" data-edit="${esc(x.id)}">Edit</button><button type="button" class="chip red" data-remove="${esc(x.id)}">Remove</button></div></div></div>`;
+    return `<li data-id="${esc(x.id)}"><button type="button" class="edit-row" data-edit="${esc(x.id)}"><span>${esc(x.name)}<small>${esc(x.url)} · ${esc(tok)}</small></span></button><button type="button" class="out" data-remove="${esc(x.id)}" aria-label="Remove ${esc(x.name)}">×</button></li>`;
   };
-  const list = peers.length === 0 ? `<p class="muted">No outbound peers configured. Add a remote Ki server to let agents message <code>agent@peer</code>.</p>` : peers.map(row).join("");
-  const add = `<form class="card peer-add"><p class="card-head">Add peer</p><div class="set"><label>Name</label><div class="field"><input name="name" placeholder="work" required></div></div><div class="set"><label>URL</label><div class="field"><input name="url" placeholder="https://ki.example.ts.net" required></div></div><div class="set"><label>Token</label><div class="field"><input name="token" type="password" placeholder="Sender token from remote server" required></div></div><p class="err"></p><div class="actions"><button type="submit" class="chip">Add peer</button></div></form>`;
-  return list + add;
+  const rows = peers.length === 0 ? "" : `<ol class="mlist">${peers.map(row).join("")}</ol>`;
+  const add = `<button type="button" class="madd peer-add-btn">Add server</button>`;
+  return desc + rows + add;
+}
+
+export function peer_dialog_html(peer: Peer | null): string {
+  const title = peer === null ? "Add server" : "Edit server";
+  const submit = peer === null ? "Add server" : "Save";
+  const tok_ph = peer === null ? "API key from the other Ki server" : "Leave blank to keep current token";
+  return `<div class="bar"><h2 id="dlg-title">${title}</h2><button type="button" class="chip close-dlg">Close</button></div><form><div class="set"><label for="peer-name">Name</label><div class="field"><input id="peer-name" name="name" value="${esc(peer?.name ?? "")}" placeholder="work" required></div></div><div class="set"><label for="peer-url">URL</label><div class="field"><input id="peer-url" name="url" value="${esc(peer?.url ?? "")}" placeholder="https://ki.example.ts.net" required></div></div><div class="set"><label for="peer-token">Token</label><div class="field"><input id="peer-token" name="token" type="password" placeholder="${tok_ph}"${peer === null ? " required" : ""}></div></div><p class="err" role="alert"></p><div class="actions"><button type="button" class="chip cancel-dlg">Cancel</button><button type="submit" class="chip primary">${submit}</button></div></form>`;
 }
 
 export function notify_html(notify: Notify): string {

@@ -2967,7 +2967,7 @@ function chat_to(agent: string): void {
 }
 
 function route(): void {
-  document.querySelector<HTMLDialogElement>(".models-dialog[open]")?.close();
+  document.querySelectorAll<HTMLDialogElement>(".models-dialog[open]").forEach((d) => d.close());
   const p = location.pathname;
   const form = FORM.test(p);
   const page = PAGES.includes(p) || form;
@@ -3450,6 +3450,73 @@ async function notify_draw(seq: number, refocus = false): Promise<void> {
   }
 }
 
+function open_form_dialog(
+  markup_html: string,
+  on_submit: (form: HTMLFormElement, err: HTMLElement | null) => Promise<boolean>,
+  on_closed?: () => void,
+): void {
+  const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const dialog = document.createElement("dialog");
+  dialog.className = "models-dialog";
+  dialog.setAttribute("aria-labelledby", "dlg-title");
+  dialog.innerHTML = markup_html;
+  $("#account").appendChild(dialog);
+
+  let handled_focus = false;
+  dialog.onclick = (ev) => {
+    const target = ev.target as HTMLElement;
+    if (target.closest(".close-dlg, .cancel-dlg") !== null) {
+      dialog.close();
+      return;
+    }
+    if (ev.target !== dialog || ev.detail === 0) {
+      return;
+    }
+    const box = dialog.getBoundingClientRect();
+    if (ev.clientX < box.left || ev.clientX > box.right || ev.clientY < box.top || ev.clientY > box.bottom) {
+      dialog.close();
+    }
+  };
+
+  const form = dialog.querySelector<HTMLFormElement>("form");
+  if (form !== null) {
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const err = form.querySelector<HTMLElement>(".err");
+      const submit = form.querySelector<HTMLButtonElement>("button[type=submit]");
+      if (err !== null) {
+        err.textContent = "";
+      }
+      if (submit !== null) {
+        submit.disabled = true;
+      }
+      const ok = await on_submit(form, err);
+      if (ok) {
+        handled_focus = true;
+        dialog.close();
+        on_closed?.();
+      } else if (submit !== null) {
+        submit.disabled = false;
+      }
+    };
+  }
+
+  dialog.onclose = () => {
+    if (form !== null) {
+      RENEW.dirty.delete(form);
+    }
+    dialog.remove();
+    if (!handled_focus && trigger !== null && trigger.isConnected) {
+      trigger.focus();
+    }
+  };
+
+  dialog.showModal();
+  if (DESK.matches) {
+    dialog.querySelector<HTMLInputElement>("form input:not([type=checkbox])")?.focus();
+  }
+}
+
 async function senders_load(seq: number): Promise<void> {
   const box = document.querySelector<HTMLElement>("#account .senders");
   if (box === null) {
@@ -3468,7 +3535,7 @@ async function senders_load(seq: number): Promise<void> {
   }
   const data = res?.ok ? ((await res.json().catch(() => null)) as { senders?: Sender[] } | null) : null;
   if (data?.senders === undefined) {
-    box.innerHTML = `<p class="muted">Could not load senders.</p>`;
+    box.innerHTML = `<p class="muted">Could not load API keys.</p>`;
     return;
   }
   const loaded_agents = agents_res?.ok ? ((await agents_res.json().catch(() => null)) as { agents?: Array<{ id: string; name: string; archived: number; temp: number }> } | null)?.agents : undefined;
@@ -3476,14 +3543,56 @@ async function senders_load(seq: number): Promise<void> {
     ? v.team.filter((a) => a.archived === 0 && !a.temp).map((a) => ({ id: a.id, name: a.name }))
     : (loaded_agents ?? []).filter((a) => a.archived === 0 && a.temp === 0).map((a) => ({ id: a.id, name: a.name })));
   let senders = data.senders;
-  let created: { name: string; token: string } | null = null;
-  let editing: string | null = null;
+  let created: { id: string; name: string; token: string } | null = null;
+
+  const open_sender_modal = (existing: Sender | null) => {
+    open_form_dialog(
+      Html.sender_dialog_html(existing, active_agents()),
+      async (form, err) => {
+        const name = (form.elements.namedItem("name") as HTMLInputElement).value.trim();
+        const agents = [...form.querySelectorAll<HTMLInputElement>('input[name="agents"]:checked')].map((el) => el.value);
+        if (existing === null) {
+          const r = await fetch("/api/senders", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, agents }) }).catch(() => null);
+          const out = r === null ? null : ((await r.json().catch(() => null)) as { sender?: Sender; token?: string; error?: string } | null);
+          if (r?.ok && out?.sender !== undefined && typeof out.token === "string") {
+            senders = [...senders, out.sender];
+            created = { id: out.sender.id, name: out.sender.name, token: out.token };
+            return true;
+          }
+          if (err !== null) {
+            err.textContent = out?.error ?? "Could not create API key.";
+          }
+          return false;
+        }
+        const r = await fetch("/api/senders/" + encodeURIComponent(existing.id), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, agents }) }).catch(() => null);
+        const out = r === null ? null : ((await r.json().catch(() => null)) as { sender?: Sender; error?: string } | null);
+        if (r?.ok && out?.sender !== undefined) {
+          senders = senders.map((x) => (x.id === existing.id ? out.sender as Sender : x));
+          return true;
+        }
+        if (err !== null) {
+          err.textContent = out?.error ?? "Could not save API key.";
+        }
+        return false;
+      },
+      () => {
+        draw();
+        const fresh = document.querySelector<HTMLElement>("#account .senders");
+        if (existing === null) {
+          fresh?.querySelector<HTMLButtonElement>(".copy-tok")?.focus();
+        } else {
+          fresh?.querySelector<HTMLButtonElement>(`[data-edit="${CSS.escape(existing.id)}"]`)?.focus();
+        }
+      },
+    );
+  };
+
   const draw = () => {
     const slot = document.querySelector<HTMLElement>("#account .senders");
     if (slot === null) {
       return;
     }
-    slot.innerHTML = Html.senders_html(senders, active_agents(), created, editing);
+    slot.innerHTML = Html.senders_html(senders, active_agents(), created);
     const copy_btn = slot.querySelector<HTMLButtonElement>(".copy-tok");
     if (copy_btn !== null && created !== null) {
       const tok = created.token;
@@ -3491,10 +3600,23 @@ async function senders_load(seq: number): Promise<void> {
     }
     const dismiss_btn = slot.querySelector<HTMLButtonElement>(".dismiss-tok");
     if (dismiss_btn !== null) {
-      dismiss_btn.onclick = () => { created = null; draw(); };
+      dismiss_btn.onclick = () => {
+        created = null;
+        draw();
+        document.querySelector<HTMLButtonElement>("#account .senders .sender-add-btn")?.focus();
+      };
+    }
+    const add_btn = slot.querySelector<HTMLButtonElement>(".sender-add-btn");
+    if (add_btn !== null) {
+      add_btn.onclick = () => open_sender_modal(null);
     }
     for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-edit]")) {
-      btn.onclick = () => { editing = btn.dataset.edit ?? null; draw(); };
+      btn.onclick = () => {
+        const hit = senders.find((x) => x.id === btn.dataset.edit);
+        if (hit !== undefined) {
+          open_sender_modal(hit);
+        }
+      };
     }
     for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-revoke]")) {
       btn.onclick = async () => {
@@ -3503,51 +3625,14 @@ async function senders_load(seq: number): Promise<void> {
         const r = await fetch("/api/senders/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => null);
         if (r?.ok) {
           senders = senders.filter((x) => x.id !== id);
-          if (editing === id) {
-            editing = null;
+          if (created?.id === id) {
+            created = null;
           }
           draw();
+          document.querySelector<HTMLButtonElement>("#account .senders .sender-add-btn")?.focus();
         } else {
           btn.disabled = false;
-          toast("Could not revoke sender.");
-        }
-      };
-    }
-    const edit_form = slot.querySelector<HTMLFormElement>("form.sender-edit");
-    if (edit_form !== null) {
-      edit_form.querySelector<HTMLButtonElement>(".cancel-edit")?.addEventListener("click", () => { editing = null; draw(); });
-      edit_form.onsubmit = async (ev) => {
-        ev.preventDefault();
-        const id = edit_form.dataset.id ?? "";
-        const err = edit_form.querySelector<HTMLElement>(".err");
-        const name = (edit_form.elements.namedItem("name") as HTMLInputElement).value.trim();
-        const agents = [...edit_form.querySelectorAll<HTMLInputElement>('input[name="agents"]:checked')].map((el) => el.value);
-        const r = await fetch("/api/senders/" + encodeURIComponent(id), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, agents }) }).catch(() => null);
-        const out = r === null ? null : ((await r.json().catch(() => null)) as { sender?: Sender; error?: string } | null);
-        if (r?.ok && out?.sender !== undefined) {
-          senders = senders.map((x) => (x.id === id ? out.sender as Sender : x));
-          editing = null;
-          draw();
-        } else if (err !== null) {
-          err.textContent = out?.error ?? "Could not save sender.";
-        }
-      };
-    }
-    const add_form = slot.querySelector<HTMLFormElement>("form.sender-add");
-    if (add_form !== null) {
-      add_form.onsubmit = async (ev) => {
-        ev.preventDefault();
-        const err = add_form.querySelector<HTMLElement>(".err");
-        const name = (add_form.elements.namedItem("name") as HTMLInputElement).value.trim();
-        const agents = [...add_form.querySelectorAll<HTMLInputElement>('input[name="agents"]:checked')].map((el) => el.value);
-        const r = await fetch("/api/senders", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, agents }) }).catch(() => null);
-        const out = r === null ? null : ((await r.json().catch(() => null)) as { sender?: Sender; token?: string; error?: string } | null);
-        if (r?.ok && out?.sender !== undefined && typeof out.token === "string") {
-          senders = [...senders, out.sender];
-          created = { name: out.sender.name, token: out.token };
-          draw();
-        } else if (err !== null) {
-          err.textContent = out?.error ?? "Could not create sender.";
+          toast("Could not remove API key.");
         }
       };
     }
@@ -3570,19 +3655,71 @@ async function peers_load(seq: number): Promise<void> {
   }
   const data = res?.ok ? ((await res.json().catch(() => null)) as { peers?: Peer[] } | null) : null;
   if (data?.peers === undefined) {
-    box.innerHTML = `<p class="muted">Could not load peers.</p>`;
+    box.innerHTML = `<p class="muted">Could not load servers.</p>`;
     return;
   }
   let peers = data.peers;
-  let editing: string | null = null;
+
+  const open_peer_modal = (existing: Peer | null) => {
+    open_form_dialog(
+      Html.peer_dialog_html(existing),
+      async (form, err) => {
+        const name = (form.elements.namedItem("name") as HTMLInputElement).value.trim();
+        const url = (form.elements.namedItem("url") as HTMLInputElement).value.trim();
+        const token = (form.elements.namedItem("token") as HTMLInputElement).value.trim();
+        if (existing === null) {
+          const r = await fetch("/api/peers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, url, token }) }).catch(() => null);
+          const out = r === null ? null : ((await r.json().catch(() => null)) as { peer?: Peer; error?: string } | null);
+          if (r?.ok && out?.peer !== undefined) {
+            peers = [...peers, out.peer];
+            return true;
+          }
+          if (err !== null) {
+            err.textContent = out?.error ?? "Could not add server.";
+          }
+          return false;
+        }
+        const body = token === "" ? { name, url } : { name, url, token };
+        const r = await fetch("/api/peers/" + encodeURIComponent(existing.id), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+        const out = r === null ? null : ((await r.json().catch(() => null)) as { peer?: Peer; error?: string } | null);
+        if (r?.ok && out?.peer !== undefined) {
+          peers = peers.map((x) => (x.id === existing.id ? out.peer as Peer : x));
+          return true;
+        }
+        if (err !== null) {
+          err.textContent = out?.error ?? "Could not save server.";
+        }
+        return false;
+      },
+      () => {
+        draw();
+        const fresh = document.querySelector<HTMLElement>("#account .peers");
+        if (existing === null) {
+          fresh?.querySelector<HTMLButtonElement>(".peer-add-btn")?.focus();
+        } else {
+          fresh?.querySelector<HTMLButtonElement>(`[data-edit="${CSS.escape(existing.id)}"]`)?.focus();
+        }
+      },
+    );
+  };
+
   const draw = () => {
     const slot = document.querySelector<HTMLElement>("#account .peers");
     if (slot === null) {
       return;
     }
-    slot.innerHTML = Html.peers_html(peers, editing);
+    slot.innerHTML = Html.peers_html(peers);
+    const add_btn = slot.querySelector<HTMLButtonElement>(".peer-add-btn");
+    if (add_btn !== null) {
+      add_btn.onclick = () => open_peer_modal(null);
+    }
     for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-edit]")) {
-      btn.onclick = () => { editing = btn.dataset.edit ?? null; draw(); };
+      btn.onclick = () => {
+        const hit = peers.find((x) => x.id === btn.dataset.edit);
+        if (hit !== undefined) {
+          open_peer_modal(hit);
+        }
+      };
     }
     for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-remove]")) {
       btn.onclick = async () => {
@@ -3591,53 +3728,11 @@ async function peers_load(seq: number): Promise<void> {
         const r = await fetch("/api/peers/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => null);
         if (r?.ok) {
           peers = peers.filter((x) => x.id !== id);
-          if (editing === id) {
-            editing = null;
-          }
           draw();
+          document.querySelector<HTMLButtonElement>("#account .peers .peer-add-btn")?.focus();
         } else {
           btn.disabled = false;
-          toast("Could not remove peer.");
-        }
-      };
-    }
-    const edit_form = slot.querySelector<HTMLFormElement>("form.peer-edit");
-    if (edit_form !== null) {
-      edit_form.querySelector<HTMLButtonElement>(".cancel-edit")?.addEventListener("click", () => { editing = null; draw(); });
-      edit_form.onsubmit = async (ev) => {
-        ev.preventDefault();
-        const id = edit_form.dataset.id ?? "";
-        const err = edit_form.querySelector<HTMLElement>(".err");
-        const name = (edit_form.elements.namedItem("name") as HTMLInputElement).value.trim();
-        const url = (edit_form.elements.namedItem("url") as HTMLInputElement).value.trim();
-        const token = (edit_form.elements.namedItem("token") as HTMLInputElement).value.trim();
-        const body = token === "" ? { name, url } : { name, url, token };
-        const r = await fetch("/api/peers/" + encodeURIComponent(id), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
-        const out = r === null ? null : ((await r.json().catch(() => null)) as { peer?: Peer; error?: string } | null);
-        if (r?.ok && out?.peer !== undefined) {
-          peers = peers.map((x) => (x.id === id ? out.peer as Peer : x));
-          editing = null;
-          draw();
-        } else if (err !== null) {
-          err.textContent = out?.error ?? "Could not save peer.";
-        }
-      };
-    }
-    const add_form = slot.querySelector<HTMLFormElement>("form.peer-add");
-    if (add_form !== null) {
-      add_form.onsubmit = async (ev) => {
-        ev.preventDefault();
-        const err = add_form.querySelector<HTMLElement>(".err");
-        const name = (add_form.elements.namedItem("name") as HTMLInputElement).value.trim();
-        const url = (add_form.elements.namedItem("url") as HTMLInputElement).value.trim();
-        const token = (add_form.elements.namedItem("token") as HTMLInputElement).value.trim();
-        const r = await fetch("/api/peers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, url, token }) }).catch(() => null);
-        const out = r === null ? null : ((await r.json().catch(() => null)) as { peer?: Peer; error?: string } | null);
-        if (r?.ok && out?.peer !== undefined) {
-          peers = [...peers, out.peer];
-          draw();
-        } else if (err !== null) {
-          err.textContent = out?.error ?? "Could not add peer.";
+          toast("Could not remove server.");
         }
       };
     }
