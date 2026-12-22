@@ -1486,7 +1486,7 @@ function anchor_keep(from_ro: boolean): void {
     return;
   }
   if (SCROLL.end) {
-    if (from_ro && !at_end()) {
+    if (from_ro) {
       to_end();
     }
     return;
@@ -2585,7 +2585,7 @@ function at_end(): boolean {
 }
 
 function to_end(): void {
-  LOG.scrollTop = LOG.scrollHeight - LOG.clientHeight;
+  LOG.scrollTop = LOG.scrollHeight;
   SCROLL.y = LOG.scrollTop;
 }
 
