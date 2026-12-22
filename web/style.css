@@ -744,7 +744,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .mlist :is(.grip, .out) { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 7px; color: var(--mid); font-size: 16px; }
 .mlist .out svg { width: 14px; height: 14px; stroke-width: 2; }
 .mlist .grip { cursor: grab; touch-action: none; }
-.mlist .row-info { flex: 1; min-width: 0; padding: 4px 0; overflow-wrap: anywhere; }
+.mlist .row-info { padding: 4px 0; }
 .mlist .row-info small { display: block; margin-left: 0; color: var(--mid); font-size: 12.5px; }
 .mlist .edit-row { flex: 1; min-width: 0; display: flex; align-items: center; min-height: 30px; padding: 4px 6px; margin-left: -6px; border-radius: 7px; text-align: left; }
 .mlist .edit-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -767,7 +767,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .models-dialog fieldset.checks-group legend { display: block; padding: 0; font-size: 14px; font-weight: 500; }
 .models-dialog .checks { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 6px; }
 .models-dialog .check { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
-.models-dialog .test-note { margin: 0; color: var(--mid); font-size: 13px; }
+.models-dialog .test-note { margin: 0; color: var(--mid); font-size: 13px; overflow-wrap: anywhere; }
 .models-dialog .test-note.fail { color: var(--red); }
 .models-dialog .test-note:empty { display: none; }
 .models-dialog .err { margin: 0; color: var(--red); font-size: 13px; }

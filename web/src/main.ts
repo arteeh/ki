@@ -3414,7 +3414,7 @@ async function account(): Promise<void> {
     return;
   }
   try {
-    settings_draw(page);
+    settings_draw(page, seq);
   } catch (err) {
     console.error(err);
     retry_note(owned, "Could not display the server's settings.", () => void account());
@@ -3656,6 +3656,7 @@ async function senders_load(seq: number): Promise<void> {
   const loaded_agents = agents_res?.ok ? ((await agents_res.json().catch(() => null)) as { agents?: Array<{ id: string; name: string; archived: number; parent: string | null; ord: number; temp: number }> } | null)?.agents : undefined;
   const active_agents = () => ordered_active_agents(v.team.length > 0 ? v.team : loaded_agents ?? []);
   let senders = data.senders;
+  const deleting = new Set<string>();
   const still_here = () => seq === PAGE_SEQ && PAGES.includes(location.pathname);
 
   const open_sender_modal = () => {
@@ -3688,31 +3689,65 @@ async function senders_load(seq: number): Promise<void> {
         draw();
         document.querySelector<HTMLButtonElement>("#account .senders .sender-add-btn")?.focus();
       },
-      (_dialog, form) => {
+      (dialog, form) => {
         const tok_input = form.querySelector<HTMLInputElement>("#api-key-token");
         const copy_btn = form.querySelector<HTMLButtonElement>(".copy-tok");
+        let closed = false;
         let timer = 0;
+        const show_copy_err = () => {
+          tok_input?.focus();
+          tok_input?.select();
+          const err = form.querySelector<HTMLElement>(".err");
+          if (err !== null) {
+            err.textContent = "Could not copy automatically — the API key is selected so you can copy it manually.";
+          }
+        };
         if (tok_input !== null) {
           tok_input.onclick = () => tok_input.select();
         }
         if (copy_btn !== null) {
           copy_btn.onclick = () => {
-            void navigator.clipboard.writeText(token).then(
+            const write = navigator.clipboard?.writeText?.bind(navigator.clipboard);
+            if (write === undefined) {
+              show_copy_err();
+              return;
+            }
+            let p: Promise<void>;
+            try {
+              p = write(token);
+            } catch {
+              show_copy_err();
+              return;
+            }
+            void p.then(
               () => {
-                copy_btn.textContent = "Copied";
-                clearTimeout(timer);
-                timer = window.setTimeout(() => (copy_btn.textContent = "Copy"), 1500);
-              },
-              () => {
+                if (closed || !dialog.open) {
+                  return;
+                }
                 const err = form.querySelector<HTMLElement>(".err");
                 if (err !== null) {
-                  err.textContent = "Could not copy API key.";
+                  err.textContent = "";
+                }
+                copy_btn.textContent = "Copied";
+                clearTimeout(timer);
+                timer = window.setTimeout(() => {
+                  if (!closed && dialog.open) {
+                    copy_btn.textContent = "Copy";
+                  }
+                }, 1500);
+              },
+              () => {
+                if (!closed && dialog.open) {
+                  show_copy_err();
                 }
               },
             );
           };
         }
-        return () => clearTimeout(timer);
+        return () => {
+          closed = true;
+          clearTimeout(timer);
+        };
       },
     );
   };
@@ -3731,30 +3766,40 @@ async function senders_load(seq: number): Promise<void> {
       add_btn.onclick = () => open_sender_modal();
     }
     for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-revoke]")) {
-      btn.onclick = async () => {
-        if (btn.disabled) {
-          return;
-        }
-        const id = btn.dataset.revoke ?? "";
+      const id = btn.dataset.revoke ?? "";
+      if (deleting.has(id)) {
         btn.disabled = true;
-        const r = await fetch("/api/senders/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => null);
-        if (r?.status === 401) {
-          signed_out();
+      }
+      btn.onclick = async () => {
+        if (btn.disabled || deleting.has(id)) {
           return;
         }
-        if (r?.ok) {
-          if (!still_here()) {
+        deleting.add(id);
+        btn.disabled = true;
+        try {
+          const r = await fetch("/api/senders/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => null);
+          if (r?.status === 401) {
+            signed_out();
             return;
           }
-          senders = senders.filter((x) => x.id !== id);
-          draw();
-          document.querySelector<HTMLButtonElement>("#account .senders .sender-add-btn")?.focus();
-        } else {
-          const out = r === null ? null : ((await r.json().catch(() => null)) as { error?: string } | null);
-          if (still_here()) {
-            btn.disabled = false;
+          if (r?.ok) {
+            deleting.delete(id);
+            if (!still_here()) {
+              return;
+            }
+            senders = senders.filter((x) => x.id !== id);
+            draw();
+            document.querySelector<HTMLButtonElement>("#account .senders .sender-add-btn")?.focus();
+          } else {
+            const out = r === null ? null : ((await r.json().catch(() => null)) as { error?: string } | null);
+            deleting.delete(id);
+            if (still_here()) {
+              draw();
+            }
+            toast(api_key_error(out?.error, "Could not remove API key."));
           }
-          toast(api_key_error(out?.error, "Could not remove API key."));
+        } finally {
+          deleting.delete(id);
         }
       };
     }
@@ -3781,12 +3826,15 @@ async function peers_load(seq: number): Promise<void> {
     return;
   }
   let peers = data.peers;
+  const deleting = new Set<string>();
   const still_here = () => seq === PAGE_SEQ && PAGES.includes(location.pathname);
 
   const open_peer_modal = (existing: Peer | null) => {
+    let cancel_test = () => {};
     open_form_dialog(
       Html.peer_dialog_html(existing),
       async (form): Promise<FormResult> => {
+        cancel_test();
         const name = (form.elements.namedItem("name") as HTMLInputElement).value.trim();
         const url = (form.elements.namedItem("url") as HTMLInputElement).value.trim();
         const token = (form.elements.namedItem("token") as HTMLInputElement).value.trim();
@@ -3844,10 +3892,14 @@ async function peers_load(seq: number): Promise<void> {
         let test_seq = 0;
         let test_abort: AbortController | null = null;
 
-        const clear_test = () => {
+        cancel_test = () => {
           test_seq++;
           test_abort?.abort();
           test_abort = null;
+        };
+
+        const clear_test = () => {
+          cancel_test();
           if (note !== null) {
             note.textContent = "";
             note.classList.remove("fail");
@@ -3896,51 +3948,58 @@ async function peers_load(seq: number): Promise<void> {
             if (token !== "") {
               payload.token = token;
             }
-            const r = await fetch("/api/peers/test", {
-              method  : "POST",
-              headers : { "content-type": "application/json" },
-              body    : JSON.stringify(payload),
-              signal  : ac.signal,
-            }).catch(() => null);
-            if (my_seq !== test_seq || !dialog.open) {
-              return;
-            }
-            test_abort = null;
-            test_btn.textContent = "Test connection";
-            if (!close_btn?.disabled) {
-              test_btn.disabled = false;
-              if (submit_btn !== null) {
-                submit_btn.disabled = false;
+            try {
+              const r = await fetch("/api/peers/test", {
+                method  : "POST",
+                headers : { "content-type": "application/json" },
+                body    : JSON.stringify(payload),
+                signal  : ac.signal,
+              }).catch(() => null);
+              if (my_seq !== test_seq || !dialog.open) {
+                return;
               }
-            }
-            if (r?.status === 401) {
-              signed_out();
-              return;
-            }
-            const out = r === null ? null : ((await r.json().catch(() => null)) as { ok?: boolean; agents?: Array<{ name: string }>; error?: string } | null);
-            if (my_seq !== test_seq || !dialog.open) {
-              return;
-            }
-            if (note === null) {
-              return;
-            }
-            if (r?.ok && out?.ok === true && Array.isArray(out.agents)) {
-              note.classList.remove("fail");
-              note.textContent = out.agents.length === 0
-                ? "Connected — this API key has no allowed agents."
-                : "Connected — allowed agents: " + out.agents.map((a) => a.name).join(", ");
-            } else {
-              note.classList.add("fail");
-              note.textContent = server_error(out?.error, "Could not connect to server.");
+              if (r?.status === 401) {
+                signed_out();
+                return;
+              }
+              const out = r === null ? null : ((await r.json().catch(() => null)) as { ok?: boolean; agents?: Array<{ name: string }>; skipped?: number; error?: string } | null);
+              if (my_seq !== test_seq || !dialog.open) {
+                return;
+              }
+              if (note === null) {
+                return;
+              }
+              if (r?.ok && out?.ok === true && Array.isArray(out.agents)) {
+                note.classList.remove("fail");
+                const skipped = typeof out.skipped === "number" && out.skipped > 0 ? out.skipped : 0;
+                const skip_note = skipped === 1
+                  ? "1 allowed agent was skipped because its name cannot be addressed remotely."
+                  : skipped + " allowed agents were skipped because their names cannot be addressed remotely.";
+                note.textContent = out.agents.length === 0
+                  ? (skipped > 0 ? "Connected — " + skip_note : "Connected — this API key has no allowed agents.")
+                  : "Connected — allowed agents: " + out.agents.map((a) => a.name).join(", ") + (skipped > 0 ? " (" + skip_note + ")" : "");
+              } else {
+                note.classList.add("fail");
+                note.textContent = server_error(out?.error, "Could not connect to server.");
+              }
+            } finally {
+              if (test_abort === ac) {
+                test_abort = null;
+              }
+              if (my_seq === test_seq && dialog.open) {
+                test_btn.textContent = "Test connection";
+                if (!close_btn?.disabled) {
+                  test_btn.disabled = false;
+                  if (submit_btn !== null) {
+                    submit_btn.disabled = false;
+                  }
+                }
+              }
             }
           };
         }
 
-        return () => {
-          test_seq++;
-          test_abort?.abort();
-          test_abort = null;
-        };
+        return () => cancel_test();
       },
     );
   };
@@ -3967,30 +4026,40 @@ async function peers_load(seq: number): Promise<void> {
       };
     }
     for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-remove]")) {
-      btn.onclick = async () => {
-        if (btn.disabled) {
-          return;
-        }
-        const id = btn.dataset.remove ?? "";
+      const id = btn.dataset.remove ?? "";
+      if (deleting.has(id)) {
         btn.disabled = true;
-        const r = await fetch("/api/peers/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => null);
-        if (r?.status === 401) {
-          signed_out();
+      }
+      btn.onclick = async () => {
+        if (btn.disabled || deleting.has(id)) {
           return;
         }
-        if (r?.ok) {
-          if (!still_here()) {
+        deleting.add(id);
+        btn.disabled = true;
+        try {
+          const r = await fetch("/api/peers/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => null);
+          if (r?.status === 401) {
+            signed_out();
             return;
           }
-          peers = peers.filter((x) => x.id !== id);
-          draw();
-          document.querySelector<HTMLButtonElement>("#account .peers .peer-add-btn")?.focus();
-        } else {
-          const out = r === null ? null : ((await r.json().catch(() => null)) as { error?: string } | null);
-          if (still_here()) {
-            btn.disabled = false;
+          if (r?.ok) {
+            deleting.delete(id);
+            if (!still_here()) {
+              return;
+            }
+            peers = peers.filter((x) => x.id !== id);
+            draw();
+            document.querySelector<HTMLButtonElement>("#account .peers .peer-add-btn")?.focus();
+          } else {
+            const out = r === null ? null : ((await r.json().catch(() => null)) as { error?: string } | null);
+            deleting.delete(id);
+            if (still_here()) {
+              draw();
+            }
+            toast(server_error(out?.error, "Could not remove server."));
           }
-          toast(server_error(out?.error, "Could not remove server."));
+        } finally {
+          deleting.delete(id);
         }
       };
     }
@@ -4118,10 +4187,11 @@ async function notify_off(reg: ServiceWorkerRegistration): Promise<Record<string
   return {};
 }
 
-function settings_draw(page: Page): void {
+function settings_draw(page: Page, seq: number): void {
   $("#account .owned").innerHTML = Html.settings_html(page);
   $("#account .foot .ver").textContent = "Ki " + page.ki;
   const form = $("#account form.settings", HTMLFormElement);
+  const active_page = () => form.isConnected && seq === PAGE_SEQ && PAGES.includes(location.pathname);
   for (const input of form.querySelectorAll("input")) input.enterKeyHint = "done";
   const row = (key: string) => page.settings.find((r) => r.key === key);
   type Prof = { id: string; name: string; list: string[] };
@@ -4278,19 +4348,42 @@ function settings_draw(page: Page): void {
     }
     ones_draw();
   };
+  const block_html = (c: (typeof Html.COMPANIES)[number]) => Html.mlist_html("m:" + c.company, (blocks.get(c.company) ?? []).map((m) => ({
+    value : m,
+    text  : m,
+    off   : c.company === "openrouter" ? router_why(m) : sub_off(c.vendor, m),
+  })), row("models")?.from === "env");
+  const blocks_drawn = new Map<Company, string>();
   const blocks_draw = (focus?: string, only?: Company) => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     for (const c of Html.COMPANIES) {
       if (only !== undefined && c.company !== only) {
         continue;
       }
       const wrap = form.querySelector<HTMLElement>(`.mwrap[data-l="m:${c.company}"]`);
-      const models = blocks.get(c.company) ?? [];
-      if (wrap !== null) {
-        wrap.innerHTML = Html.mlist_html("m:" + c.company, models.map((m) => ({
-          value : m,
-          text  : m,
-          off   : c.company === "openrouter" ? router_why(m) : sub_off(c.vendor, m),
-        })), row("models")?.from === "env");
+      if (wrap === null) {
+        continue;
+      }
+      const html = block_html(c);
+      if (blocks_drawn.get(c.company) === html) {
+        continue;
+      }
+      let restore: string | null = null;
+      if (focus === undefined && active !== null && wrap.contains(active)) {
+        const l = active.dataset.l;
+        const j = active.dataset.j;
+        if (active.classList.contains("madd") && l) {
+          restore = `.madd[data-l="${CSS.escape(l)}"]`;
+        } else if (active.classList.contains("out") && l && j !== undefined) {
+          restore = `.out[data-l="${CSS.escape(l)}"][data-j="${CSS.escape(j)}"]`;
+        } else if (active.classList.contains("grip") && l && j !== undefined) {
+          restore = `.grip[data-l="${CSS.escape(l)}"][data-j="${CSS.escape(j)}"]`;
+        }
+      }
+      blocks_drawn.set(c.company, html);
+      wrap.innerHTML = html;
+      if (restore !== null && active !== null && !active.isConnected) {
+        (wrap.querySelector<HTMLElement>(restore) ?? wrap.querySelector<HTMLElement>(".madd"))?.focus();
       }
     }
     (focus === undefined ? null : form.querySelector<HTMLElement>(focus))?.focus();
@@ -4417,6 +4510,7 @@ function settings_draw(page: Page): void {
       } else {
         body = secret ? { keys: { [key.slice(4)]: value } } : { set: { [key]: value } };
       }
+      const or_at = or_gen;
       RENEW.saving++;
       const out = await View.post("/api/settings", { version: page.version, ...body }).finally(() => RENEW.saving--);
       if (!out.ok) {
@@ -4431,13 +4525,15 @@ function settings_draw(page: Page): void {
             }
           }
           if (!dirty.size) RENEW.dirty.delete(form);
+          const or_refetch = or_gen;
           const fresh = await fetch("/api/settings").then((r) => (r.ok ? r.json() as Promise<Page> : null)).catch(() => null);
-          if (!form.isConnected) return;
+          if (!active_page()) return;
           if (fresh !== null) {
             const previous = page;
             page = fresh;
-            if (page.lists.router === null && previous.lists.router !== null) page.lists.router = previous.lists.router;
-            if (page.lists.stt === null && previous.lists.stt !== null) page.lists.stt = previous.lists.stt;
+            if (or_gen > or_refetch || (page.lists.router === null && previous.lists.router !== null)) page.lists.router = previous.lists.router;
+            if (or_gen > or_refetch || (page.lists.stt === null && previous.lists.stt !== null)) page.lists.stt = previous.lists.stt;
+            if (or_gen > or_refetch) refresh_default_compactor();
             sync(previous);
           }
           for (const k of stale) {
@@ -4453,7 +4549,7 @@ function settings_draw(page: Page): void {
           dirty_at.delete(key);
           if (!dirty.size) RENEW.dirty.delete(form);
         }
-        if (!form.isConnected) return;
+        if (!active_page()) return;
         if (revisions.get(key) === rev) {
           revert(key);
           const target = typeof out.key === "string" && out.key !== "" ? out.key : key;
@@ -4464,8 +4560,9 @@ function settings_draw(page: Page): void {
       }
       const previous = page;
       page = out as Page;
-      if (page.lists.router === null && previous.lists.router !== null) page.lists.router = previous.lists.router;
-      if (page.lists.stt === null && previous.lists.stt !== null) page.lists.stt = previous.lists.stt;
+      if (or_gen > or_at || (page.lists.router === null && previous.lists.router !== null)) page.lists.router = previous.lists.router;
+      if (or_gen > or_at || (page.lists.stt === null && previous.lists.stt !== null)) page.lists.stt = previous.lists.stt;
+      if (or_gen > or_at) refresh_default_compactor();
       remember_profiles();
       if (Array.isArray(value)) {
         for (const p of value) {
@@ -4480,7 +4577,7 @@ function settings_draw(page: Page): void {
         dirty_at.delete(key);
       }
       if (!dirty.size) RENEW.dirty.delete(form);
-      if (!form.isConnected) return;
+      if (!active_page()) return;
       if (revisions.get(key) === rev) {
         const section = area ?? section_of(key);
         const from = section?.querySelector(".from");
@@ -4504,7 +4601,7 @@ function settings_draw(page: Page): void {
         dirty_at.delete(key);
         if (!dirty.size) RENEW.dirty.delete(form);
       }
-      if (!form.isConnected) return;
+      if (!active_page()) return;
       if (revisions.get(key) === rev) {
         revert(key);
         error(key, err_why(e), area);
@@ -4557,7 +4654,9 @@ function settings_draw(page: Page): void {
     if (key === "vendors" || key === "zdr") profs_draw();
     warning();
   };
+  let profs_stale = false;
   const profs_draw = (focus?: string) => {
+    profs_stale = false;
     if (box !== null) {
       const cat = catalog();
       const on = listed("vendors");
@@ -4573,6 +4672,16 @@ function settings_draw(page: Page): void {
       (focus === undefined ? null : box.querySelector<HTMLElement>(focus) ?? box.querySelector<HTMLElement>(".pnew"))?.focus();
     }
   };
+  box?.addEventListener("focusout", (ev) => {
+    if (!profs_stale || !active_page()) {
+      return;
+    }
+    const next = ev.relatedTarget;
+    if (next instanceof Node && box.contains(next)) {
+      return;
+    }
+    profs_draw();
+  });
   // a list changed, a block's or a profile's: drawn again, saved
   const changed = (key: string, focus: string) => {
     const err = form.querySelector(key.startsWith("m:") ? `.block[data-company="${key.slice(2)}"] > .err` : ".profiles .err");
@@ -4617,7 +4726,33 @@ function settings_draw(page: Page): void {
     }
   };
   type OrResult = { ok: true; router: Listed[]; stt: Stt[] } | { ok: false; error: string };
+  let or_gen = 0;
   let or_flight: Promise<OrResult> | null = null;
+  const default_compactor = (): string => {
+    const offered = listed("vendors") as Vendor[];
+    const cat = catalog();
+    const order = [...page.usable, ...VENDORS.filter((v) => !page.usable.includes(v))].filter((v) => offered.includes(v));
+    const vendor = order.find((v) => (cat[v] ?? []).length > 0);
+    const model = vendor === undefined ? undefined : cat[vendor]?.[0];
+    return vendor === undefined || model === undefined ? (row("compactor")?.def ?? "") : [vendor, model.label, model.effort, "slow"].join(":");
+  };
+  const refresh_default_compactor = () => {
+    const comp_row = row("compactor");
+    if (comp_row === undefined) {
+      return;
+    }
+    const next_def = default_compactor();
+    if (next_def !== "") {
+      comp_row.def = next_def;
+      if (comp_row.from === "default" && !dirty.has("compactor")) {
+        comp_row.value = next_def;
+        const comp_input = field("compactor");
+        if (comp_input !== null) {
+          comp_input.value = next_def;
+        }
+      }
+    }
+  };
   const fetch_openrouter = (): Promise<OrResult> => {
     if (or_flight !== null) {
       return or_flight;
@@ -4630,11 +4765,15 @@ function settings_draw(page: Page): void {
       }
       const out = r === null ? null : ((await r.json().catch(() => null)) as { router?: Listed[]; stt?: Stt[]; error?: string } | null);
       if (r?.ok && Array.isArray(out?.router) && Array.isArray(out?.stt)) {
-        if (form.isConnected) {
+        if (active_page()) {
           page.lists.router = out.router;
           page.lists.stt = out.stt;
+          or_gen++;
+          refresh_default_compactor();
           blocks_draw(undefined, "openrouter");
-          if (box === null || !box.contains(document.activeElement)) {
+          if (box !== null && box.contains(document.activeElement)) {
+            profs_stale = true;
+          } else {
             profs_draw();
           }
           warning();
@@ -4652,6 +4791,13 @@ function settings_draw(page: Page): void {
   type ModalSource = Item[] | (() => Promise<{ ok: true; items: Item[] } | { ok: false; error: string }>);
   // the modal that picks a model: for a list, or for a one-model setting
   const modal = (title: string, source: ModalSource, empty: string, done: (value: string) => void) => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const fallback_sel = opener?.classList.contains("madd") && opener.dataset.l
+      ? `.madd[data-l="${CSS.escape(opener.dataset.l)}"]`
+      : opener?.classList.contains("one-pick") && opener.dataset.one
+        ? `.one-pick[data-one="${CSS.escape(opener.dataset.one)}"]`
+        : null;
+    let picked = false;
     const dialog = document.createElement("dialog");
     dialog.className = "models-dialog";
     dialog.setAttribute("aria-labelledby", "add-title");
@@ -4664,7 +4810,7 @@ function settings_draw(page: Page): void {
     let err_text = "";
     const show = () => {
       if (state === "loading") {
-        choices.innerHTML = `<p class="muted">Loading models…</p>`;
+        choices.innerHTML = `<p class="muted" role="status" aria-live="polite">Loading models…</p>`;
         return;
       }
       if (state === "error") {
@@ -4694,8 +4840,13 @@ function settings_draw(page: Page): void {
       const b = (ev.target as HTMLElement).closest("button");
       if (b) {
         if (b.disabled) return;
-        dialog.close();
-        if (b.dataset.model) done(b.dataset.model);
+        if (b.dataset.model) {
+          picked = true;
+          dialog.close();
+          done(b.dataset.model);
+        } else {
+          dialog.close();
+        }
         return;
       }
       if (from_backdrop && ev.detail !== 0 && outside_dialog(dialog, ev)) {
@@ -4705,13 +4856,21 @@ function settings_draw(page: Page): void {
     dialog.onclose = () => {
       backdrop_down = false;
       dialog.remove();
+      if (picked || !active_page()) {
+        return;
+      }
+      if (opener !== null && opener.isConnected) {
+        opener.focus();
+      } else if (fallback_sel !== null) {
+        form.querySelector<HTMLElement>(fallback_sel)?.focus();
+      }
     };
     show();
     dialog.showModal();
     if (DESK.matches) search.focus();
     if (!Array.isArray(source)) {
       void source().then((res) => {
-        if (!dialog.open) {
+        if (!dialog.open || !active_page()) {
           return;
         }
         if (res.ok) {
