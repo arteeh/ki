@@ -6,7 +6,7 @@ import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
 import { AGY_ITEM_MAX, Limit } from "./Limit.ts";
 import { OpenAI } from "./OpenAI.ts";
-import { Pick, type Listed, type Modality } from "./Pick.ts";
+import { Pick, type Modality } from "./Pick.ts";
 import { read_media_file } from "./Media.ts";
 import { agy_media, bytes_label, bytes_over, live_push, media_resolve, type Live } from "./View.ts";
 import * as config from "./Config.ts";
@@ -29,7 +29,6 @@ type Session = {
   id          : string;
   dir         : string;
   size        : number;
-  models      : unknown;
   tier        : string;
   heard       : (m: Msg) => void;
   hand_key    : string;
@@ -125,7 +124,7 @@ const SIGN_IN = "google-sub is not signed in, or its sign-in expired: run `ki se
 
 const SIGNED = ".ki-signed-in";
 
-// the agent's prompt when Ki only reads agy's models or sign-in
+// the agent's prompt when Ki only checks agy's sign-in
 const KI = "You are Ki.";
 
 const QUOTA = /quota|rate.?limit|resource.?exhausted|usage.?limit|too many requests/i;
@@ -1136,7 +1135,7 @@ export namespace Agy {
         }
         s.heard(m);
       }, (m) => Agy.answer(m), { jsonrpc: "2.0" }),
-      proc, id: "", dir, size: 0, models: null, tier: "", heard,
+      proc, id: "", dir, size: 0, tier: "", heard,
       hand_key: "", media_seq: 0, used: 0, turns: 0, key: "", who: "", chat: "", at: 0,
       busy: false, exited: false, closing: null, removed: false, invalidated: false, tools_sig: "", idle: undefined,
     };
@@ -1216,7 +1215,7 @@ export namespace Agy {
       const meta = mcpServers.length > 0 ? { _meta: { antigravity: { eagerMcpServers: [MCP] } } } : {};
       const made = await Promise.race([s.peer.call<unknown>("session/new", { cwd: s.dir, mcpServers, ...meta }), halt ?? new Promise<never>(() => {})]);
       const sid = str(get(made, "sessionId")) ?? "";
-      Object.assign(s, { id: sid, models: made, tier: text_of(get(get(get(get(made, "_meta"), "antigravity"), "tier"), "name")), hand_key: verify ?? "" });
+      Object.assign(s, { id: sid, tier: text_of(get(get(get(get(made, "_meta"), "antigravity"), "tier"), "name")), hand_key: verify ?? "" });
       if (sid !== "") {
         LIVE_IDS.add(sid);
       }
@@ -2084,7 +2083,7 @@ export namespace Agy {
   }
 
   // the value of a thinking level the model offers, by agy's name for it
-  // (Agy.models) or its value
+  // or its value
   export function level(options: unknown, effort: string): string {
     const levels = list(get(list(get(options, "configOptions")).find((o) => get(o, "id") === "thought_level"), "options"));
     return text_of(get(levels.find((o) => get(o, "name") === effort), "value"), effort);
@@ -2703,42 +2702,6 @@ export namespace Agy {
     const [note, handed] = entry;
     t.handed.delete(note);
     return { text: said.slice(0, -note.length).trimEnd(), ...handed };
-  }
-
-  // agy's list of models, as the Google AI plan signed in has them: each
-  // one's thinking levels by agy's names for them, the one it starts at, and
-  // its room, as agy tells them once the model is set
-  export async function models(): Promise<Listed[]> {
-    const s = await Agy.open(KI, "", false, () => {});
-    try {
-      // (it tells the room of the model a session starts on right after it made it)
-      for (const end = Date.now() + 5e3; s.size === 0 && Date.now() < end; ) {
-        await Bun.sleep(50);
-      }
-      const first = { model: text_of(get(list(get(s.models, "configOptions")).find((o) => get(o, "id") === "model"), "currentValue")), size: s.size };
-      const out: Listed[] = [];
-      for (const model of Agy.values(s.models, "model")) {
-        s.size = model === first.model ? first.size : 0;
-        const options = await s.peer.call<unknown>("session/set_config_option", { sessionId: s.id, configId: "model", value: model });
-        // (another's room it tells as the model is set, if at all)
-        for (const end = Date.now() + 2e3; s.size === 0 && Date.now() < end; ) {
-          await Bun.sleep(50);
-        }
-        const levels = list(get(list(get(options, "configOptions")).find((o) => get(o, "id") === "thought_level"), "options"));
-        const names = levels.map((o) => text_of(get(o, "name"), text_of(get(o, "value"))));
-        const at = text_of(get(list(get(options, "configOptions")).find((o) => get(o, "id") === "thought_level"), "currentValue"));
-        const effort = text_of(get(levels.find((o) => get(o, "value") === at), "name"), names[0] ?? "");
-        out.push({ label: model, id: model, efforts: names, effort: names.includes(effort) ? effort : names[0] ?? "", input: s.size });
-      }
-      return out;
-    } finally {
-      await Agy.close(s);
-    }
-  }
-
-  // the values a session's option (model, thought_level) offers
-  export function values(made: unknown, id: string): string[] {
-    return list(get(list(get(made, "configOptions")).find((o) => get(o, "id") === id), "options")).map((o) => text_of(get(o, "value"))).filter((v) => v !== "");
   }
 
   export async function cli(args: string[]): Promise<void> {

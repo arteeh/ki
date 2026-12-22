@@ -2,7 +2,7 @@ import { err_why } from "../../Err.ts";
 import * as Import from "../../Import.ts";
 import { get, text_of } from "../../Json.ts";
 import type { Vendor } from "../../AskAI.ts";
-import { Pick, VENDORS, type Company } from "../../Pick.ts";
+import { Pick, VENDORS, type Company, type Listed, type Stt } from "../../Pick.ts";
 import type { Peer } from "../../Peers.ts";
 import type { Sender } from "../../Senders.ts";
 import type { Page } from "../../Settings.ts";
@@ -4143,10 +4143,29 @@ function settings_draw(page: Page): void {
   const box = form.querySelector<HTMLElement>(".profiles .field");
   const zdr = () => form.querySelector<HTMLInputElement>(`input[name="zdr"]`)?.checked ?? row("zdr")?.value !== "off";
   const voice_zdr = () => form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`)?.checked ?? row("voice_zdr")?.value !== "off";
-  // a model that can't run while Zero Data Retention is on: OpenRouter's
-  // not known to have it, dictation's listed without it
-  const router_off = (m: string) => zdr() && page.lists.router.find((r) => r.label === m)?.zdr !== true;
-  const voice_off = (id: string) => voice_zdr() && (page.lists.stt ?? []).length > 0 && (page.lists.stt ?? []).find((m) => m.id === id)?.zdr !== true;
+  const sub_off = (vendor: Vendor, m: string): string | undefined =>
+    (page.lists.own[vendor] ?? []).some((x) => x.label === m) ? undefined : "Not offered by " + vendor;
+  // while router/stt === null (not fetched yet), do not falsely strike through
+  const router_why = (m: string): string | undefined => {
+    if (page.lists.router === null) {
+      return undefined;
+    }
+    const hit = page.lists.router.find((r) => r.label === m);
+    if (hit === undefined) {
+      return "Not offered: no valid provider on OpenRouter";
+    }
+    return zdr() && hit.zdr !== true ? "Not offered: it has no Zero Data Retention endpoint" : undefined;
+  };
+  const voice_why = (id: string): string | undefined => {
+    if (page.lists.stt === null) {
+      return undefined;
+    }
+    const hit = page.lists.stt.find((m) => m.id === id);
+    if (hit === undefined) {
+      return "Not offered: no valid provider on OpenRouter";
+    }
+    return voice_zdr() && hit.zdr !== true ? "Not offered: it has no Zero Data Retention endpoint" : undefined;
+  };
   const no_key = () => page.keys.find((k) => k.name === "openrouter")?.from === "default";
   const listed = (key: string) => {
     if (key === "models") {
@@ -4165,8 +4184,16 @@ function settings_draw(page: Page): void {
     if (!on.includes(vendor)) {
       return vendor_title(vendor) + " is disabled.";
     }
-    if (vendor === "openrouter-api" && router_off(label)) {
-      return "It has no Zero Data Retention endpoint.";
+    if (vendor === "openrouter-api") {
+      const why = router_why(label);
+      if (why !== undefined) {
+        return why + ".";
+      }
+    } else {
+      const why = sub_off(vendor as Vendor, label);
+      if (why !== undefined) {
+        return why + ".";
+      }
     }
     return "Not available.";
   };
@@ -4182,8 +4209,8 @@ function settings_draw(page: Page): void {
       return [null, key === "voice" ? "No dictation model set." : ""];
     }
     if (key === "voice") {
-      const off = voice_off(value);
-      return [{ ...none, text: value, off }, no_key() ? "No OpenRouter key set." : off ? "It has no Zero Data Retention." : ""];
+      const why = voice_why(value);
+      return [{ ...none, text: value, off: why !== undefined }, no_key() ? "No OpenRouter key set." : why === undefined ? "" : why + "."];
     }
     const cat = catalog();
     const on = listed("vendors");
@@ -4245,19 +4272,25 @@ function settings_draw(page: Page): void {
       warn.textContent = !listed("vendors").includes("openrouter-api") ? ""
         : no_key() ? "No OpenRouter key set."
         : models.length === 0 ? "No models added."
-        : models.every(router_off) ? "No valid model with Zero Data Retention."
-        : "";
+        : page.lists.router !== null && models.every((m) => router_why(m) !== undefined)
+          ? (models.every((m) => page.lists.router?.some((r) => r.label === m)) ? "No valid model with Zero Data Retention." : "No valid model available on OpenRouter.")
+          : "";
     }
     ones_draw();
   };
-  // a block's models, OpenRouter's without a Zero Data Retention endpoint
-  // greyed out while it is on (#229)
-  const blocks_draw = (focus?: string) => {
+  const blocks_draw = (focus?: string, only?: Company) => {
     for (const c of Html.COMPANIES) {
+      if (only !== undefined && c.company !== only) {
+        continue;
+      }
       const wrap = form.querySelector<HTMLElement>(`.mwrap[data-l="m:${c.company}"]`);
       const models = blocks.get(c.company) ?? [];
       if (wrap !== null) {
-        wrap.innerHTML = Html.mlist_html("m:" + c.company, models.map((m) => ({ value: m, text: m, off: c.company === "openrouter" && router_off(m) ? "Not offered: it has no Zero Data Retention endpoint" : undefined })), row("models")?.from === "env");
+        wrap.innerHTML = Html.mlist_html("m:" + c.company, models.map((m) => ({
+          value : m,
+          text  : m,
+          off   : c.company === "openrouter" ? router_why(m) : sub_off(c.vendor, m),
+        })), row("models")?.from === "env");
       }
     }
     (focus === undefined ? null : form.querySelector<HTMLElement>(focus))?.focus();
@@ -4403,6 +4436,8 @@ function settings_draw(page: Page): void {
           if (fresh !== null) {
             const previous = page;
             page = fresh;
+            if (page.lists.router === null && previous.lists.router !== null) page.lists.router = previous.lists.router;
+            if (page.lists.stt === null && previous.lists.stt !== null) page.lists.stt = previous.lists.stt;
             sync(previous);
           }
           for (const k of stale) {
@@ -4429,6 +4464,8 @@ function settings_draw(page: Page): void {
       }
       const previous = page;
       page = out as Page;
+      if (page.lists.router === null && previous.lists.router !== null) page.lists.router = previous.lists.router;
+      if (page.lists.stt === null && previous.lists.stt !== null) page.lists.stt = previous.lists.stt;
       remember_profiles();
       if (Array.isArray(value)) {
         for (const p of value) {
@@ -4528,7 +4565,7 @@ function settings_draw(page: Page): void {
         const items = p.list.map((m) => {
           const [vendor = "", label = m, ...rest] = m.split(":");
           const why = entry_why(m, cat, on);
-          return { value: m, text: label, small: [...rest, vendor].join(" · "), off: why === undefined ? undefined : "Not offered: " + why.replace(/\.$/, "") };
+          return { value: m, text: label, small: [...rest, vendor].join(" · "), off: why === undefined ? undefined : why.startsWith("Not offered") ? why.replace(/\.$/, "") : "Not offered: " + why.replace(/\.$/, "") };
         });
         const warn = items.length > 0 && items.every((m) => m.off !== undefined) ? "No available models." : "";
         return { name: p.name, items, warn };
@@ -4579,9 +4616,42 @@ function settings_draw(page: Page): void {
       warning();
     }
   };
+  type OrResult = { ok: true; router: Listed[]; stt: Stt[] } | { ok: false; error: string };
+  let or_flight: Promise<OrResult> | null = null;
+  const fetch_openrouter = (): Promise<OrResult> => {
+    if (or_flight !== null) {
+      return or_flight;
+    }
+    or_flight = (async (): Promise<OrResult> => {
+      const r = await fetch("/api/openrouter", { signal: AbortSignal.timeout(25_000) }).catch(() => null);
+      if (r?.status === 401) {
+        signed_out();
+        return { ok: false, error: "Signed out." };
+      }
+      const out = r === null ? null : ((await r.json().catch(() => null)) as { router?: Listed[]; stt?: Stt[]; error?: string } | null);
+      if (r?.ok && Array.isArray(out?.router) && Array.isArray(out?.stt)) {
+        if (form.isConnected) {
+          page.lists.router = out.router;
+          page.lists.stt = out.stt;
+          blocks_draw(undefined, "openrouter");
+          if (box === null || !box.contains(document.activeElement)) {
+            profs_draw();
+          }
+          warning();
+        }
+        return { ok: true, router: out.router, stt: out.stt };
+      }
+      return { ok: false, error: out?.error ?? "Could not load OpenRouter models." };
+    })().finally(() => {
+      or_flight = null;
+    });
+    return or_flight;
+  };
+
   type Item = { value: string; text: string; small?: string; taken?: string };
+  type ModalSource = Item[] | (() => Promise<{ ok: true; items: Item[] } | { ok: false; error: string }>);
   // the modal that picks a model: for a list, or for a one-model setting
-  const modal = (title: string, items: Item[], empty: string, done: (value: string) => void) => {
+  const modal = (title: string, source: ModalSource, empty: string, done: (value: string) => void) => {
     const dialog = document.createElement("dialog");
     dialog.className = "models-dialog";
     dialog.setAttribute("aria-labelledby", "add-title");
@@ -4589,7 +4659,18 @@ function settings_draw(page: Page): void {
     form.after(dialog);
     const search = find(dialog, "input", HTMLInputElement);
     const choices = find(dialog, ".model-results", HTMLElement);
+    let items: Item[] = Array.isArray(source) ? source : [];
+    let state: "ready" | "loading" | "error" = Array.isArray(source) ? "ready" : "loading";
+    let err_text = "";
     const show = () => {
+      if (state === "loading") {
+        choices.innerHTML = `<p class="muted">Loading models…</p>`;
+        return;
+      }
+      if (state === "error") {
+        choices.innerHTML = `<p class="err" role="alert">${Html.esc(err_text)}</p>`;
+        return;
+      }
       const want = search.value.trim().toLowerCase();
       const match = items.filter((m) => (m.text + " " + (m.small ?? "")).toLowerCase().includes(want));
       choices.innerHTML = match.map((m) => `<button type="button" data-model="${Html.esc(m.value)}"${m.taken ? " disabled" : ""}>${Html.esc(m.text)}${m.small ? ` <small>${Html.esc(m.small)}</small>` : ""}${m.taken ? " · " + m.taken : ""}</button>`).join("") || `<p>${items.length ? "No matching models." : empty}</p>`;
@@ -4628,6 +4709,21 @@ function settings_draw(page: Page): void {
     show();
     dialog.showModal();
     if (DESK.matches) search.focus();
+    if (!Array.isArray(source)) {
+      void source().then((res) => {
+        if (!dialog.open) {
+          return;
+        }
+        if (res.ok) {
+          items = res.items;
+          state = "ready";
+        } else {
+          err_text = res.error;
+          state = "error";
+        }
+        show();
+      });
+    }
   };
   const NONE = "No models available. Check the provider connection or enabled models.";
   const NO_ZDR = "No models available with Zero Data Retention.";
@@ -4635,10 +4731,20 @@ function settings_draw(page: Page): void {
   const choose = (key: string) => {
     const company = Html.COMPANIES.find((c) => "m:" + c.company === key);
     const list = list_of(key);
-    const items = company ? Pick.known(page.lists, company.company, zdr()).map((m): Item => ({ value: m.label, text: m.label })) : Html.offered(catalog(), listed("vendors"), listed("models")).map(item);
     const taken = new Set(company ? list : list.map((m) => m.split(":").slice(0, 2).join(":")));
     const title = company?.title ?? (profs[Number(key.slice(2))]?.name || "Profile");
-    modal("Add model · " + title, items.map((m) => ({ ...m, taken: taken.has(m.value) ? "Added" : "" })), company?.company === "openrouter" && zdr() ? NO_ZDR : NONE, (value) => {
+    const source: ModalSource = company?.company === "openrouter"
+      ? async () => {
+          const res = await fetch_openrouter();
+          if (!res.ok) return res;
+          const fresh = res.router
+            .filter((m) => !zdr() || m.zdr === true)
+            .map((m): Item => ({ value: m.label, text: m.label, taken: taken.has(m.label) ? "Added" : "" }));
+          return { ok: true, items: fresh };
+        }
+      : (company ? Pick.known(page.lists, company.company, zdr()).map((m): Item => ({ value: m.label, text: m.label })) : Html.offered(catalog(), listed("vendors"), listed("models")).map(item))
+          .map((m) => ({ ...m, taken: taken.has(m.value) ? "Added" : "" }));
+    modal("Add model · " + title, source, company?.company === "openrouter" && zdr() ? NO_ZDR : NONE, (value) => {
       list.push(value);
       changed(key, ".madd" + at(key, -1));
     });
@@ -4648,10 +4754,18 @@ function settings_draw(page: Page): void {
     const cur = input.value.split(":");
     const now = key === "voice" ? input.value : (VENDORS as string[]).includes(cur[0] ?? "") ? cur.slice(0, 2).join(":") : cur[0] ?? "";
     const prof_list = avail_profiles();
-    const items: Item[] = key === "voice"
-      ? (page.lists.stt ?? []).filter((m) => !voice_zdr() || m.zdr === true).map((m) => ({ value: m.id, text: m.id }))
-      : [...prof_list.map((p) => ({ value: p.id, text: p.name, small: "Profile" })), ...Html.offered(catalog(), listed("vendors"), listed("models")).map(item)];
-    modal("Choose model · " + (Html.ONE_FOR[key] ?? key), items.map((m) => ({ ...m, taken: m.value === now ? "Chosen" : "" })), key === "voice" && voice_zdr() ? NO_ZDR : NONE, (value) => {
+    const source: ModalSource = key === "voice"
+      ? async () => {
+          const res = await fetch_openrouter();
+          if (!res.ok) return res;
+          const fresh = res.stt
+            .filter((m) => !voice_zdr() || m.zdr === true)
+            .map((m): Item => ({ value: m.id, text: m.id, taken: m.id === now ? "Chosen" : "" }));
+          return { ok: true, items: fresh };
+        }
+      : [...prof_list.map((p) => ({ value: p.id, text: p.name, small: "Profile" })), ...Html.offered(catalog(), listed("vendors"), listed("models")).map(item)]
+          .map((m) => ({ ...m, taken: m.value === now ? "Chosen" : "" }));
+    modal("Choose model · " + (Html.ONE_FOR[key] ?? key), source, key === "voice" && voice_zdr() ? NO_ZDR : NONE, (value) => {
       const [cur_one] = one_of(key, input.value);
       const effort = cur_one?.effort ?? "";
       const speed = cur_one?.speed ?? "";
@@ -4733,6 +4847,7 @@ function settings_draw(page: Page): void {
   blocks_draw();
   profs_draw();
   warning();
+  void fetch_openrouter();
   // (the notifications switch, there or to come, goes into General)
   $("#account .general .notify-slot").replaceWith($("#account > .notify-slot"));
 }

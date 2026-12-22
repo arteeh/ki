@@ -22,10 +22,11 @@ const STATE = path.join(HOME, ".gemini", "antigravity-cli");
 // each model and the thinking levels agy offers it
 const MODELS: Array<[string, string, string[]]> = [
   ["gemini-4-neon", "Gemini 4 Neon", ["low", "medium", "high", "xhigh"]],
-  ["gemini-4-argon", "Gemini 4 Argon", ["low", "medium", "high"]],
-  ["gemini-3.8-flash", "Gemini 3.8 Flash", ["low", "medium", "high"]],
+  ["gemini-4-carbon", "Gemini 4 Carbon", ["low", "medium", "high"]],
+  ["gemini-helium", "Gemini Helium", ["low", "medium", "high", "xhigh"]],
+  ["gemini-4-hydrogen", "Gemini 4 Hydrogen", ["low", "medium", "high", "xhigh"]],
+  ["claude-opus-5-5", "Claude Opus 5.5", ["low", "medium", "high"]],
   ["claude-sonnet-5-5", "Claude Sonnet 5.5", ["low", "medium", "high"]],
-  ["gpt-oss-120b-medium", "GPT-OSS 120B (Medium)", []],
 ];
 const LEVEL: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" };
 const ROOM = 1048576;
@@ -421,14 +422,14 @@ async function call(m: Rpc): Promise<void> {
           preloaded = list(get(await mcp(mcp_url, "tools/list", {}, timeout), "tools")).map((t) => str(get(t, "name")) ?? "");
         } catch {}
       }
-      sessions.set(sid, { cwd, mcp: mcp_url, eager, tools: preloaded, model: "gemini-3.8-flash", level: "high", live: null, history: [], prompts: 0 });
+      sessions.set(sid, { cwd, mcp: mcp_url, eager, tools: preloaded, model: "gemini-4-neon", level: "high", live: null, history: [], prompts: 0 });
       fs.mkdirSync(path.join(STATE, "conversations"), { recursive: true });
       fs.writeFileSync(path.join(STATE, "conversations", sid + ".db"), "");
       fs.mkdirSync(path.join(STATE, "brain", sid), { recursive: true });
       fs.mkdirSync(path.join(STATE, "annotations"), { recursive: true });
       fs.writeFileSync(path.join(STATE, "annotations", sid + ".pbtxt"), "");
       const available = MODELS.flatMap(([model, name, levels]) => (levels.length === 0 ? [{ modelId: model, name }] : levels.map((l) => ({ modelId: model + "-" + l, name: name + " (" + LEVEL[l] + ")" }))));
-      send({ id, result: { sessionId: sid, models: { availableModels: available, currentModelId: "gemini-3.8-flash-high" }, configOptions: options("gemini-3.8-flash", "high"), _meta: { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier" } } } } });
+      send({ id, result: { sessionId: sid, models: { availableModels: available, currentModelId: "gemini-4-neon-high" }, configOptions: options("gemini-4-neon", "high"), _meta: { antigravity: { tier: { name: "Google AI Pro", id: "g1-pro-tier" } } } } });
       update(sid, { sessionUpdate: "usage_update", used: 0, size: ROOM });
       return;
     }

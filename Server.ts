@@ -166,8 +166,6 @@ const SCRATCH_SWEEP = 24 * 3600e3;
 
 // the vendors' lists of models (#229): looked at this often, read again
 // when an hour old; Settings waits this long for them
-const LISTS_EVERY = 10 * 60e3;
-const LISTS_WAIT  = 3000;
 
 const AGENTS     = config.DIR + "/agents";
 const TALK_FULL  = "Conversation mode switched itself off: it was full.";
@@ -3180,7 +3178,7 @@ namespace Chat {
         const explicit = msg.move === "effort" || (msg.move === undefined && pick.model === chat.pick.model && pick.effort !== chat.pick.effort);
         chat.pick = chat.mem.pick = pick;
         if (explicit) {
-          Catalog.used(pick);
+          config.config_effort_used(pick);
         }
         Memory.save(chat.mem);
         Main.keep_picks();
@@ -4271,6 +4269,9 @@ namespace Main {
       case "/api/settings": {
         return await Main.settings(req);
       }
+      case "/api/openrouter": {
+        return await Main.openrouter(req);
+      }
       case "/api/media": {
         if (req.method === "GET") {
           const raw = new URL(req.url).searchParams.get("url") ?? "";
@@ -4491,10 +4492,10 @@ namespace Main {
     setInterval(() => void Main.scratch_sweep(null), SCRATCH_SWEEP).unref();
     void Peers.refresh_all().catch(() => {});
     setInterval(() => void Peers.refresh_all().catch(() => {}), PEERS_REFRESH).unref();
-    Catalog.on_gone((text) => Chat.note(Main.first(), text));
-    const lists = () => void Catalog.fresh().then(Main.offer, (err: unknown) => console.error("ki: the lists of models: " + err_why(err)));
-    lists();
-    setInterval(lists, LISTS_EVERY).unref();
+    void Catalog.openrouter().then((got) => {
+      config.config_openrouter(got);
+      Main.offer();
+    }, (err: unknown) => console.error("ki: openrouter models: " + err_why(err)));
     process.on("unhandledRejection", Main.unowned);
     Main.server = Bun.serve<Sock["data"]>({
       port               : port,
@@ -4912,12 +4913,25 @@ namespace Main {
     return Response.json({ peer: out }, { headers: fresh });
   }
 
+  export async function openrouter(req: Request): Promise<Response> {
+    const fresh = { "cache-control": "no-store" };
+    if (req.method !== "GET") {
+      return new Response("openrouter models are read with GET", { status: 405 });
+    }
+    try {
+      const got = await Catalog.openrouter();
+      config.config_openrouter(got);
+      Main.offer();
+      return Response.json(got, { headers: fresh });
+    } catch (err) {
+      return Response.json({ error: "Could not reach OpenRouter (" + err_why(err) + ")." }, { status: 502, headers: fresh });
+    }
+  }
+
   export async function settings(req: Request): Promise<Response> {
     const fresh = { "cache-control": "no-store" };
     if (req.method === "GET") {
       Main.follow();
-      // the vendors' lists, read again when an hour old (#229)
-      await Promise.race([Catalog.fresh().then(Main.offer).catch(() => {}), Bun.sleep(LISTS_WAIT)]);
       return Response.json(Settings.page(), { headers: fresh });
     }
     if (req.method !== "POST") {

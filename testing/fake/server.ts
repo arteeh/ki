@@ -386,8 +386,8 @@ function vendor_of(url: URL): Vendor | null {
 // among them), Speech-to-Text models, and ZDR endpoints
 const ROUTED: Array<[string, number, string[], boolean, string[]]> = [
   ["anthropic/claude-fable-5.2", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
-  ["anthropic/claude-opus-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
-  ["anthropic/claude-sonnet-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
+  ["anthropic/claude-opus-5.6", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
+  ["anthropic/claude-sonnet-5.6", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
   ["anthropic/claude-haiku-5.5", 1e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
   ["anthropic/claude-opus-4.1", 2e5, ["low", "medium", "high"], true, ["text", "image"]],
   ["openai/gpt-6.3-astra", 1.05e6, ["low", "medium", "high", "xhigh", "max"], true, ["text", "image", "audio", "file"]],
@@ -396,8 +396,8 @@ const ROUTED: Array<[string, number, string[], boolean, string[]]> = [
   ["openai/gpt-6.1-terra", 1.05e6, ["none", "low", "medium", "high", "xhigh", "max"], true, ["text", "image", "file"]],
   ["openai/gpt-6-luna", 1.05e6, ["none", "low", "medium", "high", "xhigh", "max"], true, ["text", "image"]],
   ["google/gemini-4-neon", 1048576, ["low", "medium", "high", "xhigh"], true, ["text", "image", "audio", "video", "file"]],
-  ["google/gemini-4-argon", 1048576, ["low", "medium", "high"], true, ["text", "image", "audio", "video", "file"]],
-  ["google/gemini-3.8-flash", 1048576, ["low", "medium", "high"], true, ["text", "image", "audio", "video", "file"]],
+  ["google/gemini-4-carbon", 1048576, ["low", "medium", "high"], true, ["text", "image", "audio", "video", "file"]],
+  ["google/gemini-helium", 1048576, ["low", "medium", "high", "xhigh"], true, ["text", "image", "audio", "video", "file"]],
   ["deepseek/deepseek-v4", 163840, [], true, ["text"]],
   ["x-ai/grok-5", 2e6, ["low", "high"], false, ["text", "image"]],
   ["qwen/qwen4-coder:free", 262144, [], true, ["text"]],

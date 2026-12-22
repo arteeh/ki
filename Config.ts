@@ -5,7 +5,7 @@ import * as path from "node:path";
 import type { Vendor } from "./AskAI.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
-import { VENDORS, Pick, type Efforts, type Fall, type Lists, type Offer, type Profile } from "./Pick.ts";
+import { VENDORS, Pick, STATIC_MODELS, type Efforts, type Fall, type Listed, type Lists, type Offer, type Pick as Picked, type Profile, type Stt } from "./Pick.ts";
 import { install_cmd } from "./Update.ts";
 import { write_whole } from "./Write.ts";
 
@@ -330,12 +330,11 @@ export const KEYS: Record<string, string> = config_keys(keys_read());
 
 let FOLLOWED = config_usable().join();
 
-// the vendors' lists of models as last read (Catalog.ts), and the effort
-// last used with each model (#229)
-const LISTS_PATH = DIR + "/models.json";
-export const LISTS: Lists = config_lists_read();
-export const EFFORTS_PATH = DIR + "/efforts.json";
-export const EFFORTS: Efforts = config_efforts_read();
+// static subscription model lists + in-memory OpenRouter lists (null until
+// fetched), and the effort last used with each model (#229)
+export const LISTS: Lists = { own: STATIC_MODELS, router: null, stt: null };
+const EFFORTS_PATH = DIR + "/efforts.json";
+const EFFORTS: Efforts = config_efforts_read();
 
 let KEPT: string[] = [];
 
@@ -926,10 +925,17 @@ function config_keys(kept: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.keys(VARS).map((name) => [name, ENV_KEYS[name] || kept[name] || ""]));
 }
 
-// dictation can run: a key, and a model set that keeps nothing if it must
+// dictation can run: a key, and once OpenRouter's STT list has loaded, the
+// configured model must be present (and have ZDR when VOICE_ZDR is on)
 export function voice_ready(): boolean {
-  const stt = LISTS.stt ?? [];
-  return KEYS.openrouter !== "" && VOICE !== "" && (!VOICE_ZDR || stt.length === 0 || stt.some((m) => m.id === VOICE && m.zdr === true));
+  if (KEYS.openrouter === "" || VOICE === "") {
+    return false;
+  }
+  if (LISTS.stt === null) {
+    return true;
+  }
+  const hit = LISTS.stt.find((m) => m.id === VOICE);
+  return hit !== undefined && (!VOICE_ZDR || hit.zdr === true);
 }
 
 export function config_reload(): void {
@@ -961,26 +967,25 @@ export function config_reload(): void {
   RELOADED.forEach((f) => f());
 }
 
-// the lists read now (Catalog.ts), kept for a start with no network; the
-// models gone from them off the user's models, picks and profiles
-export function config_lists(now: Lists, gone: string[]): void {
-  Object.assign(LISTS, now);
-  write_whole(LISTS_PATH, JSON.stringify(LISTS) + "\n");
-  if (gone.length > 0) {
-    const file = config_file();
-    const next = config_repair({ ...file, models: config_models(config_value(file, "models")).filter((m) => !gone.includes(m)).join() });
-    try {
-      config_make(next);
-      write_whole(FILE_PATH, JSON.stringify(next, null, 2) + "\n", fs.existsSync(FILE_PATH) ? fs.statSync(FILE_PATH).mode & 0o777 : 0o600);
-    } catch (err) {
-      console.error("ki: " + gone.join(", ") + " left the lists of models, but config.json keeps naming them: " + err_why(err));
-    }
-  }
+// update in-memory OpenRouter chat + STT lists and rebuild OFFER
+export function config_openrouter(got: { router: Listed[]; stt: Stt[] }): void {
+  LISTS.router = got.router;
+  LISTS.stt = got.stt;
   try {
     config_reload();
   } catch (err) {
-    console.error("ki: the lists of models changed, but " + err_why(err));
+    console.error("ki: OpenRouter lists changed, but " + err_why(err));
   }
+}
+
+// the effort explicitly picked for a model, kept for its next pick (#229, #250)
+export function config_effort_used(pick: Picked): void {
+  const prev = EFFORTS[pick.model];
+  if (pick.profile !== undefined || pick.effort === "" || (typeof prev === "object" && prev !== null && prev.effort === pick.effort)) {
+    return;
+  }
+  EFFORTS[pick.model] = { effort: pick.effort };
+  write_whole(EFFORTS_PATH, JSON.stringify(EFFORTS, null, 2) + "\n");
 }
 
 // what names a model the user no longer has, or a profile no longer there,
@@ -1018,21 +1023,6 @@ export function config_repair(file: Record<string, unknown>): Record<string, unk
     delete next.compactor;
   }
   return next;
-}
-
-function config_lists_read(): Lists {
-  let got: unknown = null;
-  try {
-    got = JSON.parse(fs.readFileSync(LISTS_PATH, "utf8"));
-  } catch {}
-  if (!rec(got) || !rec(got.own) || !Array.isArray(got.router)) {
-    return { own: {}, router: [], stt: [] };
-  }
-  const lists = got as Lists;
-  if (Array.isArray(lists.own["openai-sub"])) {
-    lists.own["openai-sub"] = lists.own["openai-sub"].map((m) => ({ ...m, ...Pick.codex_efforts(m.efforts, m.effort) }));
-  }
-  return lists;
 }
 
 function config_efforts_read(): Efforts {

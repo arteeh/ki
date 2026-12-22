@@ -39,9 +39,9 @@ export type Listed = { label: string; id: string; efforts: string[]; effort: str
 
 export type Stt = { id: string; zdr?: boolean };
 
-// the lists as last read: each route's own, where it has one, and
-// OpenRouter's public ones (chat models and STT models)
-export type Lists = { own: Partial<Record<Vendor, Listed[]>>; router: Listed[]; stt?: Stt[] };
+// the subscription vendors' static lists and OpenRouter's in-memory lists
+// (null until fetched)
+export type Lists = { own: Partial<Record<Vendor, Listed[]>>; router: Listed[] | null; stt: Stt[] | null };
 
 export type Company = "anthropic" | "openai" | "google" | "openrouter";
 
@@ -54,15 +54,43 @@ const COMPANY: Record<Vendor, Company> = {
   "openrouter-api" : "openrouter",
 };
 
-// a plan's route offers only what its own list has
+// a plan's route offers only what its static list has
 const PLANS: Vendor[] = ["claude-sub", "openai-sub", "google-sub"];
 
-// each company's models on OpenRouter, by id: anthropic/claude-opus-5.5 is
-// Anthropic's opus-5.5; Google's plan has only its own (#202: Gemini paid
-// per token is OpenRouter's)
-const ROUTED: Partial<Record<Company, string>> = { anthropic: "anthropic/claude-", openai: "openai/", openrouter: "" };
+const PLAN_EFFORTS     = ["low", "medium", "high", "xhigh", "max"];
+const GOOGLE_EFFORTS_4 = ["Low", "Medium", "High", "Extra"];
+const GOOGLE_EFFORTS_3 = ["Low", "Medium", "High"];
+const GEMINI_MODS: Modality[] = ["audio", "video", "file"];
 
-// what a model nobody's list has yet is taken to offer, till one loads
+export const STATIC_MODELS: Partial<Record<Vendor, Listed[]>> = {
+  "claude-sub": [
+    { label: "opus-5.6",   id: "claude-opus-5-6",   efforts: PLAN_EFFORTS, effort: "medium", input: 1_000_000 },
+    { label: "fable-5.2",  id: "claude-fable-5-2",  efforts: PLAN_EFFORTS, effort: "high",   input: 1_000_000 },
+    { label: "sonnet-5.6", id: "claude-sonnet-5-6", efforts: PLAN_EFFORTS, effort: "medium", input: 1_000_000 },
+    { label: "haiku-5.5",  id: "claude-haiku-5-5",  efforts: PLAN_EFFORTS, effort: "medium", input: 1_000_000 },
+  ],
+  "openai-sub": [
+    { label: "gpt-6.3-astra", id: "gpt-6.3-astra", efforts: PLAN_EFFORTS, effort: "low",    input: 872_000, modalities: ["audio"] },
+    { label: "gpt-6.2-astra", id: "gpt-6.2-astra", efforts: PLAN_EFFORTS, effort: "low",    input: 872_000 },
+    { label: "gpt-6.2-sol",   id: "gpt-6.2-sol",   efforts: PLAN_EFFORTS, effort: "low",    input: 872_000 },
+    { label: "gpt-6.1-terra", id: "gpt-6.1-terra", efforts: PLAN_EFFORTS, effort: "low",    input: 872_000 },
+    { label: "gpt-6.1-sol",   id: "gpt-6.1-sol",   efforts: PLAN_EFFORTS, effort: "low",    input: 872_000 },
+    { label: "gpt-6-astra",   id: "gpt-6-astra",   efforts: PLAN_EFFORTS, effort: "low",    input: 872_000 },
+    { label: "gpt-6-sol",     id: "gpt-6-sol",     efforts: PLAN_EFFORTS, effort: "medium", input: 872_000 },
+    { label: "gpt-6-luna",    id: "gpt-6-luna",    efforts: PLAN_EFFORTS, effort: "medium", input: 872_000 },
+    { label: "gpt-5.6-luna",  id: "gpt-5.6-luna",  efforts: PLAN_EFFORTS, effort: "medium", input: 872_000 },
+  ],
+  "google-sub": [
+    { label: "gemini-4-neon",     id: "gemini-4-neon",     efforts: GOOGLE_EFFORTS_4, effort: "High",   input: 1_048_576, modalities: GEMINI_MODS },
+    { label: "gemini-4-carbon",   id: "gemini-4-carbon",   efforts: GOOGLE_EFFORTS_3, effort: "High",   input: 1_048_576, modalities: GEMINI_MODS },
+    { label: "gemini-helium",     id: "gemini-helium",     efforts: GOOGLE_EFFORTS_4, effort: "High",   input: 1_048_576, modalities: GEMINI_MODS },
+    { label: "gemini-4-hydrogen", id: "gemini-4-hydrogen", efforts: GOOGLE_EFFORTS_4, effort: "High",   input: 1_048_576, modalities: GEMINI_MODS },
+    { label: "claude-opus-5-5",   id: "claude-opus-5-5",   efforts: GOOGLE_EFFORTS_3, effort: "Medium", input: 1_000_000, modalities: ["file"] },
+    { label: "claude-sonnet-5-5", id: "claude-sonnet-5-5", efforts: GOOGLE_EFFORTS_3, effort: "Medium", input: 1_000_000, modalities: ["file"] },
+  ],
+};
+
+// what an OpenRouter model is taken to offer before OpenRouter's list loads
 const UNKNOWN = { efforts: ["low", "medium", "high", "xhigh", "max"], effort: "medium", input: 272e3 };
 
 const SPEEDS = ["slow", "fast"];
@@ -71,15 +99,7 @@ const SPEEDS = ["slow", "fast"];
 // without the picked one goes on at its closest (#219)
 const LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-// ultra delegates to Codex's own agents (#197); persistent enables Codex's 24h mode targeting disabled built-in tools (#301)
-const CODEX_SKIP_EFFORTS = new Set(["ultra", "persistent"]);
-
 export namespace Pick {
-
-  export function codex_efforts(raw: readonly string[], def: string): { efforts: string[]; effort: string } {
-    const efforts = raw.filter((e) => !CODEX_SKIP_EFFORTS.has(e));
-    return { efforts, effort: efforts.includes(def) ? def : efforts[0] ?? "" };
-  }
 
   // exact match ignoring case, else closest on LEVELS (tie to the lesser),
   // else the model's default; always returns the destination's advertised
@@ -105,89 +125,57 @@ export namespace Pick {
     });
   }
 
-  // Claude's ids: claude-opus-5-5 (or claude-opus-5-5-20260921) is
-  // opus-5.5, claude-3-5-sonnet is 3.5-sonnet
-  export function claude_label(id: string): string {
-    return id.replace(/^claude-/, "").replace(/\[1m\]$/, "").replace(/-\d{8}$/, "").replace(/(\d)-(?=\d)/g, "$1.");
-  }
-
   // its efforts in LEVELS's order
   export function levels(efforts: string[]): string[] {
     return LEVELS.filter((e) => efforts.includes(e));
   }
 
   // the company whose block a model the user has on is in: an OpenRouter
-  // id has a /; else the one whose list has it; else by its name
+  // id has a /; else the one whose static list has it; else by its name
   export function company(label: string, lists: Lists): Company {
     if (label.includes("/")) {
       return "openrouter";
     }
-    const has = (c: Company) => VENDORS.some((v) => COMPANY[v] === c && lists.own[v]?.some((m) => m.label === label)) || Pick.routed(c, label, lists) !== undefined;
-    return has("anthropic") ? "anthropic" : has("openai") ? "openai" : has("google") ? "google" : /^(gpt|o\d|codex|chatgpt)/.test(label) ? "openai" : /^gemini/.test(label) ? "google" : "anthropic";
+    const has = (c: Company) => VENDORS.some((v) => COMPANY[v] === c && lists.own[v]?.some((m) => m.label === label));
+    return has("anthropic") ? "anthropic" : has("openai") ? "openai" : has("google") ? "google" : /^(gpt|o\d|codex|chatgpt)/.test(label) ? "openai" : /^(gemini|claude-)/.test(label) ? "google" : "anthropic";
   }
 
-  // OpenRouter's entry for a company's model, as that company names it
-  export function routed(company: Company, label: string, lists: Lists): Listed | undefined {
-    const prefix = ROUTED[company];
-    const m = prefix === undefined ? undefined : lists.router.find((r) => r.label === prefix + label);
-    return m === undefined ? undefined : { ...m, label };
-  }
-
-  export function google_routed(id: string, lists: Lists): Listed | undefined {
-    const target = id.startsWith("claude-")
-      ? "anthropic/claude-" + Pick.claude_label(id)
-      : id.startsWith("gpt-")
-        ? "openai/" + id.replace(/-(?:low|medium|high)$/, "")
-        : "google/" + id;
-    return lists.router.find((r) => r.label === target);
-  }
-
-  // what each vendor offers of models, as lists say: a plan only what its
-  // own list has, once it has one; OpenRouter, with zdr on, only models
-  // with a Zero Data Retention endpoint
+  // what each vendor offers of models, as lists say: plans offer only their
+  // static list; OpenRouter offers configured models with UNKNOWN defaults
+  // while router === null, and filters by presence (and ZDR when on) once loaded
   export function build(lists: Lists, models: string[], vendors: Vendor[], zdr: boolean): Catalog {
     return Object.fromEntries(vendors.map((v) => [v, models.flatMap((label): Model[] => {
-      const own = lists.own[v];
-      const mine = own?.find((m) => m.label === label);
       if (PLANS.includes(v)) {
-        if (own !== undefined) {
-          if (mine === undefined) {
-            return [];
-          }
-        } else if (label.includes("/") || (Pick.routed(COMPANY[v], label, lists) === undefined && Pick.company(label, lists) !== COMPANY[v])) {
+        const mine = lists.own[v]?.find((m) => m.label === label);
+        if (mine === undefined) {
           return [];
         }
-      } else if (v === "openrouter-api" && !label.includes("/")) {
+        const speeds = v === "openai-sub" ? SPEEDS : ["slow"];
+        const modalities = (mine.modalities?.length ?? 0) > 0 ? mine.modalities : undefined;
+        return [{ label, id: mine.id, speeds, efforts: mine.efforts, effort: mine.effort, input: mine.input, known: true, ...(modalities === undefined ? {} : { modalities }) }];
+      }
+      if (!label.includes("/")) {
         return [];
       }
-      const listed = mine ?? (v === "openrouter-api" ? lists.router.find((m) => m.label === label) : Pick.routed(COMPANY[v], label, lists));
-      const meta = listed ?? { label, id: label, ...UNKNOWN };
-      // (a model not known to have a Zero Data Retention endpoint has none)
-      if (v === "openrouter-api" && zdr && meta.zdr !== true) {
+      if (lists.router === null) {
+        return [{ label, id: label, speeds: ["slow"], efforts: UNKNOWN.efforts, effort: UNKNOWN.effort, input: UNKNOWN.input, known: false }];
+      }
+      const listed = lists.router.find((m) => m.label === label);
+      if (listed === undefined || (zdr && listed.zdr !== true)) {
         return [];
       }
-      const speeds = v === "openai-sub" ? SPEEDS : ["slow"];
-      const id = mine?.id ?? (COMPANY[v] === "anthropic" ? "claude-" + label.replace(/\./g, "-") : label);
-      const fallback = v === "google-sub" ? Pick.google_routed(id, lists) : undefined;
-      const raw_mods = v === "openrouter-api" ? meta.modalities : v === "google-sub" ? (meta.modalities ?? fallback?.modalities) : v === "openai-sub" ? mine?.modalities : undefined;
-      const modalities = (raw_mods?.length ?? 0) > 0 ? raw_mods : undefined;
-      const input = meta.input || fallback?.input || UNKNOWN.input;
-      const { efforts, effort } = v === "openai-sub" ? Pick.codex_efforts(meta.efforts, meta.effort) : { efforts: meta.efforts, effort: meta.effort };
-      return [{ label, id, speeds, efforts, effort, input, known: listed !== undefined, ...(modalities === undefined ? {} : { modalities }) }];
+      const modalities = (listed.modalities?.length ?? 0) > 0 ? listed.modalities : undefined;
+      return [{ label, id: listed.id, speeds: ["slow"], efforts: listed.efforts, effort: listed.effort, input: listed.input || UNKNOWN.input, known: true, ...(modalities === undefined ? {} : { modalities }) }];
     })]));
   }
 
-  // the models a company's lists name (#229): its routes' own and
-  // OpenRouter's of it; OpenRouter's all, those with a Zero Data Retention
-  // endpoint while zdr is on
+  // the models a company's picker offers: subscription vendors only their
+  // static list; OpenRouter its fetched list (filtered by ZDR when on)
   export function known(lists: Lists, company: Company, zdr: boolean): Listed[] {
     if (company === "openrouter") {
-      return lists.router.filter((m) => !zdr || m.zdr === true);
+      return (lists.router ?? []).filter((m) => !zdr || m.zdr === true);
     }
-    const own = VENDORS.filter((v) => COMPANY[v] === company).flatMap((v) => lists.own[v] ?? []);
-    const prefix = ROUTED[company];
-    const routed = prefix === undefined ? [] : lists.router.filter((m) => m.label.startsWith(prefix)).map((m) => ({ ...m, label: m.label.slice(prefix.length) }));
-    return [...own, ...routed].filter((m, k, all) => all.findIndex((x) => x.label === m.label) === k);
+    return VENDORS.filter((v) => COMPANY[v] === company).flatMap((v) => lists.own[v] ?? []);
   }
 
   export function model(catalog: Catalog, vendor: Vendor, label: string): Model | undefined {

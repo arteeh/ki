@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { AccountLoginCompletedNotification, AccountRateLimitsUpdatedNotification, AgentMessageDeltaNotification, DynamicToolCallOutputContentItem, DynamicToolCallParams, DynamicToolCallResponse, ErrorNotification, GetAccountRateLimitsResponse, GetAccountResponse, InitializeParams, ItemCompletedNotification, ItemStartedNotification, LoginAccountResponse, ModelListResponse, RateLimitReachedType, RateLimitSnapshot, ReasoningSummaryPartAddedNotification, ReasoningSummaryTextDeltaNotification, ThreadItem, ThreadStartParams, ThreadStartResponse, ThreadTokenUsageUpdatedNotification, Turn, TurnCompletedNotification, TurnStartParams, TurnStartResponse, UserInput } from "./CodexTypes.ts";
+import type { AccountLoginCompletedNotification, AccountRateLimitsUpdatedNotification, AgentMessageDeltaNotification, DynamicToolCallOutputContentItem, DynamicToolCallParams, DynamicToolCallResponse, ErrorNotification, GetAccountRateLimitsResponse, GetAccountResponse, InitializeParams, ItemCompletedNotification, ItemStartedNotification, LoginAccountResponse, RateLimitReachedType, RateLimitSnapshot, ReasoningSummaryPartAddedNotification, ReasoningSummaryTextDeltaNotification, ThreadItem, ThreadStartParams, ThreadStartResponse, ThreadTokenUsageUpdatedNotification, Turn, TurnCompletedNotification, TurnStartParams, TurnStartResponse, UserInput } from "./CodexTypes.ts";
 import { AskAI, type Ask, type Block, type End, type Event, type Img, type Media, type Try } from "./AskAI.ts";
 import { Agent, BUSY, type Emit, type Tool } from "./Agent.ts";
 import { Harness } from "./Harness.ts";
@@ -8,7 +8,7 @@ import * as config from "./Config.ts";
 import { CODEX_AUDIO_MAX, CODEX_AUDIO_TOTAL_MAX, Limit, type Off } from "./Limit.ts";
 import { read_media_file, type ReadMediaResult } from "./Media.ts";
 import { OpenAI } from "./OpenAI.ts";
-import { Pick, type Listed, type Modality } from "./Pick.ts";
+import { Pick, STATIC_MODELS, type Modality } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import { bytes_label, bytes_over, codex_media, live_push, media_by_type, media_unsupported, type Live } from "./View.ts";
 import { err_why } from "./Err.ts";
@@ -72,23 +72,6 @@ const CONFIG = {
   include_environment_context             : false,
 };
 
-function read_models_cache(): unknown {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(Harness.home("codex"), "models_cache.json"), "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function pos_int(v: unknown): number {
-  return typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0;
-}
-
-function cache_room(cache: unknown, slug: string): number {
-  const entry = list(get(cache, "models")).find((m) => get(m, "slug") === slug);
-  return Math.max(pos_int(get(entry, "context_window")), pos_int(get(entry, "max_context_window")));
-}
-
 // a thread can't change the files of the server nor run anything there, and
 // asks nobody first; every approval or question it asks anyway is declined
 const THREAD: Partial<ThreadStartParams> = { approvalPolicy: "never", sandbox: "read-only", ephemeral: false };
@@ -102,7 +85,6 @@ const DECLINE: Record<string, unknown> = {
   execCommandApproval                     : { decision: { denied: { rejection: "Ki runs no commands here" } } },
 };
 
-const MODALITIES: readonly Modality[] = ["audio", "video"];
 const CODEX_MEDIA_NOTE = " In Code Mode, forward any data:image/... or data:audio/... lines returned by this tool with image() or audio().";
 const AUDIO_LIMIT_ERR = /audio_too_long|audio_too_large|audio input is too (?:long|large)|combined audio input is too large|exceeds maximum duration/i;
 
@@ -410,7 +392,7 @@ export namespace Codex {
   // A call without searches has no web search
   export async function thread(app: App, ask: Ask, tools: Tool[]): Promise<Thread> {
     const who = JSON.stringify([ask.chat, ask.who]);
-    const context = pos_int(config.LISTS.own["openai-sub"]?.find((m) => m.id === ask.model || m.label === ask.model)?.input);
+    const context = STATIC_MODELS["openai-sub"]?.find((m) => m.id === ask.model || m.label === ask.model)?.input ?? 0;
     const cfg: Record<string, number | string> = {};
     if (context > 0) {
       cfg.model_context_window = context;
@@ -887,25 +869,6 @@ export namespace Codex {
     const resets = windows.filter((w) => w.usedPercent >= 100 && w.resetsAt !== null).map((w) => (w.resetsAt ?? 0) * 1e3);
     const at = resets.length > 0 ? Math.max(...resets) : 0;
     return at > Date.now() && at - Date.now() < 2 ** 31 ? at : null;
-  }
-
-  // Codex's list of models, as the ChatGPT plan signed in has them, without
-  // ultra or persistent; each one's room as its model cache has it
-  export async function models(): Promise<Listed[]> {
-    const app = await Codex.app();
-    const all: ModelListResponse["data"] = [];
-    for (let cursor: string | null = null, first = true; first || cursor !== null; first = false) {
-      const page: ModelListResponse = await app.call<ModelListResponse>("model/list", { cursor });
-      all.push(...page.data);
-      cursor = page.nextCursor;
-    }
-    const cache = read_models_cache();
-    return all.filter((m) => !m.hidden).map((m) => {
-      const { efforts, effort } = Pick.codex_efforts(m.supportedReasoningEfforts.map((e) => e.reasoningEffort), m.defaultReasoningEffort);
-      const raw: readonly string[] = m.inputModalities;
-      const modalities = MODALITIES.filter((k) => raw.includes(k));
-      return { label: m.id, id: m.model, efforts, effort, input: cache_room(cache, m.model), ...(modalities.length > 0 ? { modalities } : {}) };
-    });
   }
 
   export async function cli(args: string[]): Promise<void> {
