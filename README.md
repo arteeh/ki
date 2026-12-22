@@ -54,7 +54,7 @@ Use
 - **Web UI:** open the server's address. Install it as an app from your browser to get notifications when Ki replies.
 - **Agents:** **+** in the chat list makes another agent, with its own chat, memory and **Instructions**. Drag agents in the chat list to arrange managers and reports; managers can create or stop descendants (including temporary agents that auto-report and archive when done) with the `agent` tool, and check any agent's memory overview with `zoom(agent)`.
 - **Conversation mode:** the mode menu left of the model picker. From then on, your and the agent's messages stay word for word in its context, for a real back-and-forth. It costs more per turn and turns itself off when the model's context window fills up.
-- **API & other Ki servers:** add an **API key** under **API** in Settings to let external tools or another Ki server message selected agents via `POST /api/message/<agent>`, and add servers under **Other Ki servers** to let agents message `agent@server`:
+- **API & other Ki servers:** add an **API key** under **API** in Settings to let external tools or another Ki server message selected agents via `POST /api/message/<agent>`, and add servers under **Other Ki servers** (with **Test connection** and automatic remote agent discovery) to let agents message `agent@server`:
 
 ```sh
 curl -X POST https://your-server/api/message/ops \

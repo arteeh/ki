@@ -28,8 +28,8 @@ type FullPeer = {
 };
 
 type PingResult =
-  | { ok: true; agents: RemoteAgent[] }
-  | { ok: false; status: number | null; error: string };
+  | { ok: true; agents: RemoteAgent[]; skipped: number }
+  | { ok: false; status: number | null; unauthorized: boolean; error: string };
 
 type PeerRow = {
   id      : string;
@@ -47,6 +47,8 @@ const ABOUT_MAX    = 120;
 const DEPTH_MAX    = 16;
 const PING_TIMEOUT = 10_000;
 const PING_MAX     = 256 * 1024;
+const CTRL_CHARS   = /[\p{Cc}\u2028\u2029]+/gu;
+const INVIS_CHARS  = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\uFEFF\u200B\u200C]+/gu;
 
 const SCHEMA = `
 create table if not exists peers (
@@ -60,6 +62,14 @@ create table if not exists peers (
 `;
 
 let READY = false;
+let DISCOVERY_GEN = 0;
+const PEER_GEN = new Map<string, number>();
+
+function bump_gen(id: string): number {
+  const next = ++DISCOVERY_GEN;
+  PEER_GEN.set(id, next);
+  return next;
+}
 
 function db() {
   const conn = Owner.open();
@@ -79,7 +89,7 @@ function view_of(r: { id: string; name: string; url: string; token: string; crea
 }
 
 function full_of(r: PeerRow): FullPeer {
-  return { id: r.id, name: r.name, url: r.url, token: r.token, created: r.created, agents: parse_agents(r.agents) };
+  return { id: r.id, name: r.name, url: r.url, token: r.token, created: r.created, agents: parse_agents(r.agents, r.token) };
 }
 
 function name_ok(raw: unknown): string | null {
@@ -93,13 +103,36 @@ function name_ok(raw: unknown): string | null {
   return name;
 }
 
-function sanitize_agents(raw: unknown): RemoteAgent[] | null {
+function redact(s: string, token: string): string {
+  let out = s.replace(/\bBearer\s+\S+/gi, "Bearer [redacted]");
+  if (token !== "") {
+    out = out.split(token).join("[redacted]");
+  }
+  return out;
+}
+
+function redact_token(s: string, token: string): string {
+  return token === "" ? s : s.split(token).join("[redacted]");
+}
+
+function clean_text(raw: string, token: string): string {
+  const well = raw.toWellFormed();
+  const once = redact_token(well, token)
+    .replace(INVIS_CHARS, "")
+    .replace(CTRL_CHARS, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return redact_token(once, token);
+}
+
+function sanitize_agents(raw: unknown, token = ""): { agents: RemoteAgent[]; skipped: number } | null {
   if (!Array.isArray(raw)) {
     return null;
   }
-  const out: RemoteAgent[] = [];
+  const agents: RemoteAgent[] = [];
+  let skipped = 0;
   for (const item of raw) {
-    if (out.length >= AGENTS_MAX) {
+    if (agents.length >= AGENTS_MAX) {
       break;
     }
     if (!rec(item)) {
@@ -109,37 +142,36 @@ function sanitize_agents(raw: unknown): RemoteAgent[] | null {
     if (typeof raw_name !== "string") {
       continue;
     }
-    const name = raw_name.trim();
-    if (!Team.peer_name_ok(name)) {
+    const well_name = raw_name.toWellFormed();
+    const name = clean_text(well_name, token);
+    if ((token !== "" && well_name.includes(token)) || !Team.peer_name_ok(name)) {
+      skipped++;
       continue;
     }
     const raw_about = get(item, "about");
     const about = typeof raw_about === "string"
-      ? raw_about.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, ABOUT_MAX)
+      ? Array.from(clean_text(raw_about, token)).slice(0, ABOUT_MAX).join("").trim()
       : "";
     const raw_depth = get(item, "depth");
     const depth = typeof raw_depth === "number" && Number.isInteger(raw_depth)
       ? Math.max(0, Math.min(DEPTH_MAX, raw_depth))
       : 0;
-    out.push({ name, about, depth });
+    agents.push({ name, about, depth });
   }
-  return out;
+  return { agents, skipped };
 }
 
-function parse_agents(raw: string): RemoteAgent[] {
+function parse_agents(raw: string, token = ""): RemoteAgent[] {
   try {
-    return sanitize_agents(JSON.parse(raw)) ?? [];
+    return sanitize_agents(JSON.parse(raw), token)?.agents ?? [];
   } catch {
     return [];
   }
 }
 
-function redact(s: string, token: string): string {
-  let out = s.replace(/\bBearer\s+\S+/gi, "Bearer [redacted]");
-  if (token !== "") {
-    out = out.split(token).join("[redacted]");
-  }
-  return out;
+function set_agents_raw(id: string, agents: RemoteAgent[], token: string): void {
+  const clean = sanitize_agents(agents, token)?.agents ?? [];
+  db().query("update peers set agents = ? where id = ?").run(JSON.stringify(clean), id);
 }
 
 async function read_capped(res: Response, max: number): Promise<string | null> {
@@ -185,11 +217,16 @@ function new_id(): string {
 
 export namespace Peers {
 
+  export const URL_ERR = "Peer URL must be a valid HTTPS (or http://localhost / 127.0.0.1 / [::1]) URL without query, fragment, or embedded credentials.";
+
   export function url_ok(raw: unknown): string | null {
     if (typeof raw !== "string") {
       return null;
     }
     const text = raw.trim();
+    if (text === "" || text.includes("?") || text.includes("#")) {
+      return null;
+    }
     let u: URL;
     try {
       u = new URL(text);
@@ -206,12 +243,20 @@ export namespace Peers {
     return u.href.replace(/\/+$/, "");
   }
 
+  export function same_origin(a: string, b: string): boolean {
+    try {
+      return new URL(a).origin === new URL(b).origin;
+    } catch {
+      return false;
+    }
+  }
+
   export function token_ok(raw: unknown): string | null {
     if (typeof raw !== "string") {
       return null;
     }
     const token = raw.trim();
-    if (token === "" || token.length > TOKEN_MAX || /[\x00-\x1f\x7f]/.test(token)) {
+    if (token === "" || token.length > TOKEN_MAX || !/^[\x21-\x7e]+$/.test(token)) {
       return null;
     }
     return token;
@@ -241,11 +286,6 @@ export namespace Peers {
     return row === null ? null : full_of(row);
   }
 
-  export function set_agents(id: string, agents: RemoteAgent[]): void {
-    const clean = sanitize_agents(agents) ?? [];
-    db().query("update peers set agents = ? where id = ?").run(JSON.stringify(clean), id);
-  }
-
   export function create(x: unknown): Peer | string {
     if (!rec(x)) {
       return "Invalid request body.";
@@ -256,7 +296,7 @@ export namespace Peers {
     }
     const url = Peers.url_ok(get(x, "url"));
     if (url === null) {
-      return "Peer URL must be a valid https:// URL (without query, fragment, or embedded credentials).";
+      return Peers.URL_ERR;
     }
     const token = Peers.token_ok(get(x, "token"));
     if (token === null) {
@@ -289,10 +329,14 @@ export namespace Peers {
     const raw_url = get(x, "url");
     const url = raw_url === undefined ? cur.url : Peers.url_ok(raw_url);
     if (url === null) {
-      return "Peer URL must be a valid https:// URL (without query, fragment, or embedded credentials).";
+      return Peers.URL_ERR;
     }
     const raw_token = get(x, "token");
-    const token = raw_token === undefined || raw_token === "" ? cur.token : Peers.token_ok(raw_token);
+    const blank_token = raw_token === undefined || raw_token === null || raw_token === "";
+    if (blank_token && !Peers.same_origin(cur.url, url)) {
+      return "Enter the API key for the new server URL.";
+    }
+    const token = blank_token ? cur.token : Peers.token_ok(raw_token);
     if (token === null) {
       return "Invalid peer token.";
     }
@@ -300,11 +344,17 @@ export namespace Peers {
     if (clash !== null && clash.id !== id) {
       return "A peer named " + name + " already exists.";
     }
-    conn.query("update peers set name = ?, url = ?, token = ? where id = ?").run(name, url, token, id);
+    if (url !== cur.url || token !== cur.token) {
+      conn.query("update peers set name = ?, url = ?, token = ?, agents = '[]' where id = ?").run(name, url, token, id);
+      bump_gen(id);
+    } else {
+      conn.query("update peers set name = ?, url = ?, token = ? where id = ?").run(name, url, token, id);
+    }
     return view_of({ id: cur.id, name, url, token, created: cur.created });
   }
 
   export function remove(id: string): boolean {
+    PEER_GEN.delete(id);
     return db().query("delete from peers where id = ?").run(id).changes > 0;
   }
 
@@ -322,47 +372,81 @@ export namespace Peers {
       const why = timed_out
         ? "Connection timed out."
         : "Could not reach server: " + redact(err instanceof Error ? err.message : String(err), token);
-      return { ok: false, status: null, error: why };
+      return { ok: false, status: null, unauthorized: false, error: why };
     }
     if (res.status === 401) {
-      await res.body?.cancel().catch(() => {});
-      return { ok: false, status: 401, error: "Unauthorized: check the API key." };
+      const text = await read_capped(res, PING_MAX).catch(() => null);
+      if (text !== null) {
+        try {
+          const parsed: unknown = JSON.parse(text);
+          if (rec(parsed) && typeof get(parsed, "error") === "string") {
+            return { ok: false, status: 401, unauthorized: true, error: "Unauthorized: check the API key." };
+          }
+        } catch {}
+      }
+      return { ok: false, status: 401, unauthorized: false, error: "This server appears to be running an older Ki version without /api/ping." };
     }
     if (res.status === 429) {
       await res.body?.cancel().catch(() => {});
-      return { ok: false, status: 429, error: "Rate limit exceeded on remote server; try again shortly." };
+      return { ok: false, status: 429, unauthorized: false, error: "Rate limit exceeded on remote server; try again shortly." };
     }
     if (res.status === 404) {
       await res.body?.cancel().catch(() => {});
-      return { ok: false, status: 404, error: "Not a Ki server (or an older Ki version without /api/ping)." };
+      return { ok: false, status: 404, unauthorized: false, error: "Not a Ki server (or an older Ki version without /api/ping)." };
     }
-    if (!res.ok) {
+    if (res.status !== 200) {
       await res.body?.cancel().catch(() => {});
-      return { ok: false, status: res.status, error: "Remote server returned HTTP " + res.status + "." };
+      return { ok: false, status: res.status, unauthorized: false, error: "Remote server returned HTTP " + res.status + "." };
     }
     let text: string | null;
     try {
       text = await read_capped(res, PING_MAX);
     } catch (err) {
-      return { ok: false, status: null, error: "Could not read server response: " + redact(err instanceof Error ? err.message : String(err), token) };
+      return { ok: false, status: null, unauthorized: false, error: "Could not read server response: " + redact(err instanceof Error ? err.message : String(err), token) };
     }
     if (text === null) {
-      return { ok: false, status: res.status, error: "Unexpected response from remote server." };
+      return { ok: false, status: res.status, unauthorized: false, error: "Unexpected response from remote server." };
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch {
-      return { ok: false, status: res.status, error: "Not a Ki server (or an older Ki version)." };
+      return { ok: false, status: res.status, unauthorized: false, error: "Not a Ki server (or an older Ki version)." };
     }
     if (!rec(parsed) || get(parsed, "ok") !== true) {
-      return { ok: false, status: res.status, error: "Not a Ki server (or an older Ki version)." };
+      return { ok: false, status: res.status, unauthorized: false, error: "Not a Ki server (or an older Ki version)." };
     }
-    const agents = sanitize_agents(get(parsed, "agents"));
-    if (agents === null) {
-      return { ok: false, status: res.status, error: "Unexpected response from remote server." };
+    const sanitized = sanitize_agents(get(parsed, "agents"), token);
+    if (sanitized === null) {
+      return { ok: false, status: res.status, unauthorized: false, error: "Unexpected response from remote server." };
     }
-    return { ok: true, agents };
+    const raw_skipped = get(parsed, "skipped");
+    const server_skipped = typeof raw_skipped === "number" && Number.isSafeInteger(raw_skipped) && raw_skipped > 0 ? raw_skipped : 0;
+    return { ok: true, agents: sanitized.agents, skipped: server_skipped + sanitized.skipped };
+  }
+
+  // ping a peer and, if id still matches url/token and discovery generation,
+  // update or clear its cached remote agent list
+  export async function probe(id: string | null, url: string, token: string): Promise<PingResult> {
+    let gen: number | null = null;
+    if (id !== null) {
+      const cur = Peers.by_id(id);
+      if (cur !== null && cur.url === url && cur.token === token) {
+        gen = bump_gen(id);
+      }
+    }
+    const res = await Peers.ping(url, token);
+    if (id !== null && gen !== null && PEER_GEN.get(id) === gen) {
+      const cur = Peers.by_id(id);
+      if (cur !== null && cur.url === url && cur.token === token) {
+        if (res.ok) {
+          set_agents_raw(id, res.agents, token);
+        } else if (res.unauthorized) {
+          set_agents_raw(id, [], token);
+        }
+      }
+    }
+    return res;
   }
 
   export async function refresh_one(id: string): Promise<void> {
@@ -370,18 +454,7 @@ export namespace Peers {
     if (peer === null) {
       return;
     }
-    const url = peer.url;
-    const token = peer.token;
-    const res = await Peers.ping(url, token);
-    const cur = Peers.by_id(id);
-    if (cur === null || cur.url !== url || cur.token !== token) {
-      return;
-    }
-    if (res.ok) {
-      Peers.set_agents(id, res.agents);
-    } else if (res.status === 401) {
-      Peers.set_agents(id, []);
-    }
+    await Peers.probe(id, peer.url, peer.token);
   }
 
   export async function refresh_all(): Promise<void> {

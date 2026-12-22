@@ -4687,6 +4687,7 @@ namespace Main {
     }
     const allowed = new Set(cur_sender.agents);
     const agents: RemoteAgent[] = [];
+    let skipped = 0;
     const walk = (parent: string | null, depth: number, seen: Set<string>): void => {
       for (const a of Team.children(parent)) {
         if (seen.has(a.id)) {
@@ -4695,15 +4696,20 @@ namespace Main {
         seen.add(a.id);
         const chat = Main.chats.get(a.id);
         if (a.temp === 0 && allowed.has(a.id) && chat !== undefined && !Chat.archived(chat) && !chat.closing) {
-          agents.push({ name: a.name, about: a.about, depth });
-          walk(a.id, depth + 1, seen);
+          if (Team.peer_name_ok(a.name)) {
+            agents.push({ name: a.name, about: a.about, depth });
+            walk(a.id, depth + 1, seen);
+          } else {
+            skipped++;
+            walk(a.id, depth, seen);
+          }
         } else {
           walk(a.id, depth, seen);
         }
       }
     };
     walk(null, 0, new Set());
-    return Response.json({ ok: true, agents }, { headers: fresh });
+    return Response.json(skipped > 0 ? { ok: true, agents, skipped } : { ok: true, agents }, { headers: fresh });
   }
 
   export async function inbound(req: Request, raw_target: string): Promise<Response> {
@@ -4848,27 +4854,24 @@ namespace Main {
     }
     const url = Peers.url_ok(get(body, "url"));
     if (url === null) {
-      return Response.json({ ok: false, error: "Peer URL must be a valid https:// URL (without query, fragment, or embedded credentials)." }, { status: 400, headers: fresh });
+      return Response.json({ ok: false, error: Peers.URL_ERR }, { status: 400, headers: fresh });
     }
     const raw_token = get(body, "token");
-    const blank_token = raw_token === undefined || raw_token === null || (typeof raw_token === "string" && raw_token.trim() === "");
+    const blank_token = raw_token === undefined || raw_token === null || raw_token === "";
+    if (blank_token && existing !== null && !Peers.same_origin(existing.url, url)) {
+      return Response.json({ ok: false, error: "Enter the API key for the new server URL." }, { status: 400, headers: fresh });
+    }
     const token = blank_token
       ? (existing === null ? null : existing.token)
       : Peers.token_ok(raw_token);
     if (token === null) {
       return Response.json({ ok: false, error: blank_token ? "A peer needs a token." : "Invalid peer token." }, { status: 400, headers: fresh });
     }
-    const res = await Peers.ping(url, token);
+    const res = await Peers.probe(existing === null ? null : existing.id, url, token);
     if (!res.ok) {
-      if (existing !== null && existing.url === url && existing.token === token && res.status === 401) {
-        Peers.set_agents(existing.id, []);
-      }
       return Response.json({ ok: false, error: res.error }, { headers: fresh });
     }
-    if (existing !== null && existing.url === url && existing.token === token) {
-      Peers.set_agents(existing.id, res.agents);
-    }
-    return Response.json({ ok: true, agents: res.agents }, { headers: fresh });
+    return Response.json(res.skipped > 0 ? { ok: true, agents: res.agents, skipped: res.skipped } : { ok: true, agents: res.agents }, { headers: fresh });
   }
 
   export async function peers(req: Request, id: string | null): Promise<Response> {

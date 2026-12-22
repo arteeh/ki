@@ -73,7 +73,7 @@ function name_ok(raw: unknown): string | null {
 }
 
 function token_ok(raw: unknown): string | null {
-  if (typeof raw !== "string" || raw.length < TOKEN_MIN || raw.length > TOKEN_MAX || /[\s\x00-\x1f\x7f]/.test(raw)) {
+  if (typeof raw !== "string" || raw.length < TOKEN_MIN || raw.length > TOKEN_MAX || !/^[\x21-\x7e]+$/.test(raw)) {
     return null;
   }
   return raw;
@@ -143,7 +143,7 @@ export namespace Senders {
     const raw_token = get(x, "token");
     const token = raw_token === undefined ? Owner.random() : token_ok(raw_token);
     if (token === null) {
-      return "Token must be " + TOKEN_MIN + " to " + TOKEN_MAX + " characters with no whitespace or control characters.";
+      return "Token must be " + TOKEN_MIN + " to " + TOKEN_MAX + " printable ASCII characters with no whitespace.";
     }
     const conn = db();
     if (conn.query("select 1 from senders where name = ?").get(name) !== null) {
