@@ -15,6 +15,7 @@ import MESSAGE from "./prompts/message.md" with { type: "text" };
 import MESSAGE_WORKING from "./prompts/message-working.md" with { type: "text" };
 import NOT_SUMMARIZED from "./prompts/not-summarized.md" with { type: "text" };
 import OVER from "./prompts/over.md" with { type: "text" };
+import PEERS from "./prompts/peers.md" with { type: "text" };
 import PROMPT from "./prompts/prompt.md" with { type: "text" };
 import RESTARTED from "./prompts/restarted.md" with { type: "text" };
 import SENDERS from "./prompts/senders.md" with { type: "text" };
@@ -38,7 +39,7 @@ import YOU from "./prompts/you.md" with { type: "text" };
 // one prompt for both, a turn sometimes came back a summary), the parts
 // the system prompt is laid out with, and the fixed text of each turn's
 // and each compaction's request
-const BUILT = { compact: COMPACT, continue: CONTINUE, device: DEVICE, "device-shell": DEVICE_SHELL, devices: DEVICES, "devices-none": DEVICES_NONE, "go-on": GO_ON, handoff: HANDOFF, jobs: JOBS, leaf: LEAF, merge: MERGE, message: MESSAGE, "message-working": MESSAGE_WORKING, "not-summarized": NOT_SUMMARIZED, over: OVER, prompt: PROMPT, restarted: RESTARTED, senders: SENDERS, skills: SKILLS, "skill-used": SKILL_USED, talking: TALKING, team: TEAM, temp: TEMP, "tool-media": TOOL_MEDIA, "tool-media-next": TOOL_MEDIA_NEXT, turn: TURN, "view-media": VIEW_MEDIA, "view-media-omitted": VIEW_MEDIA_OMITTED, working: WORKING, you: YOU };
+const BUILT = { compact: COMPACT, continue: CONTINUE, device: DEVICE, "device-shell": DEVICE_SHELL, devices: DEVICES, "devices-none": DEVICES_NONE, "go-on": GO_ON, handoff: HANDOFF, jobs: JOBS, leaf: LEAF, merge: MERGE, message: MESSAGE, "message-working": MESSAGE_WORKING, "not-summarized": NOT_SUMMARIZED, over: OVER, peers: PEERS, prompt: PROMPT, restarted: RESTARTED, senders: SENDERS, skills: SKILLS, "skill-used": SKILL_USED, talking: TALKING, team: TEAM, temp: TEMP, "tool-media": TOOL_MEDIA, "tool-media-next": TOOL_MEDIA_NEXT, turn: TURN, "view-media": VIEW_MEDIA, "view-media-omitted": VIEW_MEDIA_OMITTED, working: WORKING, you: YOU };
 
 export type Which = keyof typeof BUILT;
 

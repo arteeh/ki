@@ -3540,7 +3540,7 @@ function open_form_dialog(
   const form = dialog.querySelector<HTMLFormElement>("form");
   const set_busy = (busy: boolean) => {
     submitting = busy;
-    for (const btn of dialog.querySelectorAll<HTMLButtonElement>("button[type=submit], .close-dlg")) {
+    for (const btn of dialog.querySelectorAll<HTMLButtonElement>("button[type=submit], .close-dlg, .test-peer")) {
       btn.disabled = busy;
     }
   };
@@ -3578,8 +3578,13 @@ function open_form_dialog(
     cleanup = on_open?.(dialog, form) ?? undefined;
     form.onsubmit = async (ev) => {
       ev.preventDefault();
-      if (submitting) {
+      if (submitting || form.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled) {
         return;
+      }
+      const note = form.querySelector<HTMLElement>(".test-note");
+      if (note !== null) {
+        note.textContent = "";
+        note.classList.remove("fail");
       }
       const err = form.querySelector<HTMLElement>(".err");
       if (err !== null) {
@@ -3827,6 +3832,115 @@ async function peers_load(seq: number): Promise<void> {
         } else {
           fresh?.querySelector<HTMLButtonElement>(`[data-edit="${CSS.escape(existing.id)}"]`)?.focus();
         }
+      },
+      (dialog, form) => {
+        const test_btn = form.querySelector<HTMLButtonElement>(".test-peer");
+        const submit_btn = form.querySelector<HTMLButtonElement>("button[type=submit]");
+        const close_btn = dialog.querySelector<HTMLButtonElement>(".close-dlg");
+        const note = form.querySelector<HTMLElement>(".test-note");
+        const err = form.querySelector<HTMLElement>(".err");
+        const url_input = form.elements.namedItem("url") as HTMLInputElement | null;
+        const tok_input = form.elements.namedItem("token") as HTMLInputElement | null;
+        let test_seq = 0;
+        let test_abort: AbortController | null = null;
+
+        const clear_test = () => {
+          test_seq++;
+          test_abort?.abort();
+          test_abort = null;
+          if (note !== null) {
+            note.textContent = "";
+            note.classList.remove("fail");
+          }
+          if (test_btn !== null) {
+            test_btn.textContent = "Test connection";
+            if (!close_btn?.disabled) {
+              test_btn.disabled = false;
+            }
+          }
+          if (submit_btn !== null && !close_btn?.disabled) {
+            submit_btn.disabled = false;
+          }
+        };
+
+        url_input?.addEventListener("input", clear_test);
+        tok_input?.addEventListener("input", clear_test);
+
+        if (test_btn !== null) {
+          test_btn.onclick = async () => {
+            if (test_btn.disabled || submit_btn?.disabled || close_btn?.disabled) {
+              return;
+            }
+            const my_seq = ++test_seq;
+            test_abort?.abort();
+            const ac = new AbortController();
+            test_abort = ac;
+            if (err !== null) {
+              err.textContent = "";
+            }
+            if (note !== null) {
+              note.textContent = "";
+              note.classList.remove("fail");
+            }
+            test_btn.textContent = "Testing…";
+            test_btn.disabled = true;
+            if (submit_btn !== null) {
+              submit_btn.disabled = true;
+            }
+            const url = url_input?.value.trim() ?? "";
+            const token = tok_input?.value.trim() ?? "";
+            const payload: { id?: string; url: string; token?: string } = { url };
+            if (existing !== null) {
+              payload.id = existing.id;
+            }
+            if (token !== "") {
+              payload.token = token;
+            }
+            const r = await fetch("/api/peers/test", {
+              method  : "POST",
+              headers : { "content-type": "application/json" },
+              body    : JSON.stringify(payload),
+              signal  : ac.signal,
+            }).catch(() => null);
+            if (my_seq !== test_seq || !dialog.open) {
+              return;
+            }
+            test_abort = null;
+            test_btn.textContent = "Test connection";
+            if (!close_btn?.disabled) {
+              test_btn.disabled = false;
+              if (submit_btn !== null) {
+                submit_btn.disabled = false;
+              }
+            }
+            if (r?.status === 401) {
+              signed_out();
+              return;
+            }
+            const out = r === null ? null : ((await r.json().catch(() => null)) as { ok?: boolean; agents?: Array<{ name: string }>; error?: string } | null);
+            if (my_seq !== test_seq || !dialog.open) {
+              return;
+            }
+            if (note === null) {
+              return;
+            }
+            if (r?.ok && out?.ok === true && Array.isArray(out.agents)) {
+              note.classList.remove("fail");
+              note.textContent = out.agents.length === 0
+                ? "Connected — this API key has no allowed agents."
+                : "Connected — allowed agents: " + out.agents.map((a) => a.name).join(", ");
+            } else {
+              note.classList.add("fail");
+              note.textContent = server_error(out?.error, "Could not connect to server.");
+            }
+          };
+        }
+
+        return () => {
+          test_seq++;
+          test_abort?.abort();
+          test_abort = null;
+        };
       },
     );
   };

@@ -767,6 +767,9 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .models-dialog fieldset.checks-group legend { display: block; padding: 0; font-size: 14px; font-weight: 500; }
 .models-dialog .checks { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 6px; }
 .models-dialog .check { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
+.models-dialog .test-note { margin: 0; color: var(--mid); font-size: 13px; }
+.models-dialog .test-note.fail { color: var(--red); }
+.models-dialog .test-note:empty { display: none; }
 .models-dialog .err { margin: 0; color: var(--red); font-size: 13px; }
 .models-dialog .err:empty { display: none; }
 .models-dialog .actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }

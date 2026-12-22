@@ -16,12 +16,12 @@ import { media_dims } from "./Media.ts";
 import { Memory, type Msg as Log, type Pair, type Room } from "./Memory.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Owner } from "./Owner.ts";
-import { Peers } from "./Peers.ts";
+import { Peers, type RemoteAgent } from "./Peers.ts";
 import { Catalog } from "./Catalog.ts";
 import { Pick } from "./Pick.ts";
 import { ACTIVE_MS, Push } from "./Push.ts";
 import { Reap } from "./Reap.ts";
-import { Senders } from "./Senders.ts";
+import { Senders, type Sender } from "./Senders.ts";
 import { Settings } from "./Settings.ts";
 import { Team, type Agent } from "./Team.ts";
 import * as Prompts from "./Prompts.ts";
@@ -203,6 +203,7 @@ const READ        = 2 ** 20;
 const INBOUND_MAX     = 2 ** 20;
 const INBOUND_TIMEOUT = 15_000;
 const PEER_TIMEOUT    = 15_000;
+const PEERS_REFRESH   = 60 * 60 * 1000;
 
 // what a socket may hold unsent (Bun's default, 16 MiB, drops the rest)
 const BUFFER     = 2 ** 31 - 1;
@@ -400,6 +401,13 @@ namespace Chat {
     return walk(null, 0, new Set()).join("\n");
   }
 
+  export function peers_tree(): string {
+    return Peers.all()
+      .filter((p) => p.agents.length > 0)
+      .map((p) => "## " + p.name + "\n" + p.agents.map((a) => "  ".repeat(a.depth) + "- " + a.name + (a.about === "" ? "" : ": " + a.about)).join("\n"))
+      .join("\n\n");
+  }
+
   export function system(chat: Chat): { system: string; own: string } {
     const agent = Team.get(chat.id);
     const name = agent?.name ?? "";
@@ -407,6 +415,10 @@ namespace Chat {
     const shared = [Prompts.prompt("prompt", { Name: name })];
     if (permanent.length > 1) {
       shared.push(Prompts.prompt("team", { Name: name, tree: Chat.team_tree() }));
+    }
+    const peers = Chat.peers_tree();
+    if (peers !== "") {
+      shared.push(Prompts.prompt("peers", { peers }));
     }
     return { system: shared.join("\n\n"), own: Chat.you(chat, agent) };
   }
@@ -4245,6 +4257,9 @@ namespace Main {
     if (sender_one !== null) {
       return await Main.senders(req, sender_one[1]);
     }
+    if (p === "/api/peers/test") {
+      return await Main.peer_test(req);
+    }
     if (p === "/api/peers") {
       return await Main.peers(req, null);
     }
@@ -4400,6 +4415,9 @@ namespace Main {
 
   export async function http(req: Request, server: Bun.Server<Sock["data"]>): Promise<Response | undefined> {
     const p = new URL(req.url).pathname;
+    if (p === "/api/ping") {
+      return await Main.ping(req);
+    }
     if (p.startsWith("/api/message/")) {
       return await Main.inbound(req, p.slice("/api/message/".length));
     }
@@ -4471,6 +4489,8 @@ namespace Main {
     Chat.copies();
     Main.watch();
     setInterval(() => void Main.scratch_sweep(null), SCRATCH_SWEEP).unref();
+    void Peers.refresh_all().catch(() => {});
+    setInterval(() => void Peers.refresh_all().catch(() => {}), PEERS_REFRESH).unref();
     Catalog.on_gone((text) => Chat.note(Main.first(), text));
     const lists = () => void Catalog.fresh().then(Main.offer, (err: unknown) => console.error("ki: the lists of models: " + err_why(err)));
     lists();
@@ -4633,24 +4653,70 @@ namespace Main {
     return { text: Buffer.concat(chunks, total).toString("utf8") };
   }
 
-  export async function inbound(req: Request, raw_target: string): Promise<Response> {
-    if (req.method !== "POST") {
-      return new Response("method not allowed", { status: 405 });
-    }
+  export function sender_auth(req: Request): { sender: Sender; token: string } | { status: 401 | 429; error: string } {
     const q = new URL(req.url).searchParams;
     if (["token", "access_token", "key", "auth", "bearer", "authorization"].some((k) => q.has(k))) {
-      return Response.json({ error: "Tokens in URL query strings are not accepted; use Authorization: Bearer." }, { status: 401 });
+      return { status: 401, error: "Tokens in URL query strings are not accepted; use Authorization: Bearer." };
     }
     const auth = req.headers.get("authorization") ?? "";
     const m = /^Bearer\s+(\S+)$/i.exec(auth.trim());
     const token = m === null ? null : m[1];
     const sender = token === null ? null : Senders.auth(token);
     if (sender === null || token === null) {
-      return Response.json({ error: "Unauthorized." }, { status: 401 });
+      return { status: 401, error: "Unauthorized." };
     }
     if (!Senders.rate_ok(sender.id)) {
-      return Response.json({ error: "Rate limit exceeded." }, { status: 429 });
+      return { status: 429, error: "Rate limit exceeded." };
     }
+    return { sender, token };
+  }
+
+  export async function ping(req: Request): Promise<Response> {
+    const fresh = { "cache-control": "no-store" };
+    if (req.method !== "GET") {
+      return new Response("method not allowed", { status: 405 });
+    }
+    const checked = Main.sender_auth(req);
+    if ("error" in checked) {
+      return Response.json({ error: checked.error }, { status: checked.status, headers: fresh });
+    }
+    if (Main.resuming !== null) {
+      await Main.resuming;
+    }
+    const cur_sender = Senders.auth(checked.token);
+    if (cur_sender === null) {
+      return Response.json({ error: "Unauthorized." }, { status: 401, headers: fresh });
+    }
+    const allowed = new Set(cur_sender.agents);
+    const agents: RemoteAgent[] = [];
+    const walk = (parent: string | null, depth: number, seen: Set<string>): void => {
+      for (const a of Team.children(parent)) {
+        if (seen.has(a.id)) {
+          continue;
+        }
+        seen.add(a.id);
+        const chat = Main.chats.get(a.id);
+        if (a.temp === 0 && allowed.has(a.id) && chat !== undefined && !Chat.archived(chat) && !chat.closing) {
+          agents.push({ name: a.name, about: a.about, depth });
+          walk(a.id, depth + 1, seen);
+        } else {
+          walk(a.id, depth, seen);
+        }
+      }
+    };
+    walk(null, 0, new Set());
+    return Response.json({ ok: true, agents }, { headers: fresh });
+  }
+
+  export async function inbound(req: Request, raw_target: string): Promise<Response> {
+    if (req.method !== "POST") {
+      return new Response("method not allowed", { status: 405 });
+    }
+    const checked = Main.sender_auth(req);
+    if ("error" in checked) {
+      return Response.json({ error: checked.error }, { status: checked.status });
+    }
+    const { token } = checked;
     let target: string;
     try {
       target = raw_target.includes("/") ? "" : decodeURIComponent(raw_target).trim();
@@ -4762,6 +4828,51 @@ namespace Main {
       : Response.json({ error: "No sender " + id + "." }, { status: 404, headers: fresh });
   }
 
+  export async function peer_test(req: Request): Promise<Response> {
+    const fresh = { "cache-control": "no-store" };
+    if (req.method !== "POST") {
+      return new Response("peers are tested with POST", { status: 405 });
+    }
+    const body: unknown = await req.json().catch(() => null);
+    if (!rec(body)) {
+      return Response.json({ ok: false, error: "Invalid request body." }, { status: 400, headers: fresh });
+    }
+    const raw_id = get(body, "id");
+    let existing = null;
+    if (raw_id !== undefined && raw_id !== null && raw_id !== "") {
+      if (typeof raw_id !== "string") {
+        return Response.json({ ok: false, error: "Invalid peer id." }, { status: 400, headers: fresh });
+      }
+      existing = Peers.by_id(raw_id);
+      if (existing === null) {
+        return Response.json({ ok: false, error: "No peer " + raw_id + "." }, { status: 404, headers: fresh });
+      }
+    }
+    const url = Peers.url_ok(get(body, "url"));
+    if (url === null) {
+      return Response.json({ ok: false, error: "Peer URL must be a valid https:// URL (without query, fragment, or embedded credentials)." }, { status: 400, headers: fresh });
+    }
+    const raw_token = get(body, "token");
+    const blank_token = raw_token === undefined || raw_token === null || (typeof raw_token === "string" && raw_token.trim() === "");
+    const token = blank_token
+      ? (existing === null ? null : existing.token)
+      : Peers.token_ok(raw_token);
+    if (token === null) {
+      return Response.json({ ok: false, error: blank_token ? "A peer needs a token." : "Invalid peer token." }, { status: 400, headers: fresh });
+    }
+    const res = await Peers.ping(url, token);
+    if (!res.ok) {
+      if (existing !== null && existing.url === url && existing.token === token && res.status === 401) {
+        Peers.set_agents(existing.id, []);
+      }
+      return Response.json({ ok: false, error: res.error }, { headers: fresh });
+    }
+    if (existing !== null && existing.url === url && existing.token === token) {
+      Peers.set_agents(existing.id, res.agents);
+    }
+    return Response.json({ ok: true, agents: res.agents }, { headers: fresh });
+  }
+
   export async function peers(req: Request, id: string | null): Promise<Response> {
     const fresh = { "cache-control": "no-store" };
     if (id === null) {
@@ -4775,6 +4886,7 @@ namespace Main {
       if (typeof out === "string") {
         return Response.json({ error: out }, { status: 400, headers: fresh });
       }
+      void Peers.refresh_one(out.id).catch(() => {});
       return Response.json({ peer: out }, { status: 201, headers: fresh });
     }
     if (req.method === "DELETE") {
@@ -4785,12 +4897,17 @@ namespace Main {
     if (req.method !== "POST") {
       return new Response("a peer is edited with POST or removed with DELETE", { status: 405 });
     }
+    const before = Peers.by_id(id);
     const out = Peers.update(id, await req.json().catch(() => null));
     if (out === null) {
       return Response.json({ error: "No peer " + id + "." }, { status: 404, headers: fresh });
     }
     if (typeof out === "string") {
       return Response.json({ error: out }, { status: 400, headers: fresh });
+    }
+    const after = Peers.by_id(id);
+    if (before !== null && after !== null && (before.url !== after.url || before.token !== after.token)) {
+      void Peers.refresh_one(id).catch(() => {});
     }
     return Response.json({ peer: out }, { headers: fresh });
   }
