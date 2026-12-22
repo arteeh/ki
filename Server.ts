@@ -4754,22 +4754,12 @@ namespace Main {
       }
       return Response.json(out, { status: 201, headers: fresh });
     }
-    if (req.method === "DELETE") {
-      return Senders.remove(id)
-        ? Response.json({ ok: true }, { headers: fresh })
-        : Response.json({ error: "No sender " + id + "." }, { status: 404, headers: fresh });
+    if (req.method !== "DELETE") {
+      return new Response("a sender is revoked with DELETE", { status: 405 });
     }
-    if (req.method !== "POST") {
-      return new Response("a sender is edited with POST or revoked with DELETE", { status: 405 });
-    }
-    const out = Senders.update(id, await req.json().catch(() => null));
-    if (out === null) {
-      return Response.json({ error: "No sender " + id + "." }, { status: 404, headers: fresh });
-    }
-    if (typeof out === "string") {
-      return Response.json({ error: out }, { status: 400, headers: fresh });
-    }
-    return Response.json({ sender: out }, { headers: fresh });
+    return Senders.remove(id)
+      ? Response.json({ ok: true }, { headers: fresh })
+      : Response.json({ error: "No sender " + id + "." }, { status: 404, headers: fresh });
   }
 
   export async function peers(req: Request, id: string | null): Promise<Response> {

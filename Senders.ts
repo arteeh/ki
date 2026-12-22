@@ -20,6 +20,8 @@ type Row = {
 };
 
 const NAME_MAX    = 40;
+const TOKEN_MIN   = 32;
+const TOKEN_MAX   = 4096;
 const RATE_MAX    = 30;
 const RATE_WINDOW = 60_000;
 
@@ -68,6 +70,13 @@ function name_ok(raw: unknown): string | null {
     return null;
   }
   return name;
+}
+
+function token_ok(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length < TOKEN_MIN || raw.length > TOKEN_MAX || /[\s\x00-\x1f\x7f]/.test(raw)) {
+    return null;
+  }
+  return raw;
 }
 
 function agents_read(raw: unknown): string[] | string {
@@ -131,42 +140,23 @@ export namespace Senders {
     if (typeof agents === "string") {
       return agents;
     }
+    const raw_token = get(x, "token");
+    const token = raw_token === undefined ? Owner.random() : token_ok(raw_token);
+    if (token === null) {
+      return "Token must be " + TOKEN_MIN + " to " + TOKEN_MAX + " characters with no whitespace or control characters.";
+    }
     const conn = db();
     if (conn.query("select 1 from senders where name = ?").get(name) !== null) {
       return "A sender named " + name + " already exists.";
     }
+    const hash = Owner.hash(token);
+    if (conn.query("select 1 from senders where hash = ?").get(hash) !== null) {
+      return "That token is already in use.";
+    }
     const id = new_id();
-    const token = Owner.random();
     const created = Date.now();
-    conn.query("insert into senders (id, name, hash, agents, created, used) values (?, ?, ?, ?, ?, 0)").run(id, name, Owner.hash(token), JSON.stringify(agents), created);
+    conn.query("insert into senders (id, name, hash, agents, created, used) values (?, ?, ?, ?, ?, 0)").run(id, name, hash, JSON.stringify(agents), created);
     return { sender: { id, name, agents, created, used: 0 }, token };
-  }
-
-  export function update(id: string, x: unknown): Sender | string | null {
-    const conn = db();
-    const cur = conn.query("select id, name, agents, created, used from senders where id = ?").get(id) as Row | null;
-    if (cur === null) {
-      return null;
-    }
-    if (!rec(x)) {
-      return "Invalid request body.";
-    }
-    const raw_name = get(x, "name");
-    const name = raw_name === undefined ? cur.name : name_ok(raw_name);
-    if (name === null) {
-      return "A sender name is 1 to " + NAME_MAX + " characters with no spaces, @, /, or ].";
-    }
-    const raw_agents = get(x, "agents");
-    const agents = raw_agents === undefined ? parse_agents(cur.agents) : agents_read(raw_agents);
-    if (typeof agents === "string") {
-      return agents;
-    }
-    const clash = conn.query("select id from senders where name = ?").get(name) as { id: string } | null;
-    if (clash !== null && clash.id !== id) {
-      return "A sender named " + name + " already exists.";
-    }
-    conn.query("update senders set name = ?, agents = ? where id = ?").run(name, JSON.stringify(agents), id);
-    return { id: cur.id, name, agents, created: cur.created, used: cur.used };
   }
 
   export function remove(id: string): boolean {

@@ -3474,10 +3474,55 @@ function server_error(msg: string | undefined, fallback: string): string {
     .replace(/\bpeer\b/g, "server");
 }
 
+function outside_dialog(dialog: HTMLDialogElement, ev: MouseEvent): boolean {
+  if (ev.target !== dialog) {
+    return false;
+  }
+  const box = dialog.getBoundingClientRect();
+  return ev.clientX < box.left || ev.clientX > box.right || ev.clientY < box.top || ev.clientY > box.bottom;
+}
+
+function random_key(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  let bin = "";
+  for (const b of bytes) {
+    bin += String.fromCharCode(b);
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function ordered_active_agents(
+  list: Array<{ id: string; name: string; archived: number; parent: string | null; ord: number; temp: boolean | number }>,
+): Array<{ id: string; name: string }> {
+  const active = list.filter((a) => a.archived === 0);
+  const by_ord = (a: { ord: number; id: string }, b: { ord: number; id: string }) => a.ord - b.ord || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const kids = (parent: string | null) => active.filter((a) => a.parent === parent).sort(by_ord);
+  const out: Array<{ id: string; name: string }> = [];
+  const seen = new Set<string>();
+  const walk = (parent: string | null) => {
+    for (const a of kids(parent)) {
+      if (seen.has(a.id)) {
+        continue;
+      }
+      seen.add(a.id);
+      if (!a.temp) {
+        out.push({ id: a.id, name: a.name });
+      }
+      walk(a.id);
+    }
+  };
+  walk(null);
+  for (const a of active.filter((x) => !seen.has(x.id) && !x.temp).sort(by_ord)) {
+    out.push({ id: a.id, name: a.name });
+  }
+  return out;
+}
+
 function open_form_dialog(
   markup_html: string,
   on_submit: (form: HTMLFormElement) => Promise<FormResult>,
   on_saved: () => void,
+  on_open?: (dialog: HTMLDialogElement, form: HTMLFormElement) => (() => void) | void,
 ): void {
   const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const dialog = document.createElement("dialog");
@@ -3489,40 +3534,48 @@ function open_form_dialog(
   let submitting = false;
   let closed = false;
   let handled_focus = false;
+  let backdrop_down = false;
+  let cleanup: (() => void) | undefined;
 
   const form = dialog.querySelector<HTMLFormElement>("form");
   const set_busy = (busy: boolean) => {
     submitting = busy;
-    for (const btn of dialog.querySelectorAll<HTMLButtonElement>("button[type=submit], .close-dlg, .cancel-dlg")) {
+    for (const btn of dialog.querySelectorAll<HTMLButtonElement>("button[type=submit], .close-dlg")) {
       btn.disabled = busy;
     }
   };
 
+  dialog.onpointerdown = (ev) => {
+    backdrop_down = outside_dialog(dialog, ev);
+  };
+  dialog.onpointercancel = () => {
+    backdrop_down = false;
+  };
   dialog.addEventListener("cancel", (ev) => {
+    backdrop_down = false;
     if (submitting) {
       ev.preventDefault();
     }
   });
 
   dialog.onclick = (ev) => {
+    const from_backdrop = backdrop_down;
+    backdrop_down = false;
     if (submitting) {
       return;
     }
     const target = ev.target as HTMLElement;
-    if (target.closest(".close-dlg, .cancel-dlg") !== null) {
+    if (target.closest(".close-dlg") !== null) {
       dialog.close();
       return;
     }
-    if (ev.target !== dialog || ev.detail === 0) {
-      return;
-    }
-    const box = dialog.getBoundingClientRect();
-    if (ev.clientX < box.left || ev.clientX > box.right || ev.clientY < box.top || ev.clientY > box.bottom) {
+    if (from_backdrop && ev.detail !== 0 && outside_dialog(dialog, ev)) {
       dialog.close();
     }
   };
 
   if (form !== null) {
+    cleanup = on_open?.(dialog, form) ?? undefined;
     form.onsubmit = async (ev) => {
       ev.preventDefault();
       if (submitting) {
@@ -3557,6 +3610,8 @@ function open_form_dialog(
 
   dialog.onclose = () => {
     closed = true;
+    backdrop_down = false;
+    cleanup?.();
     if (form !== null) {
       RENEW.dirty.delete(form);
     }
@@ -3568,7 +3623,7 @@ function open_form_dialog(
 
   dialog.showModal();
   if (DESK.matches) {
-    dialog.querySelector<HTMLInputElement>("form input:not([type=checkbox])")?.focus();
+    dialog.querySelector<HTMLInputElement>("form input:not([type=checkbox]):not([readonly])")?.focus();
   }
 }
 
@@ -3593,67 +3648,66 @@ async function senders_load(seq: number): Promise<void> {
     box.innerHTML = `<p class="muted">Could not load API keys.</p>`;
     return;
   }
-  const loaded_agents = agents_res?.ok ? ((await agents_res.json().catch(() => null)) as { agents?: Array<{ id: string; name: string; archived: number; temp: number }> } | null)?.agents : undefined;
-  const active_agents = () => (v.team.length > 0
-    ? v.team.filter((a) => a.archived === 0 && !a.temp).map((a) => ({ id: a.id, name: a.name }))
-    : (loaded_agents ?? []).filter((a) => a.archived === 0 && a.temp === 0).map((a) => ({ id: a.id, name: a.name })));
+  const loaded_agents = agents_res?.ok ? ((await agents_res.json().catch(() => null)) as { agents?: Array<{ id: string; name: string; archived: number; parent: string | null; ord: number; temp: number }> } | null)?.agents : undefined;
+  const active_agents = () => ordered_active_agents(v.team.length > 0 ? v.team : loaded_agents ?? []);
   let senders = data.senders;
-  let created: { id: string; name: string; token: string } | null = null;
   const still_here = () => seq === PAGE_SEQ && PAGES.includes(location.pathname);
 
-  const open_sender_modal = (existing: Sender | null) => {
+  const open_sender_modal = () => {
+    const token = random_key();
     open_form_dialog(
-      Html.sender_dialog_html(existing, active_agents()),
+      Html.sender_dialog_html(token, active_agents()),
       async (form): Promise<FormResult> => {
         const name = (form.elements.namedItem("name") as HTMLInputElement).value.trim();
         const agents = [...form.querySelectorAll<HTMLInputElement>('input[name="agents"]:checked')].map((el) => el.value);
-        if (existing === null) {
-          const r = await fetch("/api/senders", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, agents }) }).catch(() => null);
-          if (r?.status === 401) {
-            signed_out();
-            return { ok: false, error: "" };
-          }
-          const out = r === null ? null : ((await r.json().catch(() => null)) as { sender?: Sender; token?: string; error?: string } | null);
-          if (r?.ok && out?.sender !== undefined && typeof out.token === "string") {
-            if (!still_here()) {
-              toast("API key " + out.sender.name + " created; open Settings to manage it.");
-              return { ok: true };
-            }
-            senders = [...senders, out.sender];
-            created = { id: out.sender.id, name: out.sender.name, token: out.token };
-            return { ok: true };
-          }
-          return { ok: false, error: api_key_error(out?.error, "Could not create API key.") };
-        }
-        const r = await fetch("/api/senders/" + encodeURIComponent(existing.id), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, agents }) }).catch(() => null);
+        const r = await fetch("/api/senders", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, agents, token }) }).catch(() => null);
         if (r?.status === 401) {
           signed_out();
           return { ok: false, error: "" };
         }
         const out = r === null ? null : ((await r.json().catch(() => null)) as { sender?: Sender; error?: string } | null);
         if (r?.ok && out?.sender !== undefined) {
-          if (still_here()) {
-            const saved = out.sender;
-            senders = senders.map((x) => (x.id === existing.id ? saved : x));
-            if (created?.id === saved.id) {
-              created = { ...created, name: saved.name };
-            }
+          if (!still_here()) {
+            toast("API key " + out.sender.name + " created; open Settings to manage it.");
+            return { ok: true };
           }
+          senders = [...senders, out.sender];
           return { ok: true };
         }
-        return { ok: false, error: api_key_error(out?.error, "Could not save API key.") };
+        return { ok: false, error: api_key_error(out?.error, "Could not create API key.") };
       },
       () => {
         if (!still_here()) {
           return;
         }
         draw();
-        const fresh = document.querySelector<HTMLElement>("#account .senders");
-        if (existing === null) {
-          fresh?.querySelector<HTMLButtonElement>(".copy-tok")?.focus();
-        } else {
-          fresh?.querySelector<HTMLButtonElement>(`[data-edit="${CSS.escape(existing.id)}"]`)?.focus();
+        document.querySelector<HTMLButtonElement>("#account .senders .sender-add-btn")?.focus();
+      },
+      (_dialog, form) => {
+        const tok_input = form.querySelector<HTMLInputElement>("#api-key-token");
+        const copy_btn = form.querySelector<HTMLButtonElement>(".copy-tok");
+        let timer = 0;
+        if (tok_input !== null) {
+          tok_input.onclick = () => tok_input.select();
         }
+        if (copy_btn !== null) {
+          copy_btn.onclick = () => {
+            void navigator.clipboard.writeText(token).then(
+              () => {
+                copy_btn.textContent = "Copied";
+                clearTimeout(timer);
+                timer = window.setTimeout(() => (copy_btn.textContent = "Copy"), 1500);
+              },
+              () => {
+                const err = form.querySelector<HTMLElement>(".err");
+                if (err !== null) {
+                  err.textContent = "Could not copy API key.";
+                }
+              },
+            );
+          };
+        }
+        return () => clearTimeout(timer);
       },
     );
   };
@@ -3666,39 +3720,17 @@ async function senders_load(seq: number): Promise<void> {
     if (slot === null) {
       return;
     }
-    slot.innerHTML = Html.senders_html(senders, active_agents(), created);
-    const copy_btn = slot.querySelector<HTMLButtonElement>(".copy-tok");
-    if (copy_btn !== null && created !== null) {
-      const tok = created.token;
-      copy_btn.onclick = () => void navigator.clipboard.writeText(tok).then(() => toast("API key copied."), () => toast("Could not copy API key."));
-    }
-    const dismiss_btn = slot.querySelector<HTMLButtonElement>(".dismiss-tok");
-    if (dismiss_btn !== null) {
-      dismiss_btn.onclick = () => {
-        created = null;
-        draw();
-        document.querySelector<HTMLButtonElement>("#account .senders .sender-add-btn")?.focus();
-      };
-    }
+    slot.innerHTML = Html.senders_html(senders, active_agents());
     const add_btn = slot.querySelector<HTMLButtonElement>(".sender-add-btn");
     if (add_btn !== null) {
-      add_btn.onclick = () => open_sender_modal(null);
-    }
-    for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-edit]")) {
-      btn.onclick = () => {
-        const hit = senders.find((x) => x.id === btn.dataset.edit);
-        if (hit !== undefined) {
-          open_sender_modal(hit);
-        }
-      };
+      add_btn.onclick = () => open_sender_modal();
     }
     for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-revoke]")) {
       btn.onclick = async () => {
-        const id = btn.dataset.revoke ?? "";
-        const hit = senders.find((x) => x.id === id);
-        if (!confirm("Remove API key " + (hit?.name ?? "this API key") + "? Scripts or other Ki servers using it will stop working.")) {
+        if (btn.disabled) {
           return;
         }
+        const id = btn.dataset.revoke ?? "";
         btn.disabled = true;
         const r = await fetch("/api/senders/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => null);
         if (r?.status === 401) {
@@ -3710,9 +3742,6 @@ async function senders_load(seq: number): Promise<void> {
             return;
           }
           senders = senders.filter((x) => x.id !== id);
-          if (created?.id === id) {
-            created = null;
-          }
           draw();
           document.querySelector<HTMLButtonElement>("#account .senders .sender-add-btn")?.focus();
         } else {
@@ -3825,11 +3854,10 @@ async function peers_load(seq: number): Promise<void> {
     }
     for (const btn of slot.querySelectorAll<HTMLButtonElement>("[data-remove]")) {
       btn.onclick = async () => {
-        const id = btn.dataset.remove ?? "";
-        const hit = peers.find((x) => x.id === id);
-        if (!confirm("Remove server " + (hit?.name ?? "this server") + "? Your agents will no longer be able to message agents on it.")) {
+        if (btn.disabled) {
           return;
         }
+        const id = btn.dataset.remove ?? "";
         btn.disabled = true;
         const r = await fetch("/api/peers/" + encodeURIComponent(id), { method: "DELETE" }).catch(() => null);
         if (r?.status === 401) {
@@ -4455,7 +4483,19 @@ function settings_draw(page: Page): void {
     };
     search.oninput = show;
     search.onkeydown = (ev) => { if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); search.blur(); } };
+    let backdrop_down = false;
+    dialog.onpointerdown = (ev) => {
+      backdrop_down = outside_dialog(dialog, ev);
+    };
+    dialog.onpointercancel = () => {
+      backdrop_down = false;
+    };
+    dialog.addEventListener("cancel", () => {
+      backdrop_down = false;
+    });
     dialog.onclick = (ev) => {
+      const from_backdrop = backdrop_down;
+      backdrop_down = false;
       const b = (ev.target as HTMLElement).closest("button");
       if (b) {
         if (b.disabled) return;
@@ -4463,13 +4503,14 @@ function settings_draw(page: Page): void {
         if (b.dataset.model) done(b.dataset.model);
         return;
       }
-      if (ev.target !== dialog || ev.detail === 0) return;
-      const box = dialog.getBoundingClientRect();
-      if (ev.clientX < box.left || ev.clientX > box.right || ev.clientY < box.top || ev.clientY > box.bottom) {
+      if (from_backdrop && ev.detail !== 0 && outside_dialog(dialog, ev)) {
         dialog.close();
       }
     };
-    dialog.onclose = () => dialog.remove();
+    dialog.onclose = () => {
+      backdrop_down = false;
+      dialog.remove();
+    };
     show();
     dialog.showModal();
     if (DESK.matches) search.focus();

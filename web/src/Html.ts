@@ -20,6 +20,7 @@ const TALL = 4000;
 
 export const SHEETS = `<svg viewBox="0 0 16 16" width="15" height="15"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M10.5 3.5v-.2A1.8 1.8 0 0 0 8.7 1.5H4.3A1.8 1.8 0 0 0 2.5 3.3v4.4a1.8 1.8 0 0 0 1.8 1.8h.2"/></svg>`;
 export const CHECK  = `<svg viewBox="0 0 16 16" width="15" height="15"><path d="M3 8.5l3.2 3L13 4.5"/></svg>`;
+const REMOVE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>`;
 
 const MARKS: Record<Md.Line["s"], string> = { " ": "", "-": "del", "+": "add" };
 
@@ -393,49 +394,49 @@ export function archived_html(team: View.Mate[]): string {
 // are no settings to show
 export function account_html(): string {
   const foot = `<div class="foot"><button class="chip out">Sign out</button><span class="ver"></span></div>`;
-  return `<div class="owned"></div><div class="notify-slot"></div>` + section_html("MCP servers", `<div class="mcp"></div>`) + section_html("API", `<div class="senders"></div>`) + section_html("Other Ki servers", `<div class="peers"></div>`) + `<div class="archived"></div>` + foot;
+  return `<div class="owned"></div><div class="notify-slot"></div>`
+    + section_html("MCP servers", `<div class="mcp"></div>`)
+    + section_html("API", `<div class="senders"></div>`, "Let other software, including other Ki instances, send messages to your agents.")
+    + section_html("Other Ki servers", `<div class="peers"></div>`, "Add a server to let your agents message the other server's agents.")
+    + `<div class="archived"></div>` + foot;
 }
 
-export function senders_html(senders: Sender[], agents: Array<{ id: string; name: string }>, created: { name: string; token: string } | null): string {
+export function senders_html(senders: Sender[], agents: Array<{ id: string; name: string }>): string {
   const names = new Map(agents.map((a) => [a.id, a.name]));
-  const banner = created === null ? "" : `<div class="card token-once"><p>API key for <b>${esc(created.name)}</b> — copy it now; it won't be shown again.</p><div class="token-row"><code>${esc(created.token)}</code><button type="button" class="chip copy-tok">Copy</button><button type="button" class="chip dismiss-tok">Dismiss</button></div></div>`;
   const row = (x: Sender) => {
     const allowed = x.agents.map((id) => names.get(id)).filter((n): n is string => n !== undefined);
     const used = x.used === 0 ? "Never used" : "Last used " + new Date(x.used).toLocaleString();
     const summary = (allowed.length === 0 ? "No agents" : allowed.join(", ")) + " · " + used;
-    return `<li data-id="${esc(x.id)}"><button type="button" class="edit-row" data-edit="${esc(x.id)}"><span>${esc(x.name)}<small>${esc(summary)}</small></span></button><button type="button" class="out" data-revoke="${esc(x.id)}" aria-label="Remove ${esc(x.name)}">×</button></li>`;
+    return `<li data-id="${esc(x.id)}"><span class="row-info">${esc(x.name)}<small>${esc(summary)}</small></span><button type="button" class="out" data-revoke="${esc(x.id)}" aria-label="Remove ${esc(x.name)}">${REMOVE}</button></li>`;
   };
   const rows = senders.length === 0 ? "" : `<ol class="mlist">${senders.map(row).join("")}</ol>`;
   const add = `<button type="button" class="madd sender-add-btn">Add API key</button>`;
-  return banner + rows + add;
+  return rows + add;
 }
 
-export function sender_dialog_html(sender: Sender | null, agents: Array<{ id: string; name: string }>): string {
-  const picked = sender !== null ? sender.agents : (agents.length === 1 ? [agents[0].id] : []);
+export function sender_dialog_html(token: string, agents: Array<{ id: string; name: string }>): string {
+  const picked = agents.length === 1 ? [agents[0].id] : [];
   const checks = agents.length === 0
     ? `<p class="muted">No active agents.</p>`
     : `<div class="checks">${agents.map((a) => `<label class="check"><input type="checkbox" name="agents" value="${esc(a.id)}"${picked.includes(a.id) ? " checked" : ""}><span>${esc(a.name)}</span></label>`).join("")}</div>`;
-  const title = sender === null ? "Add API key" : "Edit API key";
-  const submit = sender === null ? "Create API key" : "Save";
-  return `<div class="bar"><h2 id="dlg-title">${title}</h2><button type="button" class="chip close-dlg">Close</button></div><form><div class="set"><label for="api-key-name">Name</label><div class="field"><input id="api-key-name" name="name" value="${esc(sender?.name ?? "")}" placeholder="unattended-upgrades" required></div></div><fieldset class="set checks-group"><legend>Allow messages to these agents</legend>${checks}</fieldset><p class="err" role="alert"></p><div class="actions"><button type="button" class="chip cancel-dlg">Cancel</button><button type="submit" class="chip primary">${submit}</button></div></form>`;
+  return `<div class="bar"><h2 id="dlg-title">Add API key</h2><button type="button" class="chip close-dlg">Close</button></div><form><div class="set"><label for="api-key-name">Name</label><div class="field"><input id="api-key-name" name="name" placeholder="unattended-upgrades" required></div></div><div class="set"><label for="api-key-token">API key<small>Becomes active once you click Create API key, and won't be shown again after closing.</small></label><div class="field token-field"><input id="api-key-token" name="token" value="${esc(token)}" readonly spellcheck="false"><button type="button" class="chip copy-tok">Copy</button></div></div><fieldset class="set checks-group"><legend>Allow messages to these agents</legend>${checks}</fieldset><p class="err" role="alert"></p><div class="actions"><button type="submit" class="chip primary">Create API key</button></div></form>`;
 }
 
 export function peers_html(peers: Peer[]): string {
-  const desc = `<p class="muted">Add a server to let your agents message the other server's agents.</p>`;
   const row = (x: Peer) => {
     const tok = x.tail === "" ? "Token set" : "Token …" + x.tail;
-    return `<li data-id="${esc(x.id)}"><button type="button" class="edit-row" data-edit="${esc(x.id)}"><span>${esc(x.name)}<small>${esc(x.url)} · ${esc(tok)}</small></span></button><button type="button" class="out" data-remove="${esc(x.id)}" aria-label="Remove ${esc(x.name)}">×</button></li>`;
+    return `<li data-id="${esc(x.id)}"><button type="button" class="edit-row" data-edit="${esc(x.id)}"><span>${esc(x.name)}<small>${esc(x.url)} · ${esc(tok)}</small></span></button><button type="button" class="out" data-remove="${esc(x.id)}" aria-label="Remove ${esc(x.name)}">${REMOVE}</button></li>`;
   };
   const rows = peers.length === 0 ? "" : `<ol class="mlist">${peers.map(row).join("")}</ol>`;
   const add = `<button type="button" class="madd peer-add-btn">Add server</button>`;
-  return desc + rows + add;
+  return rows + add;
 }
 
 export function peer_dialog_html(peer: Peer | null): string {
   const title = peer === null ? "Add server" : "Edit server";
   const submit = peer === null ? "Add server" : "Save";
   const tok_ph = peer === null ? "API key from the other Ki server" : "Leave blank to keep current token";
-  return `<div class="bar"><h2 id="dlg-title">${title}</h2><button type="button" class="chip close-dlg">Close</button></div><form><div class="set"><label for="peer-name">Name</label><div class="field"><input id="peer-name" name="name" value="${esc(peer?.name ?? "")}" placeholder="work" required></div></div><div class="set"><label for="peer-url">URL</label><div class="field"><input id="peer-url" name="url" value="${esc(peer?.url ?? "")}" placeholder="https://ki.example.ts.net" required></div></div><div class="set"><label for="peer-token">Token</label><div class="field"><input id="peer-token" name="token" type="password" autocomplete="new-password" placeholder="${tok_ph}"${peer === null ? " required" : ""}></div></div><p class="err" role="alert"></p><div class="actions"><button type="button" class="chip cancel-dlg">Cancel</button><button type="submit" class="chip primary">${submit}</button></div></form>`;
+  return `<div class="bar"><h2 id="dlg-title">${title}</h2><button type="button" class="chip close-dlg">Close</button></div><form><div class="set"><label for="peer-name">Name</label><div class="field"><input id="peer-name" name="name" value="${esc(peer?.name ?? "")}" placeholder="work" required></div></div><div class="set"><label for="peer-url">URL</label><div class="field"><input id="peer-url" name="url" value="${esc(peer?.url ?? "")}" placeholder="https://ki.example.ts.net" required></div></div><div class="set"><label for="peer-token">Token</label><div class="field"><input id="peer-token" name="token" type="password" autocomplete="new-password" placeholder="${tok_ph}"${peer === null ? " required" : ""}></div></div><p class="err" role="alert"></p><div class="actions"><button type="submit" class="chip primary">${submit}</button></div></form>`;
 }
 
 export function notify_html(notify: Notify): string {
@@ -540,7 +541,7 @@ function company_html(b: (typeof COMPANIES)[number], page: Page, all: Map<string
 
 export function mlist_html(key: string, items: Array<{ value: string; text: string; small?: string; off?: string }>, locked = false): string {
   const grip = (m: (typeof items)[number], j: number) => (locked ? "" : `<button type="button" class="grip" data-l="${esc(key)}" data-j="${j}" aria-label="Move ${esc(m.text)}">⠿</button>`);
-  const out = (m: (typeof items)[number], j: number) => (locked ? "" : `<button type="button" class="out" data-l="${esc(key)}" data-j="${j}" aria-label="Remove ${esc(m.text)}">×</button>`);
+  const out = (m: (typeof items)[number], j: number) => (locked ? "" : `<button type="button" class="out" data-l="${esc(key)}" data-j="${j}" aria-label="Remove ${esc(m.text)}">${REMOVE}</button>`);
   const one = (m: (typeof items)[number], j: number) => `<li data-j="${j}"${m.off ? ` class="off" title="${esc(m.off)}"` : ""}>${grip(m, j)}<span>${esc(m.text)}${m.small === undefined ? "" : ` <small>${esc(m.small)}</small>`}</span>${out(m, j)}</li>`;
   const rows = items.length === 0 ? "" : `<ol class="mlist">${items.map(one).join("")}</ol>`;
   return rows + (locked ? "" : `<button type="button" class="madd" data-l="${esc(key)}">Add model</button>`);
@@ -624,8 +625,8 @@ export function pick_mend(parts: string[], catalog: Catalog, models: string[], p
   return [vendor, m.label, effort !== "" ? Pick.closest(m, effort) : m.effort, m.speeds.includes(speed) ? speed : m.speeds[0]].join(":");
 }
 
-function section_html(title: string, body: string): string {
-  return `<section><h2>${esc(title)}</h2>${body}</section>`;
+function section_html(title: string, body: string, sub = ""): string {
+  return `<section><h2>${esc(title)}</h2>${sub === "" ? "" : `<p class="sub">${esc(sub)}</p>`}${body}</section>`;
 }
 
 function block_html(b: Md.Block, cmds: Set<string> | null = null): string {
