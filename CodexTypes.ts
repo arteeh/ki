@@ -312,22 +312,3 @@ verificationUrl: string,
 userCode: string, } | { "type": "chatgptAuthTokens", } | { "type": "amazonBedrock", };
 export type DesktopOnboardingEntrypoint = "life_sciences";
 export type AccountLoginCompletedNotification = { loginId: string | null, success: boolean, error: string | null, onboardingEntrypoint: DesktopOnboardingEntrypoint | null, };
-export type InputModality = "text" | "image" | "audio";
-export type DaybreakAvailability = "available" | "enrollmentRequired" | "unavailableForModel" | "default";
-export type ModelAccessPrograms = {
-cyber: Array<CyberAccessProgram>,
-daybreakAvailability: DaybreakAvailability, };
-export type ModelAvailabilityNux = { message: string, };
-export type ModelServiceTier = { id: string, name: string, description: string, };
-export type ModelUpgradeInfo = { model: string, upgradeCopy: string | null, modelLink: string | null, migrationMarkdown: string | null,
-retirementAt: number | null, };
-export type MultiAgentVersion = "disabled" | "v1" | "v2";
-export type ReasoningEffortOption = { reasoningEffort: ReasoningEffort, description: string, };
-export type Model = { id: string, model: string, upgrade: string | null, upgradeInfo: ModelUpgradeInfo | null, availabilityNux: ModelAvailabilityNux | null, displayName: string, description: string, modelSpecialty: string | null, hidden: boolean, supportedReasoningEfforts: Array<ReasoningEffortOption>, defaultReasoningEffort: ReasoningEffort, inputModalities: Array<InputModality>,
-supportsPersonality: boolean,
-multiAgentVersion: MultiAgentVersion | null,
-additionalSpeedTiers: Array<string>, serviceTiers: Array<ModelServiceTier>,
-defaultServiceTier: string | null,
-availableAccessPrograms: ModelAccessPrograms | null, isDefault: boolean, };
-export type ModelListResponse = { data: Array<Model>,
-nextCursor: string | null, };

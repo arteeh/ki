@@ -438,16 +438,9 @@ function own53() {
   }
 
   const models_file = path.join(dir, "models.json");
-  const models_text = read(models_file);
-  let models = null;
-  try { models = models_text === null ? null : JSON.parse(models_text); } catch {}
-  if (object(models) && object(models.own)) {
-    const was = JSON.stringify(models);
-    GONE.forEach((v) => delete models.own[v]);
-    if (JSON.stringify(models) !== was) {
-      save(models_file, JSON.stringify(models) + "\n", fs.statSync(models_file).mode & 0o777);
-      said.push("Removed claude-api and openai-api from models.json.");
-    }
+  if (there(models_file)) {
+    fs.rmSync(models_file, { force: true });
+    said.push("Removed stale models.json.");
   }
 
   said.forEach(say);

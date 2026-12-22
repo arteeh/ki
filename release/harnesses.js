@@ -79,7 +79,7 @@ async function codex_out(url, sha256, sig) {
 
 // the types of these, from Codex's own `codex app-server generate-ts`, and
 // of every type they name
-const ROOTS = ["InitializeParams", "AccountRateLimitsUpdatedNotification", "ThreadStartParams", "ThreadStartResponse", "TurnStartParams", "TurnStartResponse", "TurnCompletedNotification", "Turn", "ThreadItem", "ItemStartedNotification", "ItemCompletedNotification", "AgentMessageDeltaNotification", "ReasoningSummaryTextDeltaNotification", "ReasoningSummaryPartAddedNotification", "ThreadTokenUsageUpdatedNotification", "ErrorNotification", "DynamicToolCallParams", "DynamicToolCallResponse", "UserInput", "RateLimitSnapshot", "GetAccountRateLimitsResponse", "GetAccountResponse", "LoginAccountResponse", "AccountLoginCompletedNotification", "ModelListResponse"];
+const ROOTS = ["InitializeParams", "AccountRateLimitsUpdatedNotification", "ThreadStartParams", "ThreadStartResponse", "TurnStartParams", "TurnStartResponse", "TurnCompletedNotification", "Turn", "ThreadItem", "ItemStartedNotification", "ItemCompletedNotification", "AgentMessageDeltaNotification", "ReasoningSummaryTextDeltaNotification", "ReasoningSummaryPartAddedNotification", "ThreadTokenUsageUpdatedNotification", "ErrorNotification", "DynamicToolCallParams", "DynamicToolCallResponse", "UserInput", "RateLimitSnapshot", "GetAccountRateLimitsResponse", "GetAccountResponse", "LoginAccountResponse", "AccountLoginCompletedNotification"];
 
 async function codex_types(rel, version) {
   if (process.platform !== "linux" || process.arch !== "x64") throw new Error("CodexTypes.ts is made on Linux x64");

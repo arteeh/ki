@@ -164,9 +164,6 @@ const SAVING     = new WeakMap<Talk, Promise<void>>();
 const TEMP_KEPT     = 7 * 24 * 3600e3;
 const SCRATCH_SWEEP = 24 * 3600e3;
 
-// the vendors' lists of models (#229): looked at this often, read again
-// when an hour old; Settings waits this long for them
-
 const AGENTS     = config.DIR + "/agents";
 const TALK_FULL  = "Conversation mode switched itself off: it was full.";
 const TALK_SMALL = "Conversation mode switched itself off: too long for {model}.";

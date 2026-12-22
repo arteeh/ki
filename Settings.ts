@@ -152,7 +152,8 @@ export namespace Settings {
       }
       next[key] = value.trim();
     }
-    const profiles = given === undefined ? undefined : given === null ? null : Settings.profiles(given, Settings.shown(file.profiles));
+    const saved_profiles = Settings.shown(file.profiles);
+    const profiles = given === undefined ? undefined : given === null ? null : Settings.profiles(given, saved_profiles);
     if (profiles !== undefined) {
       if (process.env.KI_PROFILES !== undefined) {
         return refuse(409, "KI_PROFILES sets the profiles: unset it on the server to change them here.", "profiles");
@@ -185,8 +186,9 @@ export namespace Settings {
       kept[name] = key;
     }
     // a model removed, or a profile deleted, leaves no compactor or profile naming it
-    const repaired = Object.hasOwn(set, "models") || profiles !== undefined ? config.config_repair(next) : next;
-    const why = Settings.check(repaired, new Set([...Object.keys(set), ...(profiles === undefined ? [] : ["profiles"])]));
+    const repair_models = Object.hasOwn(set, "models");
+    const repaired = repair_models || profiles !== undefined ? config.config_repair(next, repair_models, repair_models && profiles === undefined) : next;
+    const why = Settings.check(repaired, new Set([...Object.keys(set), ...(profiles === undefined ? [] : ["profiles"])]), saved_profiles);
     if (why !== null) {
       return refuse(400, why.error, why.key);
     }
@@ -257,7 +259,7 @@ export namespace Settings {
     return rec(x) ? x : {};
   }
 
-  export function check(file: Record<string, unknown>, changed: Set<string>): { error: string; key?: string } | null {
+  export function check(file: Record<string, unknown>, changed: Set<string>, saved_profiles: config.ProfileEntry[] = []): { error: string; key?: string } | null {
     // a model no list names can't be added; one the user has stays (#229)
     const models = config.config_value(file, "models").split(",").map((m) => m.trim()).filter((m) => m !== "");
     const lists = config.LISTS;
@@ -267,6 +269,23 @@ export namespace Settings {
     }
     try {
       const { offer } = config.config_make(file);
+      if (changed.has("profiles")) {
+        const full = Pick.build(lists, offer.models, VENDORS, false);
+        const prev_by_id = new Map(saved_profiles.map((p) => [p.id, new Set(p.models)]));
+        for (const p of Settings.shown(file.profiles)) {
+          const kept_entries = prev_by_id.get(p.id);
+          for (const entry of p.models) {
+            if (kept_entries?.has(entry)) {
+              continue;
+            }
+            const parts = entry.split(":");
+            const [vendor = "", label = ""] = parts;
+            if (parts.length < 2 || parts.length > 4 || !(VENDORS as string[]).includes(vendor) || label === "" || !offer.models.includes(label) || Pick.model(full, vendor as Vendor, label) === undefined) {
+              throw new Error("config: profile " + JSON.stringify(p.name) + " has no vendor:model[:effort[:speed]] offered here: " + entry);
+            }
+          }
+        }
+      }
       if (changed.has("compactor")) {
         const text = config.config_value(file, "compactor");
         const [vendor, model, effort, speed] = text.split(":");

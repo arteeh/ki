@@ -714,13 +714,16 @@ function config_compactor(text: string, offer: Offer, full: Offer["catalog"], kn
     config_said("ki: config compactor " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
     return { pick: mended, why: null };
   }
-  const v = parts.length <= 4 ? VENDORS.find((x) => x === vendor) : undefined;
-  if (v !== undefined && offer.models.includes(model)) {
+  const v = parts.length >= 2 && parts.length <= 4 && model !== undefined && model !== "" ? VENDORS.find((x) => x === vendor) : undefined;
+  if (v !== undefined) {
+    const offered = Pick.model(Pick.build(LISTS, [model], [v], false), v, model) !== undefined;
     const why = !offer.vendors.includes(v)
       ? v + " is disabled"
-      : Pick.model(full, v, model) !== undefined
-        ? "no Zero Data Retention"
-        : "not offered by " + v;
+      : !offered
+        ? "not offered by " + v
+        : !offer.models.includes(model)
+          ? "not in configured models"
+          : "no Zero Data Retention";
     return { pick: { vendor: v, model: "", effort: "", speed: "slow" }, why: "Compactor model " + v + ":" + model + " is unavailable (" + why + "): re-enable it or pick another in Settings" };
   }
   throw new Error("config: compactor is no vendor:model:effort:speed or profile offered here: " + text);
@@ -806,12 +809,16 @@ function config_profiles(file: Record<string, unknown>, offer: Offer, full: Offe
 function config_fall(name: string, f: string, offer: Offer, full: Offer["catalog"]): Fall | null {
   const parts = f.split(":");
   const [vendor, label, effort, speed] = parts as [Vendor, string, string?, string?];
-  if (parts.length < 2 || parts.length > 4 || !VENDORS.includes(vendor) || !offer.models.includes(label)) {
+  if (parts.length < 2 || parts.length > 4 || !VENDORS.includes(vendor) || label === "") {
     throw new Error("config: profile " + JSON.stringify(name) + " has no vendor:model[:effort[:speed]] offered here: " + f);
   }
-  const model = offer.vendors.includes(vendor) ? Pick.model(offer.catalog, vendor, label) : undefined;
+  const in_models = offer.models.includes(label);
+  const model = in_models && offer.vendors.includes(vendor) ? Pick.model(offer.catalog, vendor, label) : undefined;
   if (model === undefined) {
-    if (Pick.model(full, vendor, label) === undefined) {
+    if (!in_models) {
+      const offered = Pick.model(Pick.build(LISTS, [label], [vendor], false), vendor, label) !== undefined;
+      config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + (offered ? " isn't in configured models: skipped" : " isn't offered by " + vendor + ": skipped"));
+    } else if (Pick.model(full, vendor, label) === undefined) {
       config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + " isn't offered by " + vendor + ": skipped");
     }
     return null;
@@ -992,11 +999,11 @@ export function config_effort_used(pick: Picked): void {
 // goes: from each profile and the compactor, which then falls back to its
 // default (#229). While KI_PROFILES sets the profiles, config.json's,
 // hidden by it, stay as they are, and compactor may name one of theirs
-export function config_repair(file: Record<string, unknown>): Record<string, unknown> {
+export function config_repair(file: Record<string, unknown>, repair_models = true, repair_profiles = repair_models): Record<string, unknown> {
   const next = { ...file };
   const models = config_models(config_value(next, "models"));
   const has = (text: string) => models.includes(text.split(":")[1]?.trim() ?? "");
-  if (process.env.KI_PROFILES === undefined) {
+  if (repair_profiles && process.env.KI_PROFILES === undefined) {
     if (Array.isArray(next.profiles)) {
       const kept = next.profiles.flatMap((p): ProfileEntry[] => {
         if (!rec(p) || typeof p.id !== "string" || !PROFILE_ID.test(p.id) || typeof p.name !== "string") {
@@ -1018,7 +1025,8 @@ export function config_repair(file: Record<string, unknown>): Record<string, unk
   const ids = new Set(Array.isArray(set) ? set.flatMap((p) => (rec(p) && typeof p.id === "string" && PROFILE_ID.test(p.id) ? [p.id] : [])) : []);
   const text = (config_str(next.compactor) ?? "").trim();
   const first = text.split(":")[0];
-  const ok = (VENDORS as string[]).includes(first) ? has(text) : ids.has(first);
+  const is_vendor = (VENDORS as string[]).includes(first);
+  const ok = is_vendor ? (!repair_models || has(text)) : ids.has(first);
   if (text !== "" && !ok) {
     delete next.compactor;
   }

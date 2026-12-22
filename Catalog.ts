@@ -25,8 +25,21 @@ async function fetch_openrouter(): Promise<OpenRouterLists> {
     json(ROUTER + "/endpoints/zdr"),
     json(ROUTER + "/audio/transcriptions/models"),
   ]);
-  const kept = new Set(list(get(zdr, "data")).map((e) => str(get(e, "model_id")) ?? ""));
-  const router = list(get(models, "data")).flatMap((m): Listed[] => {
+  const array_data = (raw: unknown, name: string, non_empty: boolean): unknown[] => {
+    const data = get(raw, "data");
+    if (!Array.isArray(data)) {
+      throw new Error("OpenRouter " + name + " response missing data array");
+    }
+    if (non_empty && data.length === 0) {
+      throw new Error("OpenRouter " + name + " response returned an empty list");
+    }
+    return data;
+  };
+  const zdr_data = array_data(zdr, "ZDR", true);
+  const models_data = array_data(models, "models", true);
+  const audio_data = array_data(audio, "audio", false);
+  const kept = new Set(zdr_data.map((e) => str(get(e, "model_id")) ?? ""));
+  const router = models_data.flatMap((m): Listed[] => {
     const id = str(get(m, "id")) ?? "";
     if (id === "" || /:(free|batch)$/.test(id) || !list(get(m, "supported_parameters")).includes("tools")) {
       return [];
@@ -38,7 +51,7 @@ async function fetch_openrouter(): Promise<OpenRouterLists> {
     const modalities = MODALITIES.filter((k) => raw.includes(k));
     return [{ label: id, id, efforts, effort, input: Number(get(m, "context_length")) || 0, zdr: kept.has(id), ...(modalities.length > 0 ? { modalities } : {}) }];
   });
-  const stt = list(get(audio, "data")).flatMap((m): Stt[] => {
+  const stt = audio_data.flatMap((m): Stt[] => {
     const id = str(get(m, "id")) ?? "";
     return id === "" ? [] : [{ id, zdr: kept.has(id) }];
   });
