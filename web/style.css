@@ -97,7 +97,7 @@ header > .back { flex: none; margin-left: -10px; }
 header svg { width: 20px; height: 20px; }
 header > .end { flex: none; display: flex; align-items: center; gap: 6px; margin-left: auto; }
 header > .who { margin-right: auto; display: flex; align-items: center; gap: 10px; min-width: 0; height: auto; padding: 4px 8px 4px 4px; background: none; font: 600 17px/1.2 var(--sans); }
-header > .who .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+header > .who .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 header > .title { display: none; margin: 0 auto 0 0; min-width: 0; padding-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 17px/1.2 var(--sans); }
 body.account header > .title { display: block; }
 header .pic { width: 34px; height: 34px; }
@@ -145,11 +145,14 @@ body.list > :is(header, #log) { display: none; }
 .mate.d1 .pic { width: 32px; height: 32px; }
 .mate.d2 .pic { width: 26px; height: 26px; }
 .mate.d3 .pic { width: 22px; height: 22px; }
-.pic.temp { border: 1.5px dashed var(--frame); }
 .pic-wrap.busy::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; background: conic-gradient(from var(--turn), transparent 0 var(--tail), var(--mid) 100%); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); animation: orbit 3s var(--spin-delay, 0ms) infinite, breathe 3s ease-in-out var(--spin-delay, 0ms) infinite; pointer-events: none; }
 .mate.d2 .pic-wrap.busy::after, .mate.d3 .pic-wrap.busy::after { inset: -2.5px; -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.75px), #000 calc(100% - 1.25px)); mask: radial-gradient(farthest-side, transparent calc(100% - 1.75px), #000 calc(100% - 1.25px)); }
 .mate .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.mate .text b { font-weight: 560; font-size: 15.5px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mate .name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mate .text b { min-width: 0; font-weight: 560; font-size: 15.5px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.temp-pill { flex: none; font: 550 10.5px/1 var(--sans); color: var(--mid); background: var(--block); border: 1px solid var(--hair); border-radius: 999px; padding: 2px 6px 2.5px; }
+.mate.d2 .temp-pill, .mate.d3 .temp-pill { font-size: 9.5px; padding: 1.5px 5px 2px; }
+.mate[aria-current="page"] .temp-pill { background: color-mix(in srgb, var(--paper) 68%, transparent); border-color: var(--frame); }
 .mate.d1 .text b { font-size: 14px; }
 .mate.d2 .text b { font-size: 13px; }
 .mate.d3 .text b { font-size: 12.5px; }
@@ -170,7 +173,6 @@ body.list > :is(header, #log) { display: none; }
 .mini { position: relative; width: 19px; height: 19px; border-radius: 50%; display: grid; place-items: center; background: var(--block); box-shadow: 0 0 0 1.5px var(--paper); }
 .mini + .mini { margin-left: -4px; }
 .mini > img, .mini > .pic { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
-.mini.temp { border: 1px dashed var(--frame); }
 .mini.busy::after { content: ""; position: absolute; inset: -1.5px; border-radius: 50%; background: conic-gradient(from var(--turn), transparent 0 var(--tail), var(--mid) 100%); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px)); mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px)); animation: orbit 3s var(--spin-delay, 0ms) infinite, breathe 3s ease-in-out var(--spin-delay, 0ms) infinite; pointer-events: none; }
 .more-count { margin-left: 3px; font: 600 10.5px/1 var(--sans); color: var(--mid); display: inline-flex; align-items: center; gap: 3px; }
 .cluster.busy-inside .more-count.busy { color: var(--ink); }

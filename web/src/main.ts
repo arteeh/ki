@@ -2602,6 +2602,7 @@ function bars(): void {
   BOX.dataset.placeholder = "Message " + (mate?.name ?? "");
   ListTree.list_draw(v.team, WIDE.matches || location.pathname !== "/" ? v.agent : null);
   $("header .who .name").textContent = mate?.name ?? "";
+  $("header .who .temp-pill").hidden = !(mate?.temp ?? false);
   $("header .who", HTMLButtonElement).disabled = mate !== undefined && mate.temp && mate.archived !== 0;
   markup($("header .who .face"), [Html.face_html(mate?.picture ?? "")]);
   const stop = View.view_stoppable(v) && Box.box_blank();

@@ -278,10 +278,9 @@ function mini_face_html(picture: string): string {
 
 function sync_pic_wrap(pic_wrap: HTMLElement, a: View.Mate): void {
   set_busy_state(pic_wrap, a.busy);
-  const pic_key = a.picture + ":" + (a.temp ? 1 : 0);
-  if (pic_wrap.dataset.pic !== pic_key) {
-    pic_wrap.dataset.pic = pic_key;
-    pic_wrap.innerHTML = Html.face_html(a.picture, a.temp);
+  if (pic_wrap.dataset.pic !== a.picture) {
+    pic_wrap.dataset.pic = a.picture;
+    pic_wrap.innerHTML = Html.face_html(a.picture);
     const img = pic_wrap.querySelector("img");
     if (img !== null) {
       img.draggable = false;
@@ -291,7 +290,6 @@ function sync_pic_wrap(pic_wrap: HTMLElement, a: View.Mate): void {
 
 function sync_mini(m: HTMLElement, kid: View.Mate): void {
   const k_busy = kid.busy || subtree_stats(kid.id).busy;
-  m.classList.toggle("temp", Boolean(kid.temp));
   set_busy_state(m, k_busy);
   if (m.dataset.pic !== kid.picture) {
     m.dataset.pic = kid.picture;
@@ -355,9 +353,23 @@ function sync_row(row: HTMLElement, a: View.Mate, kids: View.Mate[], is_open: bo
   if (pic_wrap !== null) {
     sync_pic_wrap(pic_wrap, a);
   }
-  const b = row.querySelector<HTMLElement>(":scope > .text > b");
-  if (b !== null && b.textContent !== a.name) {
-    b.textContent = a.name;
+  const name_row = row.querySelector<HTMLElement>(":scope > .text > .name-row");
+  if (name_row !== null) {
+    const b = name_row.querySelector<HTMLElement>(":scope > b");
+    if (b !== null && b.textContent !== a.name) {
+      b.textContent = a.name;
+    }
+    const pill = name_row.querySelector<HTMLElement>(":scope > .temp-pill");
+    if (a.temp) {
+      if (pill === null) {
+        const made = document.createElement("span");
+        made.className = "temp-pill";
+        made.textContent = "temp";
+        name_row.appendChild(made);
+      }
+    } else {
+      pill?.remove();
+    }
   }
   const sm = row.querySelector<HTMLElement>(":scope > .text > small");
   if (sm !== null && sm.textContent !== a.last) {
@@ -396,7 +408,10 @@ function render_node(a: View.Mate, depth: number): HTMLElement {
 
   const text = document.createElement("span");
   text.className = "text";
-  text.append(document.createElement("b"), document.createElement("small"));
+  const name_row = document.createElement("span");
+  name_row.className = "name-row";
+  name_row.append(document.createElement("b"));
+  text.append(name_row, document.createElement("small"));
 
   const end = document.createElement("span");
   end.className = "end";

@@ -44,13 +44,12 @@ export function face_src(picture: string): string {
 }
 
 // an agent's picture: the logo, a premade head, or an upload
-export function face_html(picture: string, temp = false): string {
-  const cls = temp ? "pic temp" : "pic";
+export function face_html(picture: string): string {
   if (picture === "logo") {
-    return `<span class="${cls} logo"><i class="mark"></i></span>`;
+    return `<span class="pic logo"><i class="mark"></i></span>`;
   }
   const src = face_src(picture);
-  return src === "" ? `<span class="${cls}"></span>` : `<img class="${cls}" src="${esc(src)}" alt="">`;
+  return src === "" ? `<span class="pic"></span>` : `<img class="pic" src="${esc(src)}" alt="">`;
 }
 
 const TEAM = new Map<string, View.Mate>();
