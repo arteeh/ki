@@ -606,7 +606,7 @@ function cancel_spring(): void {
 
 function indent_px(depth: number): number {
   const narrow = (rows_el?.parentElement?.clientWidth ?? 999) <= 260;
-  return (narrow ? [2, 22, 40, 56] : [2, 36, 64, 88])[Math.min(depth, 3)];
+  return (narrow ? [2, 18, 32, 45] : [2, 36, 64, 88])[Math.min(depth, 3)];
 }
 
 function ancestor_at_depth(id: string, target_depth: number): View.Mate | undefined {

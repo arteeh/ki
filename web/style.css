@@ -180,24 +180,26 @@ body.list > :is(header, #log) { display: none; }
 .chev { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .18s cubic-bezier(.2,.8,.2,1); }
 .cluster.open .chev { transform: rotate(90deg); }
 @container (max-width: 260px) {
-  #list .rows { --side-pad: 8px; }
-  #list .kids { margin-left: 14px; padding-left: 6px; }
-  #list .kids.d2 { margin-left: 12px; padding-left: 6px; }
-  #list .kids.d3 { margin-left: 10px; padding-left: 6px; }
-  #list .stem { left: -5px; }
-  .mate { padding: 0 7px; gap: 7px; }
-  .mate.d1 { gap: 7px; }
-  .mate.d2, .mate.d3 { padding: 0 6px; gap: 6px; }
-  .mate .name-row { gap: 4px; }
-  .mate .end { gap: 4px; }
-  .mate .pill { min-width: 18px; height: 18px; padding: 0 5px; font-size: 10.5px; line-height: 18px; }
-  .mate .cluster { height: 24px; gap: 3px; padding: 0 5px 0 4px; }
-  .mate .cluster.open { padding: 0 4px; }
+  #list .rows { --side-pad: 4px; }
+  #list .kids { margin-left: 11px; padding-left: 5px; }
+  #list .kids.d2 { margin-left: 10px; padding-left: 4px; }
+  #list .kids.d3 { margin-left: 9px; padding-left: 4px; }
+  #list .stem { left: -6px; }
+  .mate { padding: 0 6px; gap: 6px; }
+  .mate.d2 { padding: 0 5px; gap: 5px; }
+  .mate.d3 { padding: 0 4px; gap: 4px; }
+  .mate.d3 .pic { width: 20px; height: 20px; }
+  .mate .name-row { gap: 3px; }
+  .mate .end { gap: 3px; }
+  .mate .pill { min-width: 17px; height: 17px; padding: 0 4px; font-size: 10px; line-height: 17px; }
+  .mate .cluster { height: 24px; gap: 2px; padding: 0 4px; }
+  .mate.d3 .cluster { padding: 0 3px; }
   .mate .chev { width: 12px; height: 12px; }
   .mate .mini { width: 15px; height: 15px; }
+  .mate .more-count { margin-left: 1px; font-size: 9.5px; }
   .mate .cluster:not(.open) .mini:nth-child(n+2) { display: none; }
   .mate.d2 .cluster:not(.open) .minis, .mate.d3 .cluster:not(.open) .minis { display: none; }
-  .mate .temp-pill { font-size: 9.5px; padding: 1.5px 5px 2px; }
+  .mate .temp-pill { font-size: 9.5px; padding: 1.5px 4.5px 2px; }
   .mate.d3 .temp-pill { font-size: 9px; padding: 1px 4px 1.5px; }
 }
 #list .node.is-dragging { opacity: .24; }
