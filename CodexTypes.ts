@@ -1,4 +1,4 @@
-// Codex 0.179.0's app server protocol, the types Codex.ts uses: made by release/harnesses.js from `codex app-server generate-ts --experimental`
+// Codex 0.180.0's app server protocol, the types Codex.ts uses: made by release/harnesses.js from `codex app-server generate-ts --experimental`
 export type ClientInfo = { name: string, title: string | null, version: string, };
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 export type InitializeCapabilities = {
@@ -120,6 +120,7 @@ export type DynamicToolCallOutputContentItem = { "type": "inputText", text: stri
 export type DynamicToolCallStatus = "inProgress" | "completed" | "failed";
 export type PatchChangeKind = { "type": "add" } | { "type": "delete" } | { "type": "update", move_path: string | null, };
 export type FileUpdateChange = { path: string, kind: PatchChangeKind, diff: string, };
+export type FunctionCallOutputKind = "toolResult" | "delegation" | "automation";
 export type HookPromptFragment = { text: string, hookRunId: string, };
 export type McpAppDisplayMode = "inline" | "fullscreen";
 export type McpAppUi = { resourceUri: string, preferredModelDisplayMode: McpAppDisplayMode, };
@@ -129,6 +130,9 @@ export type McpToolCallResult = { content: Array<JsonValue>, structuredContent: 
 export type McpToolCallStatus = "inProgress" | "completed" | "failed";
 export type MemoryCitationEntry = { path: string, lineStart: number, lineEnd: number, note: string, };
 export type MemoryCitation = { entries: Array<MemoryCitationEntry>, threadIds: Array<string>, };
+export type MessageFileEnvironment = { environmentId: string,
+cwd: LegacyAppPathString | null,
+workspaceRoots: Array<LegacyAppPathString>, };
 export type PatchApplyStatus = "inProgress" | "completed" | "failed" | "declined";
 export type SubAgentActivityKind = "started" | "interacted" | "interrupted" | "completed";
 export type ByteRange = { start: number, end: number, };
@@ -139,7 +143,10 @@ export type UserInput = { "type": "text", text: string,
 text_elements: Array<TextElement>, } | { "type": "image", detail?: ImageDetail, } & ({ url: string, } | { fileId: string, }) | { "type": "localImage", detail?: ImageDetail, path: string, } | { "type": "audio", } & ({ url: string, } | { fileId: string, }) | { "type": "localAudio", path: string, } | { "type": "skill", name: string, path: string, } | { "type": "mention", name: string, path: string, };
 export type ThreadItem = {
 startedAtMs?: number | null,
-completedAtMs?: number | null, } & ({ "type": "userMessage", id: string, clientId: string | null, content: Array<UserInput>, } | { "type": "hookPrompt", id: string, fragments: Array<HookPromptFragment>, } | { "type": "agentMessage", moderation: AgentMessageModeration | null, id: string, text: string, phase: MessagePhase | null, memoryCitation: MemoryCitation | null, delivery: AgentMessageDelivery | null, questions: Array<AsyncUserInputQuestion> | null, } | { "type": "functionCallOutput", id: string, name: string, namespace: string | null, output: FunctionCallOutputBody, } | { "type": "plan", id: string, text: string, } | { "type": "reasoning", id: string, summary: Array<string>, content: Array<string>, } | { "type": "commandExecution", id: string,
+completedAtMs?: number | null, } & ({ "type": "userMessage", id: string, clientId: string | null, content: Array<UserInput>, } | { "type": "hookPrompt", id: string, fragments: Array<HookPromptFragment>, } | { "type": "agentMessage", moderation: AgentMessageModeration | null, id: string, text: string, phase: MessagePhase | null, memoryCitation: MemoryCitation | null, delivery: AgentMessageDelivery | null, questions: Array<AsyncUserInputQuestion> | null,
+fileEnvironment: MessageFileEnvironment | null, } | { "type": "functionCallOutput", id: string, name: string, namespace: string | null,
+kind?: FunctionCallOutputKind | null,
+isSteer?: boolean, output: FunctionCallOutputBody, } | { "type": "plan", id: string, text: string, } | { "type": "reasoning", id: string, summary: Array<string>, content: Array<string>, } | { "type": "commandExecution", id: string,
 pluginId: string | null,
 scriptPath: string | null,
 command: string,
@@ -240,6 +247,7 @@ export type AdditionalContextEntry = { value: string, kind: AdditionalContextKin
 name?: string | null, };
 export type CyberAccessProgram = "standard" | "daybreakBlue" | "daybreakRed";
 export type TurnToolOutput = { name: string, namespace: string | null, output: FunctionCallOutputBody,
+kind?: FunctionCallOutputKind | null,
 retain?: boolean, };
 export type TurnStartParams = { threadId: string,
 disabledPluginIds?: Array<string> | null, clientUserMessageId?: string | null, input: Array<UserInput>,
