@@ -210,6 +210,9 @@ export namespace Codex {
       (err: unknown) => (end.text ||= err_why(err)),
     ).then(() => {
       end.ok = end.ok && !abort.signal.aborted;
+      if (!end.ok) {
+        end.cut = undefined;
+      }
       return end;
     });
     return { wake, stop, done };
@@ -293,6 +296,7 @@ export namespace Codex {
     let input = await Codex.input(whole, modalities, ask.model, signal);
     let first: string | null = null;
     let clean = true;
+    let drop_thread = false;
     let audio_retried = false;
     try {
       for (;;) {
@@ -323,6 +327,9 @@ export namespace Codex {
           thread = await Codex.thread(app, ask, tools);
           input = await Codex.input(whole, modalities, ask.model, signal, true);
           continue;
+        }
+        if (got.out.cut === true) {
+          drop_thread = true;
         }
         if (got.out.limit === undefined) {
           return got.out;
@@ -356,7 +363,7 @@ export namespace Codex {
         }
       }
     } finally {
-      if (thread.had_audio) {
+      if (thread.had_audio || drop_thread) {
         Codex.drop(app, thread);
       } else if (first !== null) {
         await Codex.revert(app, thread, first);
@@ -541,7 +548,11 @@ export namespace Codex {
     const running = new Set<Promise<unknown>>();
     let pending = 0;
     let steering = false;
+    let cut = false;
+    let batch_done = false;
     let idle: Timer | undefined;
+    const interrupt_now = () => app.call("turn/interrupt", { threadId: thread.id, turnId: id }).catch(() => {});
+    const interrupt = () => void interrupt_now();
     const quiet = () => {
       clearTimeout(idle);
       idle = running.size === 0 ? setTimeout(() => done(null), IDLE) : undefined;
@@ -564,11 +575,19 @@ export namespace Codex {
         if (m.method === "error" && !(m.params as ErrorNotification).willRetry) {
           failed = (m.params as ErrorNotification).error.message;
         }
+        if (m.method === "item/agentMessage/delta" || ((m.method === "item/started" || m.method === "item/completed") && (m.params as ItemStartedNotification).item.type !== "dynamicToolCall")) {
+          batch_done = false;
+        }
         Codex.heard(ask, m, emit, log, replies, fresh);
+        if (m.method === "thread/tokenUsage/updated" && batch_done && !cut && pending === 0 && !calls.signal.aborted && !signal.aborted && ask.cut?.() === true) {
+          cut = true;
+          batch_done = false;
+          interrupt();
+        }
       },
       call: (p) => {
-        if (p.turnId !== id || calls.signal.aborted || !tools.some((t) => t.name === p.tool)) {
-          return Promise.resolve({ contentItems: [{ type: "inputText", text: p.turnId !== id || calls.signal.aborted ? "This turn is over: the tool didn't run." : "No tool " + p.tool + "." }], success: false });
+        if (p.turnId !== id || calls.signal.aborted || cut || !tools.some((t) => t.name === p.tool)) {
+          return Promise.resolve({ contentItems: [{ type: "inputText", text: p.turnId !== id || calls.signal.aborted || cut ? "This turn is over: the tool didn't run." : "No tool " + p.tool + "." }], success: false });
         }
         pending += 1;
         let open = true;
@@ -653,7 +672,13 @@ export namespace Codex {
             const text = !fail && notes.length > 0 ? base + "\n" + notes.join("\n") : base;
             log({ $: "Entry", kind: "echo", text: (fail ? "error: " : "") + text, of: p.callId, imgs: media_error !== null ? undefined : out.imgs, ...(!fail && attached.length > 0 ? { media: attached } : {}) });
             done_call();
-            if (!stop.aborted && !steering && pending === 0 && ask.steer?.pending() === true) {
+            if (!stop.aborted && !cut && pending === 0 && ask.cut?.() === true) {
+              cut = true;
+              batch_done = false;
+              await interrupt_now();
+            } else if (!stop.aborted && !cut && pending === 0) {
+              batch_done = true;
+              if (!steering && ask.steer?.pending() === true) {
               steering = true;
               try {
                 while (!stop.aborted && pending === 0 && ask.steer.pending()) {
@@ -687,6 +712,7 @@ export namespace Codex {
                 }
               } finally {
                 steering = false;
+              }
               }
             }
             if (media_error !== null) {
@@ -723,7 +749,6 @@ export namespace Codex {
     };
     app.notes.add(note);
     app.threads.set(thread.id, hear);
-    const stop = () => void app.call("turn/interrupt", { threadId: thread.id, turnId: id }).catch(() => {});
     try {
       const params: TurnStartParams = {
         threadId    : thread.id,
@@ -733,21 +758,22 @@ export namespace Codex {
         serviceTier : ask.speed === "fast" ? "priority" : null,
       };
       id = (await app.call<TurnStartResponse>("turn/start", params)).turn.id;
-      signal.addEventListener("abort", stop, { once: true });
+      signal.addEventListener("abort", interrupt, { once: true });
       if (signal.aborted) {
-        stop();
+        interrupt();
       }
       const turn = await ended;
       if (turn === null) {
-        stop();
+        interrupt();
         throw new Gone(DIED);
       }
-      return { turn: id, out: signal.aborted ? {} : Codex.outcome(ask, turn, replies, failed, reached), replied: replies.length > 0 };
+      const out = signal.aborted ? {} : cut && turn.status === "interrupted" ? { ok: true, cut: true } : Codex.outcome(ask, turn, replies, failed, reached);
+      return { turn: id, out, replied: replies.length > 0 };
     } finally {
       calls.abort();
       await Promise.allSettled(running);
       clearTimeout(idle);
-      signal.removeEventListener("abort", stop);
+      signal.removeEventListener("abort", interrupt);
       app.notes.delete(note);
       app.threads.delete(thread.id);
     }

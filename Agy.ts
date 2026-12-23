@@ -1422,6 +1422,9 @@ export namespace Agy {
       (err: unknown) => (end.text ||= err_why(err)),
     ).then(() => {
       end.ok = end.ok && !abort.signal.aborted;
+      if (!end.ok) {
+        end.cut = undefined;
+      }
       return end;
     });
     return { wake, stop, done };
@@ -1533,7 +1536,7 @@ export namespace Agy {
     const start_at = ask.context?.at() ?? 0;
     const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, link: link_filter(), raw_len: 0, raw_trim: 0, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, handed: new Map() };
     let timer: Timer | undefined;
-    let why: "quiet" | "stop" | "steer" | "steer_abort" | null = null;
+    let why: "quiet" | "stop" | "steer" | "steer_abort" | "cut" | null = null;
     let closed = false;
     let mcp_in_flight = 0;
     let mcp_returning = 0;
@@ -1548,7 +1551,7 @@ export namespace Agy {
         }
       }
     };
-    let halt = (_: "quiet" | "stop" | "steer" | "steer_abort") => {};
+    let halt = (_: "quiet" | "stop" | "steer" | "steer_abort" | "cut") => {};
     const halted = new Promise<never>((_, fail) => (halt = (w) => {
       why ??= w;
       fail(new Halted(w));
@@ -1655,6 +1658,20 @@ export namespace Agy {
           }
         }
         Agy.update(t, m);
+        if (kind === "tool_call_update" && t.tools.size === 0 && mcp_in_flight === 0 && !closed && why === null && !signal.aborted && ask.cut?.() === true) {
+          if (s !== null) {
+            s.invalidated = true;
+          }
+          token.invalidated = true;
+          closed = true;
+          t.prompting = false;
+          if (s !== null) {
+            s.peer.notify("session/cancel", { sessionId: s.id });
+            void Agy.close(s);
+          }
+          halt("cut");
+          return;
+        }
         arm(IDLE);
       };
       const on_msg = (m: Msg) => {
@@ -1891,7 +1908,7 @@ export namespace Agy {
             }
           }
           const mcp_tools_open = t.tools.size - search_open;
-          if (search_open > 0 || mcp_tools_open > mcp_returning + 1 || ask.steer?.pending() !== true) {
+          if (search_open > 0 || mcp_tools_open > mcp_returning + 1 || ask.cut?.() === true || ask.steer?.pending() !== true) {
             return;
           }
           const staged = AskAI.stage_steer(ask);
@@ -1936,7 +1953,7 @@ export namespace Agy {
       const got = await Promise.race([finished, halted]).catch(async (err: unknown) => {
         closed = true;
         t.prompting = false;
-        if (err instanceof Halted && why !== "steer" && why !== "steer_abort") {
+        if (err instanceof Halted && why !== "steer" && why !== "steer_abort" && why !== "cut") {
           peer.notify("session/cancel", { sessionId: id });
           await Promise.race([Promise.allSettled([...active]), Bun.sleep(5e3)]);
         }
@@ -2027,10 +2044,20 @@ export namespace Agy {
         }
         return { ok: true, text: t.replies.join("\n\n") };
       }
+      if (stopped === "cancelled" && why === "cut") {
+        Agy.flush_mind(t);
+        Agy.flush(t);
+        return { ok: true, cut: true };
+      }
       return stopped === "cancelled" && (why === "stop" || signal.aborted) ? {} : { text: "Antigravity CLI stopped: " + text_of(stopped, "no reason given"), why: "stopReason " + text_of(stopped), stop: "down" };
     } catch (err) {
       if (why === "stop") {
         return {};
+      }
+      if (why === "cut") {
+        Agy.flush_mind(t);
+        Agy.flush(t);
+        return { ok: true, cut: true };
       }
       if (why === "quiet") {
         return { text: t.spoke ? BUSY : "Antigravity CLI gave no word in " + FIRST / 60e3 + " minutes: Ki's agent file may name a tool it doesn't have", why: "agy was quiet", stop: "down", off: true };
@@ -2615,7 +2642,9 @@ export namespace Agy {
         }
         const used = get(u, "used");
         if (typeof used === "number" && Number.isFinite(used) && used > 0) {
-          if (t.step_streamed) {
+          if (t.ask.talk !== true) {
+            t.ask.used?.(used);
+          } else if (t.step_streamed) {
             t.pending_used = { used, len: t.raw_len + t.held.length };
           } else {
             Agy.record_used(t, used, t.step_at);

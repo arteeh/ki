@@ -62,6 +62,7 @@ const BUSY_ERRORS = ["server_error", "overloaded"];
 const DIED = "Claude Code ended early";
 
 const STEERING = "new messages came in; they follow, each saying who sent it";
+const CUT = "context window filling up; handing back to Ki to compact and resume";
 
 
 
@@ -74,6 +75,7 @@ type Code = {
   exit    : Promise<void>;
   gone    : () => void;
   steered : boolean;
+  cut     : boolean;
   imgs    : number;
   bytes   : number;
   key     : string;
@@ -152,6 +154,9 @@ export namespace ClaudeSub {
       (err: unknown) => (end.text ||= err_why(err)),
     ).then(() => {
       end.ok = end.ok && !abort.signal.aborted;
+      if (!end.ok) {
+        end.cut = undefined;
+      }
       return end;
     });
     return { wake, stop, done };
@@ -245,7 +250,7 @@ export namespace ClaudeSub {
     if (held) {
       void exit.then(ClaudeSub.free);
     }
-    const code = { box, proc: null, exit, gone, steered: false, imgs: 0, bytes: 0, key: crypto.randomUUID() } as Omit<Code, "q"> as Code;
+    const code = { box, proc: null, exit, gone, steered: false, cut: false, imgs: 0, bytes: 0, key: crypto.randomUUID() } as Omit<Code, "q"> as Code;
     const spawn = (o: SpawnOptions) => {
       const proc = child.spawn(o.command, o.args, { cwd: o.cwd, env: o.env, signal: o.signal, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
       code.proc = proc;
@@ -500,6 +505,10 @@ export namespace ClaudeSub {
   // the tools' results in, for steered messages, which go on it in our words
   // (go_on), not Claude Code's
   export function after_tools(code: Code, ask: Ask): SyncHookJSONOutput {
+    code.cut = ask.cut?.() === true;
+    if (code.cut) {
+      return { continue: false, stopReason: CUT };
+    }
     code.steered = ask.steer?.pending() === true;
     return code.steered ? { continue: false, stopReason: STEERING } : {};
   }
@@ -514,6 +523,7 @@ export namespace ClaudeSub {
     let hit = false;
     let err: string | undefined;
     code.steered = false;
+    code.cut = false;
     for (;;) {
       const r = await Promise.race([ClaudeSub.read(code), stopped]);
       if (r === "stop") {
@@ -558,6 +568,9 @@ export namespace ClaudeSub {
       const why = msg.subtype === "success" ? msg.result : msg.errors.join("; ");
       if (ClaudeSub.limit_ended(ok, hit, info)) {
         return { limit: { until: info && ClaudeSub.reset(info), text: why, usage: info?.status === "rejected" } };
+      }
+      if (ok && code.cut) {
+        return { ok: true, cut: true };
       }
       if (ok && code.steered) {
         return { steered: true };

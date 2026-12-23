@@ -62,6 +62,7 @@ export type Ask = Pick & {
   talk?     : boolean;
   repick?   : () => Pick;
   used?     : (tokens: number, at?: number) => void;
+  cut?      : () => boolean;
   context?  : Context;
   steer?    : Steer;
   taken?    : Say[];
@@ -76,7 +77,7 @@ export type Ask = Pick & {
 
 export type Picked = { sig: string; k: number };
 
-export type Asked = Omit<Ask, "used"> & { used?: (tokens: number, by: Pick, at?: number) => void; start?: Picked };
+export type Asked = Omit<Ask, "used" | "cut"> & { used?: (tokens: number, by: Pick, at?: number) => void; cut?: (by: Pick) => boolean; start?: Picked };
 
 type Prefix = { warm_until: number; writing: Promise<void> | null };
 
@@ -118,6 +119,7 @@ export type End = {
   cap?   : Cap;
   until? : number;
   long?  : boolean;
+  cut?   : boolean;
   limits?: number;
   vendor?: Vendor;
   picked?: Picked;
@@ -167,7 +169,7 @@ export namespace AskAI {
     };
     const { promise, resolve } = Promise.withResolvers<End>();
     const out: Call = { wake, stop, done: promise };
-    const { start, ...base } = ask;
+    const { start, used: on_used, cut: on_cut, ...base } = ask;
     let picks = AskAI.falls(ask, ask.who);
     let whys: (string | null)[] = picks.map(() => null);
     let served: Pick | null = null;
@@ -224,8 +226,9 @@ export namespace AskAI {
         on(ev);
       };
       const fallback = step < order.length - 1;
-      const used = ask.used === undefined ? undefined : (tokens: number, at?: number) => ask.used?.(tokens, named, at);
-      return AskAI.start({ ...base, ...run, handoff, taken, fallback, limits, fresh: ask.fresh && !acted, used }, hear);
+      const used = on_used === undefined ? undefined : (tokens: number, at?: number) => on_used(tokens, named, at);
+      const cut = on_cut === undefined ? undefined : () => on_cut(named);
+      return AskAI.start({ ...base, ...run, handoff, taken, fallback, limits, fresh: ask.fresh && !acted, used, cut }, hear);
     };
     let call = go();
     const run = async (): Promise<End> => {

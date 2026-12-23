@@ -110,6 +110,9 @@ export namespace Agent {
         end.text ||= err_why(err);
       }
       end.ok = end.ok && !run.abort.signal.aborted;
+      if (!end.ok) {
+        end.cut = undefined;
+      }
       return end;
     })();
     return { wake, stop, done };
@@ -159,6 +162,11 @@ export namespace Agent {
         if (backs.length === 0) {
           end.ok   = true;
           end.text = step.entries.filter((e) => e.kind === "reply").map((e) => e.text).join("\n\n");
+          return;
+        }
+        if (ask.cut?.() === true) {
+          end.ok = true;
+          end.cut = true;
           return;
         }
         items.push({ $: "Back", backs });
