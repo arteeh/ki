@@ -3393,7 +3393,6 @@ async function account(): Promise<void> {
   mcp_draw();
   $("#account .out").onclick = () => void signout();
   const owned = $("#account .owned");
-  owned.innerHTML = `<p class="sub">Loading settings…</p>`;
   void notify_draw(seq);
   void senders_load(seq);
   void peers_load(seq);
