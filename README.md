@@ -9,7 +9,7 @@ Features
 - **A memory system that keeps everything.** Messages are summarized into a tree that the agent sees every turn: recent messages in detail, older ones more broadly. It can zoom into any line, down to the original message.
 - **All your computers.** Run `ki device` on a machine and the agent can run commands and edit files there.
 - **Claude, ChatGPT and Google AI plans** as vendors (`claude-sub`, `openai-sub`, `google-sub`), and **OpenRouter** (`openrouter-api`) for pay-per-token models and voice dictation; profiles that fall back to the next model when one is out; auto-resume after hitting usage limits.
-- **Agent hierarchy** so agents can specialize, organize into a drag-and-drop tree, create permanent or temporary descendants (`agent` tool) that auto-report back when done, and inspect any agent's memory (`zoom(agent)`).
+- **Agent hierarchy** so agents can specialize, organize into a drag-and-drop tree, create permanent or temporary descendants (`agent` tool; temporary agents auto-report back and archive when done), and inspect any agent's memory (`zoom(agent)`).
 - **Scheduling** (the `schedule` tool) to give your agent future or repeating tasks.
 - **Memory tree viewer** to browse what your agent knows.
 - **Web search** by the subscription vendors' own hosted tools (`claude-sub`, `openai-sub`, `google-sub`; on `openai-sub`, page reading too).

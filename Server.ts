@@ -303,6 +303,15 @@ namespace Chat {
       talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, turn_tail: false, tail_settle: false, cut: defer ? cut : null, resumed_turn: false,
     };
     const a_row = Team.get(id);
+    if ((a_row?.temp ?? 0) === 0 && (mem.report_to !== null || mem.report_pending !== null)) {
+      mem.report_to = null;
+      mem.report_from = mem.count;
+      mem.report_hop = 0;
+      mem.report_origin = null;
+      mem.report_id = null;
+      mem.report_pending = null;
+      Memory.save(mem);
+    }
     const seat: Seat = {
       mem,
       note    : (text) => Chat.note(chat, text),
@@ -771,9 +780,10 @@ namespace Chat {
     if (agent === null || agent.archived !== 0) {
       return;
     }
-    const is_temp = agent.temp !== 0;
-    const target_id = chat.mem.report_to ?? (is_temp ? agent.parent : null);
-    if (target_id === null && !is_temp && chat.mem.report_pending === null) {
+    if (agent.temp === 0) {
+      if (chat.mem.report_to !== null || chat.mem.report_pending !== null) {
+        Chat.clear_report(chat);
+      }
       return;
     }
     if (chat.resume !== null) {
@@ -824,6 +834,12 @@ namespace Chat {
       return;
     }
     const agent = Team.get(chat.id);
+    if (agent === null || agent.temp === 0) {
+      if (chat.mem.report_to !== null || chat.mem.report_pending !== null) {
+        Chat.clear_report(chat);
+      }
+      return;
+    }
     const outbox = chat.mem.report_pending;
     if (outbox === null) {
       return;
@@ -876,7 +892,7 @@ namespace Chat {
       return;
     }
     const agent = Team.get(chat.id);
-    if (agent === null || agent.archived !== 0) {
+    if (agent === null || agent.archived !== 0 || agent.temp === 0) {
       if (chat.mem.report_to !== null || chat.mem.report_pending !== null) {
         Chat.clear_report(chat);
       }
@@ -886,11 +902,7 @@ namespace Chat {
       await Chat.flush_report(chat);
       return;
     }
-    const is_temp = agent.temp !== 0;
-    const target_id = chat.mem.report_to ?? (is_temp ? agent.parent : null);
-    if (target_id === null && !is_temp) {
-      return;
-    }
+    const target_id = chat.mem.report_to ?? agent.parent;
     const from = chat.mem.report_from;
     const partial = chat.partial_reply.trim();
     const replies = Chat.collect_replies(chat, from);
@@ -923,12 +935,11 @@ namespace Chat {
 
   export function run_context(chat: Chat): { hop?: number; origin?: string } {
     const agent = Team.get(chat.id);
-    const reporting = chat.mem.report_to !== null || (agent !== null && agent.temp !== 0);
-    if (!reporting) {
+    if (agent === null || agent.temp === 0) {
       return {};
     }
     const hop = chat.mem.report_to !== null ? Math.min(config.HOPS, chat.mem.report_hop + 1) : chat.mem.hop;
-    const origin = chat.mem.report_origin ?? chat.mem.origin ?? chat.mem.report_to ?? agent?.parent ?? null;
+    const origin = chat.mem.report_origin ?? chat.mem.origin ?? chat.mem.report_to ?? agent.parent ?? null;
     return { hop, ...(origin === null ? {} : { origin }) };
   }
 
@@ -1235,7 +1246,7 @@ namespace Chat {
     if (there.closing) {
       return { text: them.name + " is being archived.", fail: true };
     }
-    const should_report = them.temp !== 0 ? them.parent : them.parent === chat.id ? chat.id : null;
+    const should_report = them.temp !== 0 ? them.parent : null;
     const prev_report = { to: there.mem.report_to, from: there.mem.report_from, hop: there.mem.report_hop, origin: there.mem.report_origin, id: there.mem.report_id };
     let set_report = false;
     if (should_report !== null && there.mem.report_to === null) {
@@ -1259,7 +1270,7 @@ namespace Chat {
       }
       return { text: why, fail: true };
     }
-    const note = them.parent === chat.id
+    const note = them.temp !== 0
       ? "Sent to " + them.name + " (" + them.id + "). It will report back when done."
       : "Sent to " + them.name + " (" + them.id + "). It doesn't answer by itself: a reply comes only if it messages you.";
     return { text: note, fail: false };
@@ -1967,7 +1978,7 @@ namespace Chat {
           }
           child.pick = child.mem.pick = resolved;
           child.mem.report_from = child.mem.count;
-          const will_report = task !== "" && (temp || parent.id === chat.id);
+          const will_report = task !== "" && temp;
           if (will_report) {
             child.mem.report_to = parent.id;
             child.mem.report_hop = chat.mem.hop;
@@ -1986,12 +1997,14 @@ namespace Chat {
               from   : chat.id,
               origin : chat.mem.origin ?? chat.id,
             });
-            if (why !== null && will_report) {
-              child.mem.report_to = null;
-              child.mem.report_hop = 0;
-              child.mem.report_origin = null;
-              child.mem.report_id = null;
-              Memory.save(child.mem);
+            if (why !== null) {
+              if (will_report) {
+                child.mem.report_to = null;
+                child.mem.report_hop = 0;
+                child.mem.report_origin = null;
+                child.mem.report_id = null;
+                Memory.save(child.mem);
+              }
               Main.chats.forEach((c) => Chat.change(c));
               Main.team_soon();
               return { text: "Created " + created.name + " (" + created.id + "), but couldn't start its task: " + why, fail: true };
@@ -2149,7 +2162,8 @@ namespace Chat {
         there.closing = true;
         try {
           const has_bg = Tools.bg(there.tools, (a) => a === there.who).length > 0;
-          if (there.main.busy || there.resume !== null || there.mem.report_to !== null || there.mem.report_pending !== null || has_bg || Chat.has_deferred_turn(there)) {
+          const temp_report = target_agent.temp !== 0 && (there.mem.report_to !== null || there.mem.report_pending !== null);
+          if (there.main.busy || there.resume !== null || temp_report || has_bg || Chat.has_deferred_turn(there)) {
             const by = Chat.name(chat) || "Ki";
             const stopped = await Chat.stop_descendant(there, target_agent, "Archived by " + by + ".");
             if (stopped.fail) {
@@ -2200,8 +2214,10 @@ namespace Chat {
       ended = await Promise.race([there.main.going.then(() => true, () => true), Bun.sleep(HALT).then(() => false)]);
     } else if (!was_parked && !was_deferred) {
       const latest = Team.get(agent.id);
-      if (latest !== null && latest.archived === 0 && (there.mem.report_to !== null || there.mem.report_pending !== null || latest.temp !== 0)) {
+      if (latest !== null && latest.archived === 0 && latest.temp !== 0) {
         await Chat.deliver_report(there, reason);
+      } else if (there.mem.report_to !== null || there.mem.report_pending !== null) {
+        Chat.clear_report(there);
       }
     }
     const left = await Chat.halt_jobs(there);
@@ -2559,7 +2575,8 @@ namespace Chat {
 
   export function has_resume(chat: Chat, work: string[]): boolean {
     const p = Chat.pending_resume(chat, work);
-    return !Chat.archived(chat) && (p.turn || p.queued.length > 0 || chat.mem.held.length > 0 || chat.mem.report_to !== null || chat.mem.report_pending !== null);
+    const temp = (Team.get(chat.id)?.temp ?? 0) !== 0;
+    return !Chat.archived(chat) && (p.turn || p.queued.length > 0 || chat.mem.held.length > 0 || (temp && (chat.mem.report_to !== null || chat.mem.report_pending !== null)));
   }
 
   export function has_deferred_turn(chat: Chat): boolean {
@@ -2567,7 +2584,8 @@ namespace Chat {
       return false;
     }
     const p = Chat.pending_resume(chat, chat.cut);
-    return p.turn || p.queued.length > 0 || chat.mem.held.length > 0 || chat.mem.report_pending !== null;
+    const temp = (Team.get(chat.id)?.temp ?? 0) !== 0;
+    return p.turn || p.queued.length > 0 || chat.mem.held.length > 0 || (temp && chat.mem.report_pending !== null);
   }
 
   export function cancel_deferred(chat: Chat, why: string | null): void {
@@ -2583,8 +2601,10 @@ namespace Chat {
     Memory.save(chat.mem);
     Chat.halted(chat, why);
     const agent = Team.get(chat.id);
-    if (chat.mem.report_pending !== null || chat.mem.report_to !== null || (agent !== null && agent.temp !== 0 && agent.archived === 0)) {
+    if (agent !== null && agent.temp !== 0 && agent.archived === 0) {
       void Chat.deliver_report(chat, why ?? "Stopped.");
+    } else if (chat.mem.report_pending !== null || chat.mem.report_to !== null) {
+      Chat.clear_report(chat);
     }
     Chat.change(chat);
   }
@@ -2614,7 +2634,11 @@ namespace Chat {
     if (start || posts.length > 0) {
       void Run.takes(chat.main, [...(start ? [{ kind: "note" as const, text: "", starter: "restarted" as const, images: [] }] : []), ...posts]);
     } else if (chat.mem.report_pending !== null) {
-      void Chat.flush_report(chat);
+      if ((Team.get(chat.id)?.temp ?? 0) !== 0) {
+        void Chat.flush_report(chat);
+      } else {
+        Chat.clear_report(chat);
+      }
     }
     Memory.save_queue(chat.mem);
   }
@@ -2878,8 +2902,10 @@ namespace Chat {
     } else if (parked) {
       Run.drop(chat.main);
       Chat.halted(chat, why);
-      if (chat.mem.report_to !== null || chat.mem.report_pending !== null || (Team.get(chat.id)?.temp ?? 0) !== 0) {
+      if ((Team.get(chat.id)?.temp ?? 0) !== 0) {
         void Chat.deliver_report(chat, chat.report_why ?? why ?? "Stopped.");
+      } else if (chat.mem.report_to !== null || chat.mem.report_pending !== null) {
+        Chat.clear_report(chat);
       }
       Chat.change(chat);
     }
@@ -3957,7 +3983,8 @@ namespace Main {
         chat.closing = true;
         try {
           const has_bg = Tools.bg(chat.tools, (a) => a === chat.who).length > 0;
-          if (chat.main.busy || chat.resume !== null || chat.mem.report_to !== null || chat.mem.report_pending !== null || has_bg || Chat.has_deferred_turn(chat)) {
+          const temp_report = agent.temp !== 0 && (chat.mem.report_to !== null || chat.mem.report_pending !== null);
+          if (chat.main.busy || chat.resume !== null || temp_report || has_bg || Chat.has_deferred_turn(chat)) {
             const stopped = await Chat.stop_descendant(chat, agent, "Archived.");
             if (stopped.fail) {
               return out({ error: stopped.text });
