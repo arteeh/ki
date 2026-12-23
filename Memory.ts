@@ -1737,8 +1737,19 @@ export namespace Memory {
     mem.busy = true;
     Memory.build(mem, l, i, text).finally(() => {
       mem.busy = false;
+      if (mem.done) {
+        return;
+      }
       Memory.fit(mem);
-      Memory.pump(mem);
+      if (mem.lazy) {
+        queueMicrotask(() => {
+          if (!mem.done && !mem.busy) {
+            Memory.pump(mem);
+          }
+        });
+      } else {
+        Memory.pump(mem);
+      }
     }).catch((err: unknown) => {
       console.error("compactor: node " + l + "/" + i + ": " + err_why(err));
     });
