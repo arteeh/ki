@@ -333,7 +333,7 @@ export namespace Codex {
           drop_thread = true;
         }
         if (got.out.limit === undefined) {
-          return got.out;
+          return { ...got.out, acted: acted.v };
         }
         const snap = await Codex.rate_limits(app);
         const reached = snap?.rateLimitReachedType ?? got.out.limit.reached;
