@@ -138,6 +138,8 @@ type Turn = {
   call_from    : number;
   long_retries : number;
   long_at      : number;
+  cut_after    : boolean;
+  cut_disabled : boolean;
   cut          : string[] | null;
   resumed_turn : boolean;
 };
@@ -176,6 +178,7 @@ const TALK_BIG   = "Conversation mode can't start: the messages since message {i
 const TALK_IMP   = "Conversation mode switched itself off: the import filled it.";
 const TALK_OFF_AT = 0.9;
 const CUT_AT = 0.82;
+const CUT_FLOOR = 0.72;
 const LONG_RETRIES = 3;
 // the user's Stop: no note in the chat; the next turn starts with it
 const STOPPED    = "Stopped by the user.";
@@ -307,7 +310,7 @@ namespace Chat {
       id, who: id, mem, tools, pick, socks: new Set(), acts: new Map(), main, model: "", asked: false,
       eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, says: Promise.resolve(), writes: Promise.resolve(), held: null, sums: null, resume: null, limits: null, bell: undefined, running_timers: new Set(), timer_aborts: new Map(), draft_rev: 0, draft_save: null, recording: new Set(), transcribing: 0, fresh: true, told: false, gist: -1, stopped: false, noted: false, failed_at: null, report_why: null, partial_reply: "",
       closing: false, reporting: false,
-      talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, turn_tail: false, tail_settle: false, call_count: 0, call_from: 0, long_retries: 0, long_at: -1, cut: defer ? cut : null, resumed_turn: false,
+      talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, turn_tail: false, tail_settle: false, call_count: 0, call_from: 0, long_retries: 0, long_at: -1, cut_after: false, cut_disabled: false, cut: defer ? cut : null, resumed_turn: false,
     };
     if ((a_row?.temp ?? 0) === 0 && (mem.report_to !== null || mem.report_pending !== null)) {
       mem.report_to = null;
@@ -529,6 +532,10 @@ namespace Chat {
   export function posted(chat: Chat, post: Pending): Msg {
     const fresh = chat.fresh;
     const keep = post.kind !== "user" && (!fresh || post.kind === "note");
+    if (post.kind === "user") {
+      chat.cut_after = false;
+      chat.cut_disabled = false;
+    }
     const hop = post.kind === "user" ? 0 : keep ? Math.max(chat.mem.hop, post.hop ?? 0) : post.hop ?? 0;
     const origin = post.kind === "user" ? null : keep ? chat.mem.origin : post.origin === undefined || post.origin === chat.id ? null : post.origin;
     chat.fresh = false;
@@ -735,6 +742,8 @@ namespace Chat {
     chat.partial_reply = "";
     chat.long_retries = 0;
     chat.long_at = -1;
+    chat.cut_after = false;
+    chat.cut_disabled = false;
   }
 
   export function has_acted(chat: Chat): boolean {
@@ -965,7 +974,8 @@ namespace Chat {
     const halt = chat.main.halt;
     const resumed = chat.resumed_turn;
     chat.resumed_turn = false;
-    if (chat.main.wait.at(-1)?.note !== Prompts.prompt("go-on")) {
+    const note = chat.main.wait.at(-1)?.note;
+    if (note !== Prompts.prompt("go-on") && note !== Prompts.prompt("compacted")) {
       chat.limits = null;
     }
     const limits = Chat.limits(chat);
@@ -1133,14 +1143,30 @@ namespace Chat {
     const model = chat.pick.model;
     const talking = snap.talk !== null;
     const session = snap.id;
+    const cut_was_after = chat.cut_after;
+    let first_used = false;
     let cut_by: string | null = null;
     const used = (tokens: number, by: Pick, at?: number) => {
       if (talking && session !== null) {
         Chat.used(chat, tokens, session, by, at);
       } else if (!talking && Number.isFinite(tokens) && tokens > 0) {
         const limit = Pick.input(by, config.OFFER.catalog);
-        if (limit > 0 && tokens >= Math.floor(limit * CUT_AT)) {
-          cut_by = Chat.used_key(by);
+        if (limit > 0) {
+          const floor = Math.floor(limit * CUT_FLOOR);
+          if (!first_used) {
+            first_used = true;
+            if (cut_was_after) {
+              chat.cut_after = false;
+              chat.cut_disabled = tokens >= floor;
+            } else if (chat.cut_disabled && tokens < floor) {
+              chat.cut_disabled = false;
+            }
+          } else if (chat.cut_disabled && tokens < floor) {
+            chat.cut_disabled = false;
+          }
+          if (!chat.cut_disabled && tokens >= Math.floor(limit * CUT_AT)) {
+            cut_by = Chat.used_key(by);
+          }
         }
       }
     };
@@ -1167,6 +1193,9 @@ namespace Chat {
       chat.limits = null;
       chat.long_retries = 0;
       chat.long_at = -1;
+      if (end.cut !== true) {
+        chat.cut_after = false;
+      }
     }
     const prepare_compact = () => {
       Agy.drop(chat.id, chat.who);
@@ -1190,10 +1219,19 @@ namespace Chat {
         Chat.change(chat);
       }
     };
+    const requeue = (continue_turn: boolean) => {
+      if (main.sent.length > 0) {
+        main.sent.forEach((s) => (s.taken = false));
+        main.wait.unshift(...main.sent.map((s) => s.m));
+      }
+      if ((continue_turn || main.wait.length === 0) && !main.wait.some((m) => m.note === Prompts.prompt("compacted"))) {
+        main.queue.unshift({ q: { kind: "note", text: "", starter: "compacted", images: [] }, done: () => {} });
+      }
+    };
     if (end.ok && end.cut === true && !halt.signal.aborted) {
+      chat.cut_after = true;
       prepare_compact();
-      main.sent = [];
-      main.queue.unshift({ q: { kind: "note", text: "", starter: "go-on", images: [] }, done: () => {} });
+      requeue(true);
       return true;
     }
     if (!end.ok && !halt.signal.aborted && end.long === true) {
@@ -1208,13 +1246,7 @@ namespace Chat {
         chat.long_at = chat.mem.count;
         exit_talk();
         prepare_compact();
-        if (end.acted === true || chat.mem.count > chat.call_count || main.sent.length === 0) {
-          main.sent = [];
-          main.queue.unshift({ q: { kind: "note", text: "", starter: "go-on", images: [] }, done: () => {} });
-        } else {
-          main.sent.forEach((s) => (s.taken = false));
-          main.wait.unshift(...main.sent.map((s) => s.m));
-        }
+        requeue(end.acted === true);
         return true;
       }
     }
@@ -1332,9 +1364,12 @@ namespace Chat {
       }
       return { text: why, fail: true };
     }
-    const note = them.temp !== 0
+    const parent = them.temp !== 0 && them.parent !== null && them.parent !== chat.id ? Team.get(them.parent) : null;
+    const note = them.temp !== 0 && them.parent === chat.id
       ? "Sent to " + them.name + " (" + them.id + "). It will report back when done."
-      : "Sent to " + them.name + " (" + them.id + "). It doesn't answer by itself: a reply comes only if it messages you.";
+      : parent !== null
+        ? "Sent to " + them.name + " (" + them.id + "). It reports back to " + parent.name + ", not you: a reply to you comes only if it messages you."
+        : "Sent to " + them.name + " (" + them.id + "). It doesn't answer by itself: a reply comes only if it messages you.";
     return { text: note, fail: false };
   }
 

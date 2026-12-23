@@ -23,7 +23,7 @@ export type Queued = { kind: Kind; text: string; from?: string };
 
 // hop and from: another agent's message, the hop it is on and whose it is;
 // origin: the chat its chain of messages started in
-export type Pending = Queued & { images: string[]; act?: string; hop?: number; origin?: string; lead?: number; cmds?: string[]; starter?: "go-on" | "restarted" };
+export type Pending = Queued & { images: string[]; act?: string; hop?: number; origin?: string; lead?: number; cmds?: string[]; starter?: "go-on" | "restarted" | "compacted" };
 
 type Of = { tool: string; apart: boolean };
 

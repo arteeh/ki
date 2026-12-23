@@ -31,7 +31,7 @@ export const CONTROL = 9999;
 const MIRROR = "/mirror";
 
 // the compactor's task, as Memory.ts words it, past its view
-const TASK = /^Compaction: (?:summarize (?:leaf|message) \d+ |merge lines \d+(?:\+\d+)? and \d+(?:\+\d+)?, )/m;
+const TASK = /^Compaction: (?:summarize leaf \d+ |merge lines \d+(?:\+\d+)? and \d+(?:\+\d+)?, )/m;
 
 const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 

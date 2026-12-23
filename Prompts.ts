@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as config from "./Config.ts";
 import COMPACT from "./prompts/compact.md" with { type: "text" };
+import COMPACTED from "./prompts/compacted.md" with { type: "text" };
 import CONTINUE from "./prompts/continue.md" with { type: "text" };
 import DEVICE from "./prompts/device.md" with { type: "text" };
 import DEVICE_SHELL from "./prompts/device-shell.md" with { type: "text" };
@@ -39,7 +40,7 @@ import YOU from "./prompts/you.md" with { type: "text" };
 // one prompt for both, a turn sometimes came back a summary), the parts
 // the system prompt is laid out with, and the fixed text of each turn's
 // and each compaction's request
-const BUILT = { compact: COMPACT, continue: CONTINUE, device: DEVICE, "device-shell": DEVICE_SHELL, devices: DEVICES, "devices-none": DEVICES_NONE, "go-on": GO_ON, handoff: HANDOFF, jobs: JOBS, leaf: LEAF, merge: MERGE, message: MESSAGE, "message-working": MESSAGE_WORKING, "not-summarized": NOT_SUMMARIZED, over: OVER, peers: PEERS, prompt: PROMPT, restarted: RESTARTED, senders: SENDERS, skills: SKILLS, "skill-used": SKILL_USED, talking: TALKING, team: TEAM, temp: TEMP, "tool-media": TOOL_MEDIA, "tool-media-next": TOOL_MEDIA_NEXT, turn: TURN, "view-media": VIEW_MEDIA, "view-media-omitted": VIEW_MEDIA_OMITTED, working: WORKING, you: YOU };
+const BUILT = { compact: COMPACT, compacted: COMPACTED, continue: CONTINUE, device: DEVICE, "device-shell": DEVICE_SHELL, devices: DEVICES, "devices-none": DEVICES_NONE, "go-on": GO_ON, handoff: HANDOFF, jobs: JOBS, leaf: LEAF, merge: MERGE, message: MESSAGE, "message-working": MESSAGE_WORKING, "not-summarized": NOT_SUMMARIZED, over: OVER, peers: PEERS, prompt: PROMPT, restarted: RESTARTED, senders: SENDERS, skills: SKILLS, "skill-used": SKILL_USED, talking: TALKING, team: TEAM, temp: TEMP, "tool-media": TOOL_MEDIA, "tool-media-next": TOOL_MEDIA_NEXT, turn: TURN, "view-media": VIEW_MEDIA, "view-media-omitted": VIEW_MEDIA_OMITTED, working: WORKING, you: YOU };
 
 export type Which = keyof typeof BUILT;
 
