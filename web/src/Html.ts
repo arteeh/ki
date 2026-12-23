@@ -222,7 +222,7 @@ function row_make(row: View.Row): string {
         const mate = TEAM.get(row.from);
         const gist = Md.md_flat(Call.report_read(row.text)?.text ?? row.text);
         const head = `<summary><span class="ic">${face_html(mate?.picture ?? "")}</span><b>${esc(mate?.name ?? row.who)}</b><span class="arg">${esc(gist)}</span></summary>`;
-        return `<details class="msg tool line${queued}"${at}>${head}<div class="full">${body}${pics}</div></details>`;
+        return `<details class="msg tool line agent${queued}"${at}>${head}<div class="full">${body}${pics}</div></details>`;
       }
       const open = `<div class="msg ${row.kind}${queued}"${at}${who}>`;
       const html = `${open}${fold}${pics}</div>`;

@@ -2411,7 +2411,7 @@ function lazy_open(el: HTMLDetailsElement): void {
 function attrs_set(was: Element, now: Element): void {
   const was_of = was.getAttribute("data-of");
   const now_of = now.getAttribute("data-of");
-  const promoted = was instanceof HTMLDetailsElement && was.matches("details.line") && was.open && was_of === null && now_of !== null;
+  const promoted = was instanceof HTMLDetailsElement && was.matches("details.line:not(.agent)") && was.open && was_of === null && now_of !== null;
   if (promoted) {
     OPENED.add(now_of);
     opened_keep();

@@ -110,7 +110,7 @@ body.tree header .brain { display: none; }
 
 #list { display: none; }
 body.list { height: var(--seen); min-height: 0; overflow: hidden; }
-body:is(.list, .wide) #list { display: flex; flex-direction: column; overflow: hidden; }
+body:is(.list, .wide) #list { display: flex; flex-direction: column; overflow: hidden; container-type: inline-size; }
 body.list #list { flex: 1; min-height: 0; }
 body.start.list #list { visibility: hidden; }
 body.list > :is(header, #log) { display: none; }
@@ -124,7 +124,7 @@ body.list > :is(header, #log) { display: none; }
 #list .rows.dragging { touch-action: none; }
 #list .rows-inner { position: relative; }
 #list .node { position: relative; }
-.mate { position: relative; display: flex; align-items: center; height: 60px; gap: 12px; padding: 0 10px; border-radius: 11px; color: inherit; text-decoration: none; cursor: pointer; transition: background-color .12s, box-shadow .14s, opacity .14s; }
+.mate { position: relative; display: flex; align-items: center; height: 60px; gap: 12px; padding: 0 10px; overflow: hidden; border-radius: 11px; color: inherit; text-decoration: none; cursor: pointer; transition: background-color .12s, box-shadow .14s, opacity .14s; }
 .mate[aria-current="page"] { background: var(--hover); }
 @media (hover: hover) {
   #list .rows:not(.dragging) .mate:hover { background: var(--block); }
@@ -147,9 +147,9 @@ body.list > :is(header, #log) { display: none; }
 .mate.d3 .pic { width: 22px; height: 22px; }
 .pic-wrap.busy::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; background: conic-gradient(from var(--turn), transparent 0 var(--tail), var(--mid) 100%); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); animation: orbit 3s var(--spin-delay, 0ms) infinite, breathe 3s ease-in-out var(--spin-delay, 0ms) infinite; pointer-events: none; }
 .mate.d2 .pic-wrap.busy::after, .mate.d3 .pic-wrap.busy::after { inset: -2.5px; -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.75px), #000 calc(100% - 1.25px)); mask: radial-gradient(farthest-side, transparent calc(100% - 1.75px), #000 calc(100% - 1.25px)); }
-.mate .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.mate .name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.mate .text b { min-width: 0; font-weight: 560; font-size: 15.5px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mate .text { flex: 1; min-width: 0; overflow: hidden; display: flex; flex-direction: column; gap: 1px; }
+.mate .name-row { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.mate .text b { flex: 0 1 auto; min-width: 0; font-weight: 560; font-size: 15.5px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .temp-pill { flex: none; font: 550 10.5px/1 var(--sans); color: var(--mid); background: var(--block); border: 1px solid var(--hair); border-radius: 999px; padding: 2px 6px 2.5px; }
 .mate.d2 .temp-pill, .mate.d3 .temp-pill { font-size: 9.5px; padding: 1.5px 5px 2px; }
 .mate[aria-current="page"] .temp-pill { background: color-mix(in srgb, var(--paper) 68%, transparent); border-color: var(--frame); }
@@ -179,6 +179,27 @@ body.list > :is(header, #log) { display: none; }
 .cluster.busy-inside .more-count.busy::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: conic-gradient(from var(--turn), transparent 0 var(--tail), var(--mid) 100%); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px)); mask: radial-gradient(farthest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px)); animation: orbit 3s var(--spin-delay, 0ms) infinite, breathe 3s ease-in-out var(--spin-delay, 0ms) infinite; }
 .chev { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .18s cubic-bezier(.2,.8,.2,1); }
 .cluster.open .chev { transform: rotate(90deg); }
+@container (max-width: 260px) {
+  #list .rows { --side-pad: 8px; }
+  #list .kids { margin-left: 14px; padding-left: 6px; }
+  #list .kids.d2 { margin-left: 12px; padding-left: 6px; }
+  #list .kids.d3 { margin-left: 10px; padding-left: 6px; }
+  #list .stem { left: -5px; }
+  .mate { padding: 0 7px; gap: 7px; }
+  .mate.d1 { gap: 7px; }
+  .mate.d2, .mate.d3 { padding: 0 6px; gap: 6px; }
+  .mate .name-row { gap: 4px; }
+  .mate .end { gap: 4px; }
+  .mate .pill { min-width: 18px; height: 18px; padding: 0 5px; font-size: 10.5px; line-height: 18px; }
+  .mate .cluster { height: 24px; gap: 3px; padding: 0 5px 0 4px; }
+  .mate .cluster.open { padding: 0 4px; }
+  .mate .chev { width: 12px; height: 12px; }
+  .mate .mini { width: 15px; height: 15px; }
+  .mate .cluster:not(.open) .mini:nth-child(n+2) { display: none; }
+  .mate.d2 .cluster:not(.open) .minis, .mate.d3 .cluster:not(.open) .minis { display: none; }
+  .mate .temp-pill { font-size: 9.5px; padding: 1.5px 5px 2px; }
+  .mate.d3 .temp-pill { font-size: 9px; padding: 1px 4px 1.5px; }
+}
 #list .node.is-dragging { opacity: .24; }
 #list .rows.spin-reset :is(.pic-wrap.busy, .mini.busy, .cluster.busy-inside .more-count.busy)::after { animation: none; }
 .mate.drop-into { background: var(--hover) !important; box-shadow: inset 0 0 0 2px var(--mid); }
@@ -261,8 +282,7 @@ body.list > :is(header, #log) { display: none; }
 .msg.tool.line .bad + .on { margin-left: 8px; }
 .msg.tool.line[open] { border-radius: 10px; background: var(--block); }
 .msg.tool.line[open] > summary { border-radius: 10px 10px 0 0; }
-.msg.tool.line.queued { border: 1.25px dotted var(--edge); border-radius: 10px; background: var(--block); overflow: hidden; }
-.msg.tool.line.queued > summary { border-radius: 0; }
+.msg.tool.line.queued { outline: 1.25px dotted var(--edge); outline-offset: -1.25px; border-radius: 10px; background: var(--block); }
 .msg.tool.line > .full { padding: 2px 12px 10px; overflow-wrap: anywhere; }
 .msg.tool.line > .full > :last-child { margin-bottom: 0; }
 .msg.tool.line > .full :not(pre) > code { background: var(--hover); }
