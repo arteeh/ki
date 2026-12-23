@@ -99,6 +99,7 @@ const TURNS = 50;
 // no word on a turn this long, while none of Ki's tools runs for it: it's
 // given up
 const IDLE = 1200e3;
+const INTERRUPT_WAIT = 10e3;
 
 const DEVICE = 15 * 60e3;
 
@@ -328,7 +329,7 @@ export namespace Codex {
           input = await Codex.input(whole, modalities, ask.model, signal, true);
           continue;
         }
-        if (got.out.cut === true) {
+        if (got.out.cut === true || got.drop === true) {
           drop_thread = true;
         }
         if (got.out.limit === undefined) {
@@ -538,7 +539,7 @@ export namespace Codex {
   // calls (Ki's, which it runs, and Codex's own, which it only shows). Only
   // the tools it was given run, for this turn only: one still running as
   // the turn ends is stopped, its result logged before the turn's end
-  export async function turn(app: App, thread: Thread, ask: Ask, tools: Tool[], input: UserInput[], emit: Emit, log: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void): Promise<{ turn: string; out: Out; replied: boolean }> {
+  export async function turn(app: App, thread: Thread, ask: Ask, tools: Tool[], input: UserInput[], emit: Emit, log: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void): Promise<{ turn: string; out: Out; replied: boolean; drop?: boolean }> {
     let done = (_: Turn | null) => {};
     const ended = new Promise<Turn | null>((ok) => (done = ok));
     const replies: string[] = [];
@@ -549,10 +550,27 @@ export namespace Codex {
     let pending = 0;
     let steering = false;
     let cut = false;
+    let compacted = false;
     let batch_done = false;
+    let interrupted = false;
+    let dirty = false;
     let idle: Timer | undefined;
-    const interrupt_now = () => app.call("turn/interrupt", { threadId: thread.id, turnId: id }).catch(() => {});
-    const interrupt = () => void interrupt_now();
+    let cut_timer: Timer | undefined;
+    const interrupt = () => {
+      if (interrupted || id === "") {
+        return;
+      }
+      interrupted = true;
+      clearTimeout(cut_timer);
+      cut_timer = setTimeout(() => {
+        dirty = true;
+        done(null);
+      }, INTERRUPT_WAIT);
+      void app.call("turn/interrupt", { threadId: thread.id, turnId: id }).catch(() => {
+        dirty = true;
+        done(null);
+      });
+    };
     const quiet = () => {
       clearTimeout(idle);
       idle = running.size === 0 ? setTimeout(() => done(null), IDLE) : undefined;
@@ -575,11 +593,21 @@ export namespace Codex {
         if (m.method === "error" && !(m.params as ErrorNotification).willRetry) {
           failed = (m.params as ErrorNotification).error.message;
         }
+        if (m.method === "item/started" && (m.params as ItemStartedNotification).item.type === "contextCompaction" && ask.cut !== undefined && !cut && !calls.signal.aborted && !signal.aborted) {
+          cut = true;
+          compacted = true;
+          batch_done = false;
+          interrupt();
+          return;
+        }
+        if (cut) {
+          return;
+        }
         if (m.method === "item/agentMessage/delta" || ((m.method === "item/started" || m.method === "item/completed") && (m.params as ItemStartedNotification).item.type !== "dynamicToolCall")) {
           batch_done = false;
         }
         Codex.heard(ask, m, emit, log, replies, fresh);
-        if (m.method === "thread/tokenUsage/updated" && batch_done && !cut && pending === 0 && !calls.signal.aborted && !signal.aborted && ask.cut?.() === true) {
+        if (m.method === "thread/tokenUsage/updated" && batch_done && !steering && !cut && pending === 0 && !calls.signal.aborted && !signal.aborted && ask.cut?.() === true) {
           cut = true;
           batch_done = false;
           interrupt();
@@ -675,44 +703,53 @@ export namespace Codex {
             if (!stop.aborted && !cut && pending === 0 && ask.cut?.() === true) {
               cut = true;
               batch_done = false;
-              await interrupt_now();
+              interrupt();
             } else if (!stop.aborted && !cut && pending === 0) {
               batch_done = true;
               if (!steering && ask.steer?.pending() === true) {
-              steering = true;
-              try {
-                while (!stop.aborted && pending === 0 && ask.steer.pending()) {
-                  const staged = AskAI.stage_steer(ask);
-                  if (staged === null) {
-                    break;
-                  }
-                  let committed = false;
-                  try {
-                    const steer = await Codex.input([{ text: staged.say.text, mark: false, imgs: staged.say.imgs, ...(staged.say.media === undefined ? {} : { media: staged.say.media }) }], modalities, ask.model, stop);
-                    if (stop.aborted || pending > 0 || steer.length === 0) {
+                steering = true;
+                try {
+                  while (!stop.aborted && !cut && pending === 0 && ask.cut?.() !== true && ask.steer.pending()) {
+                    const staged = AskAI.stage_steer(ask);
+                    if (staged === null) {
                       break;
                     }
-                    const steered_audio = has_audio(steer);
-                    await app.call("turn/steer", { threadId: thread.id, expectedTurnId: id, input: steer });
-                    if (steered_audio) {
-                      thread.had_audio = true;
-                    }
-                    await staged.commit();
-                    committed = true;
-                  } catch (err: unknown) {
-                    if (!stop.aborted) {
-                      console.error("openai-sub: turn/steer failed: " + err_why(err));
-                    }
-                    break;
-                  } finally {
-                    if (!committed) {
-                      staged.release();
+                    let committed = false;
+                    try {
+                      const steer = await Codex.input([{ text: staged.say.text, mark: false, imgs: staged.say.imgs, ...(staged.say.media === undefined ? {} : { media: staged.say.media }) }], modalities, ask.model, stop);
+                      if (stop.aborted || cut || pending > 0 || ask.cut?.() === true || steer.length === 0) {
+                        break;
+                      }
+                      const steered_audio = has_audio(steer);
+                      await new Promise<unknown>((ok, fail) => {
+                        const on_abort = () => fail(new Error("stopped"));
+                        stop.addEventListener("abort", on_abort, { once: true });
+                        app.call("turn/steer", { threadId: thread.id, expectedTurnId: id, input: steer }).then(ok, fail).finally(() => stop.removeEventListener("abort", on_abort));
+                      });
+                      if (steered_audio) {
+                        thread.had_audio = true;
+                      }
+                      await staged.commit();
+                      committed = true;
+                    } catch (err: unknown) {
+                      if (!stop.aborted) {
+                        console.error("openai-sub: turn/steer failed: " + err_why(err));
+                      }
+                      break;
+                    } finally {
+                      if (!committed) {
+                        staged.release();
+                      }
                     }
                   }
+                } finally {
+                  steering = false;
                 }
-              } finally {
-                steering = false;
-              }
+                if (!stop.aborted && !cut && batch_done && pending === 0 && ask.cut?.() === true) {
+                  cut = true;
+                  batch_done = false;
+                  interrupt();
+                }
               }
             }
             if (media_error !== null) {
@@ -763,16 +800,24 @@ export namespace Codex {
         interrupt();
       }
       const turn = await ended;
+      const cut_out = (): Out => (compacted && !acted.v ? { text: "The request was too long for the model.", why: "context compaction triggered", long: true } : { ok: true, cut: true });
       if (turn === null) {
         interrupt();
+        if (signal.aborted) {
+          return { turn: id, out: {}, replied: replies.length > 0, drop: true };
+        }
+        if (cut) {
+          return { turn: id, out: cut_out(), replied: replies.length > 0, drop: true };
+        }
         throw new Gone(DIED);
       }
-      const out = signal.aborted ? {} : cut && turn.status === "interrupted" ? { ok: true, cut: true } : Codex.outcome(ask, turn, replies, failed, reached);
-      return { turn: id, out, replied: replies.length > 0 };
+      const out = signal.aborted ? {} : cut && (turn.status === "interrupted" || turn.status === "completed") ? cut_out() : Codex.outcome(ask, turn, replies, failed, reached);
+      return { turn: id, out, replied: replies.length > 0, drop: dirty || cut };
     } finally {
       calls.abort();
       await Promise.allSettled(running);
       clearTimeout(idle);
+      clearTimeout(cut_timer);
       signal.removeEventListener("abort", interrupt);
       app.notes.delete(note);
       app.threads.delete(thread.id);
