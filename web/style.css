@@ -261,6 +261,8 @@ body.list > :is(header, #log) { display: none; }
 .msg.tool.line .bad + .on { margin-left: 8px; }
 .msg.tool.line[open] { border-radius: 10px; background: var(--block); }
 .msg.tool.line[open] > summary { border-radius: 10px 10px 0 0; }
+.msg.tool.line.queued { border: 1.25px dotted var(--edge); border-radius: 10px; background: var(--block); overflow: hidden; }
+.msg.tool.line.queued > summary { border-radius: 0; }
 .msg.tool.line > .full { padding: 2px 12px 10px; overflow-wrap: anywhere; }
 .msg.tool.line > .full > :last-child { margin-bottom: 0; }
 .msg.tool.line > .full :not(pre) > code { background: var(--hover); }

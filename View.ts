@@ -19,11 +19,11 @@ export type Stub = { name?: string; head?: string; device?: string; has_echo?: t
 
 export type Entry = { kind: Kind; text: string; echo?: string; date?: string; images?: string[]; media?: string[]; of?: string; tool?: string; from?: string; pages?: number; mind?: string; cmds?: string[]; stub?: Stub };
 
-export type Queued = { kind: Kind; text: string };
+export type Queued = { kind: Kind; text: string; from?: string };
 
 // hop and from: another agent's message, the hop it is on and whose it is;
 // origin: the chat its chain of messages started in
-export type Pending = Queued & { images: string[]; act?: string; hop?: number; from?: string; origin?: string; lead?: number; cmds?: string[]; starter?: "go-on" | "restarted" };
+export type Pending = Queued & { images: string[]; act?: string; hop?: number; origin?: string; lead?: number; cmds?: string[]; starter?: "go-on" | "restarted" };
 
 type Of = { tool: string; apart: boolean };
 
@@ -1368,9 +1368,9 @@ let WAITS = new Map<string, Row[]>();
 export function view_tail(v: View): Row[] {
   const was = WAITS;
   WAITS = new Map();
-  const waits = (kind: Kind, text: string, sent: boolean) => {
-    const key = kind + "\n" + String(sent) + "\n" + text;
-    const rows = WAITS.get(key) ?? was.get(key) ?? sent_rows(sent, entry_rows(null, kind, text));
+  const waits = (kind: Kind, text: string, sent: boolean, from?: string) => {
+    const key = kind + "\n" + String(sent) + "\n" + (from ?? "") + "\n" + text;
+    const rows = WAITS.get(key) ?? was.get(key) ?? sent_rows(sent, entry_rows(null, kind, text, [], undefined, from));
     WAITS.set(key, rows);
     return rows;
   };
@@ -1379,7 +1379,7 @@ export function view_tail(v: View): Row[] {
   const load = v.importing !== null ? [Cap(progress_show(v.importing))] : [];
   const said = !v.up ? v.out.flatMap((p) => (p.msg.agent === v.agent ? waits("user", p.said, false) : [])) : [];
   const kept = said.length > 0 ? [...said, Cap(UNSENT)] : [];
-  const queued = v.queue.flatMap((q) => waits(q.kind, q.text, true));
+  const queued = v.queue.flatMap((q) => waits(q.kind, q.text, true, q.from));
   const after = [...queued, ...kept, ...load];
   if (v.limit !== null) {
     return [...rows, ...limit_rows(v.limit), ...after];
