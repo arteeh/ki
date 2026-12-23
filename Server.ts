@@ -275,7 +275,8 @@ namespace Chat {
 
   // hello: the first agent of a new install, which says hello in its empty chat
   export function open(id: string, tools: Tools, hello = false, defer = false): Chat {
-    const mem = Memory.load(AGENTS + "/" + id, () => ({ chat: id, system: Prompts.prompt("compact"), searches: false, server: "" }), Owner.act_put);
+    const a_row = Team.get(id);
+    const mem = Memory.load(AGENTS + "/" + id, () => ({ chat: id, system: Prompts.prompt("compact"), searches: false, server: "" }), Owner.act_put, (a_row?.temp ?? 0) !== 0);
     const cut = mem.work;
     const main = Run.make<Pending, Msg>(id, {
       pick   : () => chat.pick,
@@ -302,7 +303,6 @@ namespace Chat {
       closing: false, reporting: false,
       talk_id: mem.talk !== null ? ++SEQ.n : 0, talk_was_id: mem.talk_was !== null ? ++SEQ.n : 0, turn_talk: null, turn_tail: false, tail_settle: false, cut: defer ? cut : null, resumed_turn: false,
     };
-    const a_row = Team.get(id);
     if ((a_row?.temp ?? 0) === 0 && (mem.report_to !== null || mem.report_pending !== null)) {
       mem.report_to = null;
       mem.report_from = mem.count;
@@ -873,6 +873,7 @@ namespace Chat {
       Chat.clear_report(chat);
       const latest = Team.get(chat.id) ?? agent;
       if (latest !== null && latest.temp !== 0 && latest.archived === 0) {
+        Memory.quiesce(chat.mem);
         Agy.drop_chat(chat.id);
         Chat.timers_abort(chat);
         const err = Team.archive(chat.id, true);
@@ -1033,7 +1034,7 @@ namespace Chat {
       }
       const upto = snap.talk === null ? from : snap.head !== null ? 0 : Math.min(from, snap.talk);
       chat.sums = { from: upto, total: (chat.sums?.total ?? 0) + Memory.unbuilt(mem, upto) };
-      if (chat.sums.total > 0) {
+      if (chat.sums.total > 0 || Memory.merging(mem)) {
         Chat.all(chat, Chat.state(chat));
       }
       const why = await Memory.settle(mem, upto, halt.signal);
@@ -2964,7 +2965,7 @@ namespace Chat {
     if (!chat.main.busy || chat.main.wait.length === 0) {
       return "";
     }
-    return chat.sums !== null && !Memory.built_to(chat.mem, chat.sums.from) ? SUMMARIES : "";
+    return chat.sums !== null && (!Memory.built_to(chat.mem, chat.sums.from) || Memory.merging(chat.mem)) ? SUMMARIES : "";
   }
 
   export function offer(chat: Chat): void {
@@ -4045,6 +4046,9 @@ namespace Main {
       return { error: err };
     }
     if (on) {
+      if ((Team.get(chat.id)?.temp ?? 0) !== 0) {
+        Memory.quiesce(chat.mem);
+      }
       Chat.timers_abort(chat);
       Agy.drop_chat(chat.id);
     } else if (chat.cut === null) {
