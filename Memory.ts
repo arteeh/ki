@@ -143,7 +143,9 @@ type Tree = {
   quiesces: number;
   lazy   : boolean;
   demand : number;
-  settlers: Map<() => void, number>;
+  settlers: Map<() => void, { need: number; cancel: () => void }>;
+  waking : boolean;
+  pumping: boolean;
   tail_at: number | null;
 };
 
@@ -202,7 +204,7 @@ export namespace Memory {
     const mem: Memory = {
       dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, draft: "", report_to: null, report_from: 0, report_hop: 0, report_origin: null, report_id: null, report_pending: null, dropped: [], queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: config.MEMORY_CONTEXT }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
-      leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null, burst: null, pauses: 0, quiesces: 0, lazy, demand: 0, settlers: new Map(), tail_at: null,
+      leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null, burst: null, pauses: 0, quiesces: 0, lazy, demand: 0, settlers: new Map(), waking: false, pumping: false, tail_at: null,
     };
     const saved = Memory.saved(dir);
     mem.pick = saved?.pick ?? null;
@@ -1567,31 +1569,56 @@ export namespace Memory {
     return side;
   }
 
+  export function wake(mem: Memory): void {
+    if (mem.waking || mem.wait.size === 0) {
+      return;
+    }
+    mem.waking = true;
+    queueMicrotask(() => {
+      mem.waking = false;
+      [...mem.wait].forEach((check) => check());
+    });
+  }
+
   export function pump(mem: Memory): void {
+    if (mem.done || mem.busy || mem.pumping) {
+      return;
+    }
+    mem.pumping = true;
     let stored = false;
-    while (!mem.done && !mem.busy) {
-      const one = Memory.next(mem);
-      if (one === null) {
-        mem.burst = null;
-        if (mem.lazy && mem.settlers.size === 0) {
-          mem.demand = 0;
+    try {
+      while (!mem.done && !mem.busy) {
+        const one = Memory.next(mem);
+        if (one === null) {
+          mem.burst = null;
+          if (mem.lazy && mem.settlers.size === 0) {
+            mem.demand = 0;
+          }
+          if (stored) {
+            Memory.fit(mem);
+          }
+          return;
         }
-        if (stored) {
-          Memory.fit(mem);
+        if (Memory.bytes(one.text) <= config.SUMMARY_BYTES) {
+          Memory.store(mem, one);
+          stored = true;
+        } else {
+          const upto = Math.min(Memory.ctx(one.l, one.i), Memory.first(mem, Memory.side(mem, one.l, one.i)));
+          mem.busy = true;
+          try {
+            if (stored || Memory.end(mem.seen) < upto) {
+              Memory.fit(mem, false, upto);
+            }
+            Memory.job(mem, one.l, one.i, one.text);
+          } catch (err) {
+            mem.busy = false;
+            throw err;
+          }
+          return;
         }
-        return;
       }
-      if (Memory.bytes(one.text) <= config.SUMMARY_BYTES) {
-        Memory.store(mem, one);
-        stored = true;
-      } else {
-        const upto = Math.min(Memory.ctx(one.l, one.i), Memory.first(mem, Memory.side(mem, one.l, one.i)));
-        if (stored || Memory.end(mem.seen) < upto) {
-          Memory.fit(mem, false, upto);
-        }
-        Memory.job(mem, one.l, one.i, one.text);
-        return;
-      }
+    } finally {
+      mem.pumping = false;
     }
   }
 
@@ -1651,12 +1678,12 @@ export namespace Memory {
       if (view !== null) {
         return view;
       }
+      if (lazy) {
+        continue;
+      }
       const seen = Memory.needed(mem, mem.seen, side, limit);
       if (seen !== null) {
         return seen;
-      }
-      if (lazy) {
-        continue;
       }
       const list: Array<Part & { text: string }> = [];
       for (let l = 1; l < mem.ready[side].length; l++) {
@@ -1689,9 +1716,12 @@ export namespace Memory {
     mem.quiesces += 1;
     if (mem.again !== null) {
       mem.again = null;
-      mem.wait.forEach((check) => check());
+      Memory.wake(mem);
     }
     mem.calls.forEach((sum, call) => sum.kind === "compactor" && call.stop());
+    for (const s of [...mem.settlers.values()]) {
+      s.cancel();
+    }
   }
 
   export function todo(mem: Memory, part: Part): Part[] {
@@ -1728,6 +1758,9 @@ export namespace Memory {
     mem.done = true;
     mem.burst = null;
     mem.calls.forEach((_, call) => call.stop());
+    for (const s of [...mem.settlers.values()]) {
+      s.cancel();
+    }
     mem.fds.forEach((fd) => fs.closeSync(fd));
     mem.fds.clear();
     Memory.cache_drop(mem.dir + "\0");
@@ -1833,7 +1866,7 @@ export namespace Memory {
     }
     if (own && again !== mem.again) {
       mem.again = again;
-      mem.wait.forEach((check) => check());
+      Memory.wake(mem);
     }
   }
 
@@ -1958,7 +1991,7 @@ export namespace Memory {
     if (changed) {
       Memory.save(mem);
     }
-    mem.wait.forEach((check) => check());
+    Memory.wake(mem);
   }
 
   export function reach(mem: Memory, view: View, end: number): void {
@@ -2064,75 +2097,109 @@ export namespace Memory {
       const need = Memory.leaf_at(mem, end);
       let done = false;
       let checking = false;
-      const finish = (why: string | null) => {
+      const finish = (why: string | null, from_quiesce = false) => {
         if (done) {
           return;
         }
         done = true;
         mem.wait.delete(check);
         mem.settlers.delete(check);
-        signal.removeEventListener("abort", check);
-        if (mem.lazy) {
-          if (signal.aborted) {
-            if (mem.settlers.size === 0) {
-              Memory.quiesce(mem);
-            } else {
-              mem.demand = Math.max(...mem.settlers.values());
-            }
-          } else if (mem.settlers.size === 0) {
-            mem.demand = 0;
+        signal.removeEventListener("abort", on_abort);
+        if (mem.lazy && !from_quiesce) {
+          if (mem.settlers.size === 0) {
+            Memory.quiesce(mem);
+          } else {
+            mem.demand = Math.max(...[...mem.settlers.values()].map((s) => s.need));
           }
         }
         resolve(why);
       };
+      const on_abort = () => finish("Stopped.");
       const check = () => {
         if (done || checking) {
           return;
         }
         checking = true;
         try {
-          if (signal.aborted) {
-            return finish("Stopped.");
-          }
-          if (!Memory.built_to(mem, end)) {
-            if (mem.hold[0] !== null) {
-              return finish(mem.hold[0]);
+          for (;;) {
+            if (signal.aborted || mem.done) {
+              return finish("Stopped.");
             }
-            return;
-          }
-          if (mem.talk === null && mem.talk_was === null && mem.tail_at === null) {
-            const limit = mem.lazy ? mem.demand : undefined;
-            while (mem.view.size > mem.view.high) {
-              if (Memory.needed(mem, mem.view, 0, limit) !== null) {
-                if (mem.hold[0] !== null) {
-                  return finish(mem.hold[0]);
-                }
-                Memory.pump(mem);
+            if (!Memory.built_to(mem, end)) {
+              if (mem.hold[0] !== null) {
+                return finish(mem.hold[0]);
+              }
+              if (mem.busy) {
                 return;
               }
-              const before = mem.view.parts.length;
-              Memory.fit(mem, true);
-              if (mem.view.parts.length >= before) {
-                break;
+              const before_first = Memory.first(mem);
+              Memory.pump(mem);
+              if (mem.done) {
+                return finish("Stopped.");
+              }
+              if (mem.hold[0] !== null) {
+                return finish(mem.hold[0]);
+              }
+              if (mem.busy) {
+                return;
+              }
+              if (Memory.first(mem) <= before_first) {
+                return;
+              }
+              continue;
+            }
+            if (mem.talk === null && mem.talk_was === null && mem.tail_at === null) {
+              const limit = mem.lazy ? mem.demand : undefined;
+              let progressed = false;
+              while (mem.view.size > mem.view.high) {
+                const need_part = Memory.needed(mem, mem.view, 0, limit);
+                if (need_part !== null) {
+                  if (mem.hold[0] !== null) {
+                    return finish(mem.hold[0]);
+                  }
+                  if (mem.busy) {
+                    return;
+                  }
+                  Memory.pump(mem);
+                  if (mem.done) {
+                    return finish("Stopped.");
+                  }
+                  if (mem.hold[0] !== null) {
+                    return finish(mem.hold[0]);
+                  }
+                  if (mem.busy) {
+                    return;
+                  }
+                  const after_part = Memory.needed(mem, mem.view, 0, limit);
+                  if (after_part !== null && after_part.l === need_part.l && after_part.i === need_part.i) {
+                    return;
+                  }
+                  progressed = true;
+                  continue;
+                }
+                const before = mem.view.parts.length;
+                Memory.fit(mem, true);
+                if (mem.view.parts.length >= before) {
+                  break;
+                }
+                progressed = true;
+              }
+              if (progressed) {
+                continue;
               }
             }
+            return finish(null);
           }
-          return finish(null);
         } finally {
           checking = false;
         }
       };
       mem.wait.add(check);
-      if (mem.lazy && need > 0) {
-        mem.settlers.set(check, need);
-        if (need > mem.demand) {
-          mem.demand = need;
-        }
+      mem.settlers.set(check, { need: mem.lazy ? need : 0, cancel: () => finish("Stopped.", true) });
+      if (mem.lazy && need > mem.demand) {
+        mem.demand = need;
       }
-      signal.addEventListener("abort", check);
-      if (mem.lazy && mem.demand > 0) {
-        Memory.pump(mem);
-      }
+      signal.addEventListener("abort", on_abort);
       check();
     });
   }
