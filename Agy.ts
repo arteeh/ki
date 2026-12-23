@@ -1538,6 +1538,7 @@ export namespace Agy {
     let timer: Timer | undefined;
     let why: "quiet" | "stop" | "steer" | "steer_abort" | "cut" | null = null;
     let closed = false;
+    let after_tool = false;
     let mcp_in_flight = 0;
     let mcp_returning = 0;
     const pending_steers: Array<{ say: Say; commit: () => Promise<void>; release: () => void }> = [];
@@ -1644,12 +1645,46 @@ export namespace Agy {
         }
         t.step_at = ask.context?.at() ?? t.step_at;
       };
+      const trigger_cut = () => {
+        if (s !== null) {
+          s.invalidated = true;
+        }
+        token.invalidated = true;
+        closed = true;
+        t.prompting = false;
+        if (s !== null) {
+          s.peer.notify("session/cancel", { sessionId: s.id });
+          void Agy.close(s);
+        }
+        halt("cut");
+      };
       const handle_update = (m: Msg) => {
         if (closed || why !== null || signal.aborted) {
           return;
         }
         const u = get(m.params, "update");
         const kind = get(u, "sessionUpdate");
+        const boundary = kind === "usage_update" || kind === "agent_thought_chunk" || kind === "agent_message_chunk";
+        if (kind === "tool_call") {
+          after_tool = false;
+        }
+        if (boundary && after_tool && t.tools.size === 0 && mcp_in_flight === 0) {
+          if (kind === "usage_update") {
+            Agy.update(t, m);
+            if (!closed && why === null && !signal.aborted && ask.cut?.() === true) {
+              trigger_cut();
+              return;
+            }
+            arm(IDLE);
+            return;
+          }
+          if (ask.cut?.() === true) {
+            trigger_cut();
+            return;
+          }
+          after_tool = false;
+        }
+        const had_tools = t.tools.size > 0;
         if (kind === "tool_call_update") {
           const cid = text_of(get(u, "toolCallId"));
           const status = get(u, "status");
@@ -1658,19 +1693,8 @@ export namespace Agy {
           }
         }
         Agy.update(t, m);
-        if (kind === "tool_call_update" && t.tools.size === 0 && mcp_in_flight === 0 && !closed && why === null && !signal.aborted && ask.cut?.() === true) {
-          if (s !== null) {
-            s.invalidated = true;
-          }
-          token.invalidated = true;
-          closed = true;
-          t.prompting = false;
-          if (s !== null) {
-            s.peer.notify("session/cancel", { sessionId: s.id });
-            void Agy.close(s);
-          }
-          halt("cut");
-          return;
+        if (kind === "tool_call_update" && had_tools && t.tools.size === 0) {
+          after_tool = true;
         }
         arm(IDLE);
       };
@@ -2043,11 +2067,6 @@ export namespace Agy {
           }
         }
         return { ok: true, text: t.replies.join("\n\n") };
-      }
-      if (stopped === "cancelled" && why === "cut") {
-        Agy.flush_mind(t);
-        Agy.flush(t);
-        return { ok: true, cut: true };
       }
       return stopped === "cancelled" && (why === "stop" || signal.aborted) ? {} : { text: "Antigravity CLI stopped: " + text_of(stopped, "no reason given"), why: "stopReason " + text_of(stopped), stop: "down" };
     } catch (err) {
