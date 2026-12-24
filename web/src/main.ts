@@ -23,7 +23,10 @@ type Read = { sessions: Import.Session[]; moved: number };
 type Push = { reg: ServiceWorkerRegistration; key: string };
 type Bell = { state: Html.Notify; push: Push | null };
 
-type Back = { at: { a: number; top: number } | null; y: number | null; away: { y: number; end: boolean; chat: string } | null; caret: [number, number]; focus: boolean };
+type Away = { a: number | null; top: number; y: number; h: number; end: boolean; chat: string };
+type Toggle = { details: HTMLDetailsElement; of: string | null; top: number; at: number };
+type Opened = { of: string; top: number };
+type Back = { at: { a: number; top: number } | null; y: number | null; away: Away | null; caret: [number, number]; focus: boolean };
 
 const DESK = matchMedia("(hover: hover)");
 // the kind of pointer that pressed last
@@ -98,6 +101,7 @@ const TREE = "/tree";
 const v = View.view_new(AGENT.exec(location.pathname)?.[1] ?? (location.pathname === TREE ? new URLSearchParams(location.search).get("a") : null) ?? localStorage.getItem(LAST) ?? FIRST);
 
 const LOG = $("#log");
+const FLOW_EL = $("#log > .flow");
 const ROWS_EL = $("#log .rows");
 const TAIL_EL = $("#log .tail");
 
@@ -240,16 +244,19 @@ function draft_from_server(agent: string, text: string, rev: number, by?: string
 }
 
 const NATIVE_ANCHOR = CSS.supports("overflow-anchor", "auto");
+const FLOW_TOP = 24;
 
 const SCROLL = {
   end   : true,
   stick : true,
   jump  : false,
   y     : 0,
+  pad   : 0,
   still : false,
   fold  : null as string | null,
-  opened: null as string | null,
-  away  : null as Back["away"],
+  toggle: null as Toggle | null,
+  opened: null as Opened | null,
+  away  : null as Away | null,
   at    : null as Spot | null,
   wide  : innerWidth,
   rows_h: 0,
@@ -903,6 +910,7 @@ function chat(): void {
     KEYBOARD.over = KEYS.overlaysContent ? KEYS.boundingRect.height : 0;
     fit();
   });
+  end_set(SCROLL.end);
   LOG.onscroll = () => {
     if (LOG.hidden) {
       return;
@@ -910,19 +918,20 @@ function chat(): void {
     if (!NATIVE_ANCHOR && (ROWS_EL.offsetHeight !== SCROLL.rows_h || TAIL_EL.offsetHeight !== SCROLL.tail_h)) {
       anchor_keep(false);
     }
-    if (Math.abs(LOG.scrollTop - SCROLL.y) >= 1) {
+    const scrolled = Math.abs(LOG.scrollTop - SCROLL.y) >= 1;
+    if (scrolled) {
       SCROLL.fold = null;
       SCROLL.opened = null;
     }
     if (at_end()) {
-      SCROLL.end = true;
+      end_set(true);
     } else if (LOG.scrollTop < SCROLL.y) {
-      SCROLL.end = false;
+      end_set(false);
     }
     SCROLL.y = LOG.scrollTop;
     if (SCROLL.end) {
       SCROLL.at = null;
-    } else {
+    } else if (scrolled || SCROLL.at === null || !SCROLL.at.el.isConnected) {
       spot_track();
     }
     mine_show();
@@ -930,42 +939,72 @@ function chat(): void {
   $(".mine").onclick = mine;
   $(".down").onclick = down;
   const keep = new ResizeObserver(() => {
+    flow_snap();
     pick_place();
     anchor_keep(true);
   });
   keep.observe(LOG);
+  keep.observe(FLOW_EL);
   keep.observe(ROWS_EL);
   keep.observe(TAIL_EL);
   keep.observe($("footer"), { box: "border-box" });
-  $("#log").addEventListener("toggle", (ev) => {
-    if (ev.target instanceof HTMLDetailsElement && ev.target.matches(".line")) {
-      SCROLL.still = true;
-      const of = ev.target.dataset.of;
-      if (ev.target.open) {
-        if (ev.target.dataset.stub !== undefined) {
-          SCROLL.opened = of ?? null;
-          stub_fill(ev.target);
-        } else {
-          lazy_open(ev.target);
+  const record_toggle = (target: EventTarget | null) => {
+    if (!(target instanceof Element) || target.closest("a, button") !== null) {
+      return;
+    }
+    const sum = target.closest<HTMLElement>("details.line > summary");
+    const details = sum?.parentElement;
+    if (sum === null || !(details instanceof HTMLDetailsElement)) {
+      return;
+    }
+    SCROLL.toggle = { details, of: details.dataset.of ?? null, top: sum.getBoundingClientRect().top, at: performance.now() };
+  };
+  LOG.addEventListener("click", (ev) => record_toggle(ev.target), true);
+  LOG.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      record_toggle(ev.target);
+    }
+  }, true);
+  LOG.addEventListener("toggle", (ev) => {
+    if (!(ev.target instanceof HTMLDetailsElement) || !ev.target.matches(".line")) {
+      return;
+    }
+    const details = ev.target;
+    const of = details.dataset.of;
+    const toggle = SCROLL.toggle;
+    const user = toggle !== null && performance.now() - toggle.at < 500 && (toggle.details === details || (of !== undefined && toggle.of === of));
+    if (!user) {
+      return;
+    }
+    const want_top = toggle.top;
+    SCROLL.toggle = null;
+    SCROLL.still = true;
+    if (details.open) {
+      if (details.dataset.stub !== undefined) {
+        if (of !== undefined) {
+          SCROLL.opened = { of, top: want_top };
         }
+        stub_fill(details);
       } else {
-        if (SCROLL.opened === of) {
-          SCROLL.opened = null;
-        }
-        if (ev.target.dataset.stub !== undefined) {
-          ev.target.querySelector(":scope > .full")?.remove();
-        }
+        lazy_open(details);
       }
-      if (of !== undefined && ev.target.open) {
+    } else {
+      if (SCROLL.opened?.of === of) {
+        SCROLL.opened = null;
+      }
+      if (details.dataset.stub !== undefined) {
+        details.querySelector(":scope > .full")?.remove();
+      }
+    }
+    if (of !== undefined) {
+      if (details.open) {
         OPENED.add(of);
-      } else if (of !== undefined) {
+      } else {
         OPENED.delete(of);
       }
       opened_keep();
-      if (ev.target.open) {
-        keep_summary_in_view(ev.target);
-      }
     }
+    hold_summary(details, want_top);
   }, true);
   addEventListener("resize", resized);
   ListTree.list_init($("#list .rows"), async (id, parent, index) => {
@@ -1234,8 +1273,10 @@ function act(a: View.Act): void {
   const agent = v.agent;
   const said = a.$ === "Send" ? a.text.trim() : "";
   if (a.$ === "Send") {
-    SCROLL.end = true;
+    end_set(true);
     SCROLL.jump = true;
+    SCROLL.opened = null;
+    SCROLL.toggle = null;
   }
   if (a.$ === "Open") {
     SCROLL.fold = v.kids.has(a.ref) ? null : a.ref;
@@ -1525,25 +1566,55 @@ function anchor_keep(from_ro: boolean): void {
   if (Math.abs(delta) >= 0.5) {
     const before = LOG.scrollTop;
     LOG.scrollTop += delta;
-    SCROLL.y += LOG.scrollTop - before;
+    SCROLL.y = NATIVE_ANCHOR ? LOG.scrollTop : SCROLL.y + (LOG.scrollTop - before);
   } else if (NATIVE_ANCHOR && LOG.scrollTop !== SCROLL.y) {
     SCROLL.y = LOG.scrollTop;
   }
 }
 
-function keep_summary_in_view(details: HTMLDetailsElement): void {
+function end_set(on: boolean): void {
+  SCROLL.end = on;
+  LOG.classList.toggle("follow", on);
+  if (on) {
+    flow_snap();
+  }
+}
+
+function flow_snap(): void {
+  if (LOG.hidden || !SCROLL.end) {
+    return;
+  }
+  const total = FLOW_EL.getBoundingClientRect().height;
+  if (Math.abs(total - Math.round(total)) < 1 / 128) {
+    return;
+  }
+  const raw = total - SCROLL.pad;
+  const frac = raw - Math.floor(raw);
+  const pad = frac < 1 / 128 ? 0 : Math.ceil(raw) - raw;
+  if (Math.abs(pad - SCROLL.pad) >= 1 / 128) {
+    SCROLL.pad = pad;
+    FLOW_EL.style.paddingTop = (FLOW_TOP + pad) + "px";
+  }
+}
+
+function hold_summary(details: HTMLDetailsElement, want_top: number): void {
   const sum = details.querySelector<HTMLElement>(":scope > summary");
   if (sum === null) {
     return;
   }
-  const top = sum.getBoundingClientRect().top;
-  const edge = LOG.getBoundingClientRect().top + 12;
-  if (top < edge) {
-    LOG.scrollTop += top - edge;
-    SCROLL.y = LOG.scrollTop;
-    SCROLL.end = at_end();
-    spot_sync();
+  flow_snap();
+  const rect = LOG.getBoundingClientRect();
+  const min_top = rect.top + 12;
+  const max_top = Math.max(min_top, rect.bottom - sum.getBoundingClientRect().height - 12);
+  const target = Math.max(min_top, Math.min(max_top, want_top));
+  const delta = sum.getBoundingClientRect().top - target;
+  if (Math.abs(delta) >= 0.5) {
+    LOG.scrollTop += delta;
   }
+  SCROLL.y = LOG.scrollTop;
+  end_set(at_end());
+  spot_sync();
+  mine_show();
 }
 
 function spot_sync(): void {
@@ -2547,7 +2618,7 @@ function paint(): void {
     anchor_keep(false);
   }
   const follow = SCROLL.stick && SCROLL.end;
-  const at = P.rows && !follow ? anchor() : null;
+  const at = !follow && (P.rows || !NATIVE_ANCHOR) ? anchor() : null;
   const shown = shown_key();
   P.frame = 0;
   SCROLL.stick = true;
@@ -2557,6 +2628,7 @@ function paint(): void {
   if (names_changed || dims_changed) {
     P.rows = true;
   }
+  const rows_redrawn = P.rows;
   // another chat's or page's rows are no row of this one's
   const spares = P.drawn === shown ? [...TAIL_EL.children] : null;
   if (P.rows) {
@@ -2568,6 +2640,7 @@ function paint(): void {
   markup(TAIL_EL, View.view_tail(v).map(Html.row_html), spares === null ? null : []);
   Box.box_sizes(TAIL_EL);
   $("#log").classList.toggle("still", v.on !== v.agent);
+  flow_snap();
   models();
   pick_place();
   try {
@@ -2577,14 +2650,16 @@ function paint(): void {
       LOG.scrollTop += back.getBoundingClientRect().top - RENEW.back.top;
       SCROLL.y = LOG.scrollTop;
       RENEW.back = null;
-      SCROLL.end = at_end();
+      end_set(at_end());
       return;
     }
     if (shown !== P.shown) {
       P.shown = shown;
-      SCROLL.end = true;
+      end_set(true);
       SCROLL.jump = false;
+      SCROLL.fold = null;
       SCROLL.opened = null;
+      SCROLL.toggle = null;
       to_end();
       return;
     }
@@ -2596,19 +2671,31 @@ function paint(): void {
       }
     }
     if (SCROLL.opened !== null) {
-      const opened = document.querySelector<HTMLDetailsElement>(`#log details.line[open][data-of="${CSS.escape(SCROLL.opened)}"]`);
+      const opened = document.querySelector<HTMLDetailsElement>(`#log details.line[open][data-of="${CSS.escape(SCROLL.opened.of)}"]`);
       if (opened === null) {
         SCROLL.opened = null;
       } else if (opened.dataset.stub === undefined) {
+        const want_top = SCROLL.opened.top;
         SCROLL.opened = null;
-        keep_summary_in_view(opened);
-        if (!SCROLL.end) {
-          return;
-        }
+        hold_summary(opened, want_top);
+        return;
       }
     }
     if (follow) {
       return;
+    }
+    if (!rows_redrawn && !NATIVE_ANCHOR && SCROLL.at !== null && SCROLL.at.el.isConnected) {
+      const rect = LOG.getBoundingClientRect();
+      const box = SCROLL.at.el.getBoundingClientRect();
+      if (box.height > 0) {
+        const delta = box.top + SCROLL.at.offset - (rect.top + rect.height / 2);
+        if (Math.abs(delta) >= 0.5) {
+          LOG.scrollTop += delta;
+          SCROLL.y = LOG.scrollTop;
+        }
+        end_set(at_end());
+        return;
+      }
     }
     if (at === null) {
       return;
@@ -2623,10 +2710,15 @@ function paint(): void {
         LOG.scrollTop += delta;
         SCROLL.y = LOG.scrollTop;
       }
-      SCROLL.end = at_end();
+      end_set(at_end());
     }
   } finally {
-    spot_sync();
+    if (rows_redrawn || SCROLL.end || SCROLL.at === null || !SCROLL.at.el.isConnected) {
+      spot_sync();
+    } else {
+      SCROLL.rows_h = ROWS_EL.offsetHeight;
+      SCROLL.tail_h = TAIL_EL.offsetHeight;
+    }
   }
 }
 
@@ -2728,7 +2820,10 @@ function mine(): void {
   const rows = [...document.querySelectorAll<HTMLElement>("#log .msg.user")];
   const el = rows.findLast(mine_above);
   if (el !== undefined) {
-    SCROLL.end = false;
+    SCROLL.fold = null;
+    SCROLL.opened = null;
+    SCROLL.toggle = null;
+    end_set(false);
     el.scrollIntoView();
     SCROLL.y = LOG.scrollTop;
     spot_sync();
@@ -2744,8 +2839,10 @@ function mine_show(): void {
 
 function down(): void {
   SCROLL.fold = null;
+  SCROLL.opened = null;
+  SCROLL.toggle = null;
   to_end();
-  SCROLL.end = true;
+  end_set(true);
   mine_show();
 }
 
@@ -3007,9 +3104,10 @@ function composer_switch(from: string, to: string): void {
   }
   const next_draft = DRAFT.dirty.get(to) ?? (to === v.agent && v.held === to ? v.draft : v.kept.get(to)?.draft) ?? sessionStorage.getItem(kept("draft." + to)) ?? "";
   Box.box_set(next_draft, true);
-  SCROLL.end = true;
+  end_set(true);
   SCROLL.fold = null;
   SCROLL.opened = null;
+  SCROLL.toggle = null;
   P.rows = true;
 }
 
@@ -3057,7 +3155,15 @@ function route(): void {
   // the chat left, as it was: read before chat_to() sets the next chat to
   // open at its end, and before hiding #log resets its scroll position
   if (!chat && left && SCROLL.away === null) {
-    SCROLL.away = { y: LOG.scrollTop, end: SCROLL.end, chat: shown_key() };
+    const at = SCROLL.end ? null : anchor();
+    SCROLL.away = {
+      a   : at === null ? null : at.a,
+      top : at === null ? 0 : at.top,
+      y   : LOG.scrollTop,
+      h   : LOG.scrollHeight,
+      end : SCROLL.end,
+      chat: shown_key(),
+    };
   }
   const agent = AGENT.exec(p)?.[1] ?? (tree ? new URLSearchParams(location.search).get("a") ?? home() : p === "/" ? home() : v.agent);
   // the chat left, none at the start, is kept as it was last seen
@@ -3118,17 +3224,26 @@ function route(): void {
     P.shown = shown_key();
   }
   if (chat && SCROLL.away !== null) {
-    SCROLL.end = SCROLL.away.end;
+    const away = SCROLL.away;
+    SCROLL.away = null;
+    end_set(away.end);
     P.rows = true;
     paint();
-    if (SCROLL.end) {
+    if (away.end) {
       to_end();
     } else {
-      LOG.scrollTop = SCROLL.away.y;
+      const row = away.a === null ? null : document.querySelector<HTMLElement>(`#log [data-a="${away.a}"]`);
+      if (row !== null) {
+        LOG.scrollTop += row.getBoundingClientRect().top - away.top;
+      } else {
+        const old_h = typeof away.h === "number" ? away.h : LOG.scrollHeight;
+        LOG.scrollTop = away.y - (LOG.scrollHeight - old_h);
+      }
+      end_set(at_end());
     }
     SCROLL.y = LOG.scrollTop;
-    SCROLL.away = null;
     spot_sync();
+    mine_show();
   }
   const edit = FORM.exec(p)?.[2];
   $("header .title").textContent = !page ? "" : !form ? "Settings" : edit === undefined ? "New agent" : v.team.find((m) => m.id === edit)?.name ?? "";

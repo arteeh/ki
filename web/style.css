@@ -58,7 +58,7 @@ html { color-scheme: light dark; -webkit-text-size-adjust: 100%; scrollbar-gutte
 html:has(> body.chat) { overflow: hidden; scrollbar-gutter: auto; overscroll-behavior-y: contain; }
 :is(button, header, #list, #pick, .choices, .chip, .mate) { -webkit-user-select: none; user-select: none; }
 [data-go] { -webkit-touch-callout: none; }
-body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; overflow-x: clip; background: var(--paper); color: var(--ink); font: 16px/25px var(--sans); -webkit-font-smoothing: antialiased; }
+body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; overflow-x: clip; background: var(--paper); color: var(--ink); font: 16px/1.5625 var(--sans); -webkit-font-smoothing: antialiased; }
 /* the screen's height above the keyboard, whose height over the chat
    keyboard() sets (#226) */
 body { --keys: 0px; --seen: calc(100dvh - var(--keys)); }
@@ -467,6 +467,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 @media not (pointer: fine) { #import .desk { display: none; } }
 
 #log { flex: 1; min-height: 0; display: flex; flex-direction: column-reverse; overflow-y: auto; overflow-x: clip; overflow-anchor: auto; scrollbar-gutter: stable both-edges; padding: 0; }
+#log.follow { overflow-anchor: none; }
 #log > .flow { flex-shrink: 0; width: min(var(--col), 100% - 40px); margin: 0 auto auto; padding: 24px 0 12px; }
 #log .flow > * > * { margin-block: 14px; }
 .cap { font: italic 14.5px var(--serif); color: var(--mid); }
@@ -497,13 +498,13 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .msg .table { max-width: 100%; overflow-x: auto; }
 .msg table { border-collapse: collapse; font: 15px/1.45 var(--sans); overflow-wrap: normal; }
 .msg td, .msg th { text-align: left; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--hair); }
-.msg.user { margin-left: auto; width: fit-content; max-width: min(600px, 100% - 48px); padding: 10px 17px; border: 1.25px solid var(--edge); border-radius: 20px 20px 6px 20px; font: 16px/1.55 var(--sans); }
+.msg.user { margin-left: auto; width: fit-content; max-width: min(600px, 100% - 48px); padding: 10px 17px; border: 1.25px solid var(--edge); border-radius: 20px 20px 6px 20px; font: 16px/1.5625 var(--sans); }
 .msg.user { scroll-margin-top: 66px; }
-.msg.work { padding: 14px 20px; border: 1.25px solid var(--edge); border-radius: 14px; font: 16px/1.55 var(--sans); }
+.msg.work { padding: 14px 20px; border: 1.25px solid var(--edge); border-radius: 14px; font: 16px/1.5625 var(--sans); }
 .msg.queued { border-style: dotted; }
 .msg.work::before { content: attr(data-who); position: absolute; left: 14px; top: -.75em; padding: 0 6px; background: var(--paper); font: 600 12px/1.5 var(--sans); color: var(--mid); }
 .msg.note { color: var(--mid); }
-.msg.reply { font: 16px/1.55 var(--sans); }
+.msg.reply { font: 16px/1.5625 var(--sans); }
 .msg.user p, .msg.work p, .msg.echo p { white-space: pre-wrap; }
 .msg.tool, .msg.echo { font: var(--line) var(--mono); }
 .msg.tool { padding: 9px 14px; background: var(--block); border-radius: 10px; }
