@@ -239,12 +239,16 @@ function draft_from_server(agent: string, text: string, rev: number, by?: string
   draft_apply_box(agent, text, caret);
 }
 
+const NATIVE_ANCHOR = CSS.supports("overflow-anchor", "auto");
+
 const SCROLL = {
   end   : true,
   stick : true,
+  jump  : false,
   y     : 0,
   still : false,
   fold  : null as string | null,
+  opened: null as string | null,
   away  : null as Back["away"],
   at    : null as Spot | null,
   wide  : innerWidth,
@@ -901,11 +905,12 @@ function chat(): void {
     if (LOG.hidden) {
       return;
     }
-    if (ROWS_EL.offsetHeight !== SCROLL.rows_h || TAIL_EL.offsetHeight !== SCROLL.tail_h) {
+    if (!NATIVE_ANCHOR && (ROWS_EL.offsetHeight !== SCROLL.rows_h || TAIL_EL.offsetHeight !== SCROLL.tail_h)) {
       anchor_keep(false);
     }
     if (Math.abs(LOG.scrollTop - SCROLL.y) >= 1) {
       SCROLL.fold = null;
+      SCROLL.opened = null;
     }
     if (at_end()) {
       SCROLL.end = true;
@@ -930,26 +935,34 @@ function chat(): void {
   keep.observe(ROWS_EL);
   keep.observe(TAIL_EL);
   keep.observe($("footer"), { box: "border-box" });
-  // a tool line opened at the chat's end grows down, its line staying put
   $("#log").addEventListener("toggle", (ev) => {
     if (ev.target instanceof HTMLDetailsElement && ev.target.matches(".line")) {
       SCROLL.still = true;
+      const of = ev.target.dataset.of;
       if (ev.target.open) {
         if (ev.target.dataset.stub !== undefined) {
+          SCROLL.opened = of ?? null;
           stub_fill(ev.target);
         } else {
           lazy_open(ev.target);
         }
-      } else if (ev.target.dataset.stub !== undefined) {
-        ev.target.querySelector(":scope > .full")?.remove();
+      } else {
+        if (SCROLL.opened === of) {
+          SCROLL.opened = null;
+        }
+        if (ev.target.dataset.stub !== undefined) {
+          ev.target.querySelector(":scope > .full")?.remove();
+        }
       }
-      const of = ev.target.dataset.of;
       if (of !== undefined && ev.target.open) {
         OPENED.add(of);
       } else if (of !== undefined) {
         OPENED.delete(of);
       }
       opened_keep();
+      if (ev.target.open) {
+        keep_summary_in_view(ev.target);
+      }
     }
   }, true);
   addEventListener("resize", resized);
@@ -1218,7 +1231,10 @@ function upload_answer(xhr: XMLHttpRequest): { url: string; w?: number; h?: numb
 function act(a: View.Act): void {
   const agent = v.agent;
   const said = a.$ === "Send" ? a.text.trim() : "";
-  SCROLL.end = SCROLL.end || a.$ === "Send";
+  if (a.$ === "Send") {
+    SCROLL.end = true;
+    SCROLL.jump = true;
+  }
   if (a.$ === "Open") {
     SCROLL.fold = v.kids.has(a.ref) ? null : a.ref;
   } else if (a.$ === "Send" || a.$ === "Shut") {
@@ -1486,9 +1502,6 @@ function anchor_keep(from_ro: boolean): void {
     return;
   }
   if (SCROLL.end) {
-    if (from_ro) {
-      to_end();
-    }
     return;
   }
   if (!grew || innerWidth !== SCROLL.wide) {
@@ -1506,11 +1519,28 @@ function anchor_keep(from_ro: boolean): void {
     SCROLL.at = spot(mid);
     return;
   }
-  const delta = box.top + at.offset - mid + (LOG.scrollTop - SCROLL.y);
+  const delta = NATIVE_ANCHOR ? box.top + at.offset - mid : box.top + at.offset - mid + (LOG.scrollTop - SCROLL.y);
   if (Math.abs(delta) >= 0.5) {
     const before = LOG.scrollTop;
     LOG.scrollTop += delta;
     SCROLL.y += LOG.scrollTop - before;
+  } else if (NATIVE_ANCHOR && LOG.scrollTop !== SCROLL.y) {
+    SCROLL.y = LOG.scrollTop;
+  }
+}
+
+function keep_summary_in_view(details: HTMLDetailsElement): void {
+  const sum = details.querySelector<HTMLElement>(":scope > summary");
+  if (sum === null) {
+    return;
+  }
+  const top = sum.getBoundingClientRect().top;
+  const edge = LOG.getBoundingClientRect().top + 12;
+  if (top < edge) {
+    LOG.scrollTop += top - edge;
+    SCROLL.y = LOG.scrollTop;
+    SCROLL.end = at_end();
+    spot_sync();
   }
 }
 
@@ -1520,9 +1550,8 @@ function spot_sync(): void {
   SCROLL.at = SCROLL.end || LOG.hidden ? null : spot();
 }
 
-// a narrower window wraps the text above into more lines, and the chat
-// keeps scrollTop (#log has overflow-anchor: none), so the reader's spot
-// shifts (#127); at the end, keep sticks to it
+// a narrower window wraps text into more lines; hold the reader's fractional
+// spot steady when scrolled up (#127)
 function resized(): void {
   const at = SCROLL.at;
   const turned = innerWidth !== SCROLL.wide;
@@ -2552,11 +2581,31 @@ function paint(): void {
     if (shown !== P.shown) {
       P.shown = shown;
       SCROLL.end = true;
+      SCROLL.jump = false;
+      SCROLL.opened = null;
       to_end();
       return;
     }
+    if (SCROLL.jump) {
+      SCROLL.jump = false;
+      if (follow) {
+        to_end();
+        return;
+      }
+    }
+    if (SCROLL.opened !== null) {
+      const opened = document.querySelector<HTMLDetailsElement>(`#log details.line[open][data-of="${CSS.escape(SCROLL.opened)}"]`);
+      if (opened === null) {
+        SCROLL.opened = null;
+      } else if (opened.dataset.stub === undefined) {
+        SCROLL.opened = null;
+        keep_summary_in_view(opened);
+        if (!SCROLL.end) {
+          return;
+        }
+      }
+    }
     if (follow) {
-      to_end();
       return;
     }
     if (at === null) {
@@ -2567,8 +2616,11 @@ function paint(): void {
     const rows = [...document.querySelectorAll<HTMLElement>("#log [data-a]")];
     const el = held ?? rows.filter((r) => Number(r.dataset.a) <= at.a).pop();
     if (el !== undefined) {
-      LOG.scrollTop += el.getBoundingClientRect().top - top;
-      SCROLL.y = LOG.scrollTop;
+      const delta = el.getBoundingClientRect().top - top;
+      if (Math.abs(delta) >= 0.5) {
+        LOG.scrollTop += delta;
+        SCROLL.y = LOG.scrollTop;
+      }
       SCROLL.end = at_end();
     }
   } finally {
@@ -2581,11 +2633,11 @@ function shown_key(): string {
 }
 
 function at_end(): boolean {
-  return LOG.clientHeight + LOG.scrollTop >= LOG.scrollHeight - 2;
+  return LOG.scrollTop >= -2;
 }
 
 function to_end(): void {
-  LOG.scrollTop = LOG.scrollHeight;
+  LOG.scrollTop = 0;
   SCROLL.y = LOG.scrollTop;
 }
 
@@ -2955,6 +3007,7 @@ function composer_switch(from: string, to: string): void {
   Box.box_set(next_draft, true);
   SCROLL.end = true;
   SCROLL.fold = null;
+  SCROLL.opened = null;
   P.rows = true;
 }
 
