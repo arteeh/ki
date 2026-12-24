@@ -150,8 +150,9 @@ body.list > :is(header, #log) { display: none; }
 .mate .text { flex: 1; min-width: 0; overflow: hidden; display: flex; flex-direction: column; gap: 1px; }
 .mate .name-row { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .mate .text b { flex: 0 1 auto; min-width: 0; font-weight: 560; font-size: 15.5px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.temp-pill { flex: none; font: 550 10.5px/1 var(--sans); color: var(--mid); background: var(--block); border: 1px solid var(--hair); border-radius: 999px; padding: 2px 6px 2.5px; }
-.mate.d2 .temp-pill, .mate.d3 .temp-pill { font-size: 9.5px; padding: 1.5px 5px 2px; }
+.temp-pill { flex: none; display: inline-flex; align-items: center; justify-content: center; font: 550 10.5px/1.15 var(--sans); color: var(--mid); background: var(--block); border: 1px solid var(--hair); border-radius: 999px; padding: 1.5px 6px; }
+header > .who .temp-pill { margin-top: 1px; }
+.mate.d2 .temp-pill, .mate.d3 .temp-pill { font-size: 9.5px; padding: 1px 5px; }
 .mate[aria-current="page"] .temp-pill { background: color-mix(in srgb, var(--paper) 68%, transparent); border-color: var(--frame); }
 .mate.d1 .text b { font-size: 14px; }
 .mate.d2 .text b { font-size: 13px; }
@@ -199,8 +200,8 @@ body.list > :is(header, #log) { display: none; }
   .mate .more-count { margin-left: 1px; font-size: 9.5px; }
   .mate .cluster:not(.open) .mini:nth-child(n+2) { display: none; }
   .mate.d2 .cluster:not(.open) .minis, .mate.d3 .cluster:not(.open) .minis { display: none; }
-  .mate .temp-pill { font-size: 9.5px; padding: 1.5px 4.5px 2px; }
-  .mate.d3 .temp-pill { font-size: 9px; padding: 1px 4px 1.5px; }
+  .mate .temp-pill { font-size: 9.5px; padding: 1px 4.5px; }
+  .mate.d3 .temp-pill { font-size: 9px; padding: .5px 4px; }
 }
 #list .node.is-dragging { opacity: .24; }
 #list .rows.spin-reset :is(.pic-wrap.busy, .mini.busy, .cluster.busy-inside .more-count.busy)::after { animation: none; }

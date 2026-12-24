@@ -844,9 +844,9 @@ function chat(): void {
       menu.addEventListener("toggle", () => here.setAttribute("autofocus", ""), { once: true });
     }
   }, true);
-  $("header .who").onclick = () => {
+  $("header button.who").onclick = () => {
     const mate = v.team.find((m) => m.id === v.agent);
-    if (mate !== undefined && mate.temp && mate.archived !== 0) {
+    if (mate?.temp) {
       return;
     }
     go("/a/" + v.agent + "/edit");
@@ -2601,10 +2601,14 @@ function bars(): void {
   const mate = v.team.find((m) => m.id === v.agent);
   BOX.dataset.placeholder = "Message " + (mate?.name ?? "");
   ListTree.list_draw(v.team, WIDE.matches || location.pathname !== "/" ? v.agent : null);
-  $("header .who .name").textContent = mate?.name ?? "";
-  $("header .who .temp-pill").hidden = !(mate?.temp ?? false);
-  $("header .who", HTMLButtonElement).disabled = mate !== undefined && mate.temp && mate.archived !== 0;
-  markup($("header .who .face"), [Html.face_html(mate?.picture ?? "")]);
+  const is_temp = mate?.temp ?? false;
+  const who_btn = $("header button.who", HTMLButtonElement);
+  const who_tmp = $("header .who.temp");
+  who_btn.hidden = is_temp;
+  who_tmp.hidden = !is_temp;
+  const who = is_temp ? who_tmp : who_btn;
+  find(who, ".name", HTMLElement).textContent = mate?.name ?? "";
+  markup(find(who, ".face", HTMLElement), [Html.face_html(mate?.picture ?? "")]);
   const stop = View.view_stoppable(v) && Box.box_blank();
   const send = $(".send", HTMLButtonElement);
   const hidden = !View.view_offline(v);
@@ -2968,6 +2972,14 @@ function chat_to(agent: string): void {
 }
 
 function route(): void {
+  const edit_id = FORM.exec(location.pathname)?.[2];
+  if (edit_id !== undefined) {
+    const mate = v.team.find((m) => m.id === edit_id);
+    if (mate !== undefined && mate.temp && mate.archived === 0) {
+      const to = "/a/" + edit_id;
+      history.replaceState({ chain: depth(to) }, "", to);
+    }
+  }
   const p = location.pathname;
   const form = FORM.test(p);
   const page = PAGES.includes(p) || form;
@@ -3181,6 +3193,12 @@ async function agent_page(id: string | null): Promise<void> {
     }
     return;
   }
+  if (a !== null && (a.temp ?? 0) !== 0) {
+    const to = "/a/" + a.id;
+    history.replaceState({ chain: depth(to) }, "", to);
+    route();
+    return;
+  }
   $("header .title").textContent = a?.name ?? "New agent";
   el.innerHTML = Html.agent_html(a);
   const form = find(el, "form", HTMLFormElement);
@@ -3233,9 +3251,7 @@ async function agent_page(id: string | null): Promise<void> {
     if (a === null) {
       return;
     }
-    const msg = (a.temp ?? 0) !== 0
-      ? "Archive " + a.name + "? This temporary agent leaves the chat list and can't be restored."
-      : "Archive " + a.name + "? It leaves the chat list and the team. A running turn and its jobs finish; its timers pause. You can restore it in Settings.";
+    const msg = "Archive " + a.name + "? It leaves the chat list and the team. A running turn and its jobs finish; its timers pause. You can restore it in Settings.";
     if (confirm(msg)) {
       void View.post("/api/agents/" + a.id + "/archive", {}).then((out) => (out.error === undefined ? go("/") : toast(text_of(out.error))));
     }

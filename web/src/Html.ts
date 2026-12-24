@@ -365,8 +365,7 @@ export function agent_html(a: Agent | null): string {
   const upload = `<button type="button" class="chip upload">Upload a picture</button><input type="file" class="upfile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>`;
   const set = (key: string, name: string, about: string, control: string) => `<div class="set" data-key="${key}"><label for="ag-${key}">${esc(name)}${about === "" ? "" : `<small>${esc(about)}</small>`}</label><div class="field">${control}</div><p class="err"></p></div>`;
   const history = a === null ? "" : section_html("History", `<div class="item"><p>Import history<small>Past Claude and ChatGPT chats, into its memory.</small></p><button type="button" class="chip imp">Import</button></div>`);
-  const archive_note = (a?.temp ?? 0) !== 0 ? "Temporary agents can't be restored." : "Settings can restore it.";
-  const archive = a === null ? "" : section_html("Archive", `<div class="item"><p>Archive ${esc(a.name)}<small>${archive_note}</small></p><button type="button" class="chip red archive">Archive</button></div>`);
+  const archive = a === null ? "" : section_html("Archive", `<div class="item"><p>Archive ${esc(a.name)}<small>Settings can restore it.</small></p><button type="button" class="chip red archive">Archive</button></div>`);
   // an agent saves as it's edited (#125); a new one is made with Create
   const create = a === null ? `<div class="save"><p class="why"></p><button class="chip go">Create</button></div>` : "";
   return `<form class="settings agent" autocomplete="off">`

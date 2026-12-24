@@ -4164,6 +4164,9 @@ namespace Main {
       Main.team_soon();
       return out({});
     }
+    if (agent.temp !== 0) {
+      return out({ error: "Temporary agents can't be edited." });
+    }
     const x: unknown = await req.json().catch(() => null);
     const fields = Team.fields(x, id);
     if (typeof fields === "string") {
