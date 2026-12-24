@@ -304,11 +304,9 @@ async function boot(): Promise<void> {
   const own = AGENT.test(location.pathname) || location.pathname === "/new" ? location.pathname : null;
   const state: unknown = history.state;
   const pic = get(state, "pic") != null;
-  const path = PAGES.includes(location.pathname) ? "/settings" : tree ?? own ?? "/";
+  let path = PAGES.includes(location.pathname) ? "/settings" : tree ?? own ?? "/";
   if (pic) {
     history.back();
-  } else if (String(get(state, "chain")) !== String(depth(path))) {
-    lay(depth(path), 0, true);
   }
   START = path === "/" && !pic;
   document.body.classList.toggle("start", START);
@@ -322,6 +320,16 @@ async function boot(): Promise<void> {
   }
   localStorage.setItem(SIGNED, "1");
   copy_draw();
+  const edit_id = FORM.exec(path)?.[2];
+  if (edit_id !== undefined) {
+    const mate = v.team.find((m) => m.id === edit_id);
+    if (mate !== undefined && mate.temp && mate.archived === 0) {
+      path = "/a/" + edit_id;
+    }
+  }
+  if (!pic && String(get(state, "chain")) !== String(depth(path))) {
+    lay(depth(path), 0, true);
+  }
   chat();
   signed();
   route();
@@ -848,13 +856,7 @@ function chat(): void {
       menu.addEventListener("toggle", () => here.setAttribute("autofocus", ""), { once: true });
     }
   }, true);
-  $("header button.who").onclick = () => {
-    const mate = v.team.find((m) => m.id === v.agent);
-    if (mate?.temp) {
-      return;
-    }
-    go("/a/" + v.agent + "/edit");
-  };
+  $("header button.who").onclick = () => go("/a/" + v.agent + "/edit");
   $("header .brain").onclick = () => go("/tree?a=" + v.agent);
   $("header .back").onclick = () => go(up_to());
   WIDE.onchange = () => route();
@@ -3024,13 +3026,24 @@ function chat_to(agent: string): void {
   }
 }
 
+function temp_edit_leave(id: string): boolean {
+  const to = "/a/" + id;
+  const now = stack();
+  if (LAY === null && now.length >= 2 && now.at(-1) === "/a/" + id + "/edit" && now.at(-2) === to) {
+    LAY = depth(to);
+    travel(-1);
+    return true;
+  }
+  history.replaceState({ chain: depth(to) }, "", to);
+  return false;
+}
+
 function route(): void {
   const edit_id = FORM.exec(location.pathname)?.[2];
   if (edit_id !== undefined) {
     const mate = v.team.find((m) => m.id === edit_id);
-    if (mate !== undefined && mate.temp && mate.archived === 0) {
-      const to = "/a/" + edit_id;
-      history.replaceState({ chain: depth(to) }, "", to);
+    if (mate !== undefined && mate.temp && mate.archived === 0 && temp_edit_leave(edit_id)) {
+      return;
     }
   }
   const p = location.pathname;
@@ -3247,9 +3260,9 @@ async function agent_page(id: string | null): Promise<void> {
     return;
   }
   if (a !== null && (a.temp ?? 0) !== 0) {
-    const to = "/a/" + a.id;
-    history.replaceState({ chain: depth(to) }, "", to);
-    route();
+    if (!temp_edit_leave(a.id)) {
+      route();
+    }
     return;
   }
   $("header .title").textContent = a?.name ?? "New agent";
