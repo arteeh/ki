@@ -123,7 +123,7 @@ const agent_spec = (): Spec => {
   const vendors = Picks.offered_vendors(config.OFFER);
   return spec(
     "agent",
-    "Manage agents. action: \"create\" (needs name, about; optional instructions, temp, clone_memory, task, parent, vendor, model, effort, mcp; returns immediately and starts task asynchronously), \"read\" (inspect any active agent by name or ID, or an archived agent by exact ID), \"update\" (target strict descendant `agent` plus any fields), \"stop\" (halt strict descendant `agent` and its device jobs; optional `why`), or \"archive\" (stop and archive strict descendant `agent`, promoting its children). Temporary agents auto-report back to their parent and auto-archive when done." + Picks.catalog_text(config.OFFER),
+    "Manage agents. action: \"create\" (needs name, about; optional instructions, temp, clone_memory, task, parent, vendor, model, effort, mcp; returns immediately and starts task asynchronously), \"read\" (inspect any active agent by name or ID, or an archived agent by exact ID), \"update\" (target strict descendant `agent` plus any fields), \"stop\" (halt strict descendant `agent` and its device jobs—also archives it if temporary; optional `why`), or \"archive\" (stop and archive strict descendant `agent`, promoting its children). Temporary agents auto-report back to their parent and auto-archive when done." + Picks.catalog_text(config.OFFER),
     {
       action       : { type: "string", enum: ["create", "read", "update", "stop", "archive"] },
       agent        : { type: "string", description: "For read: any active agent name or ID, or archived agent exact ID. For update/stop/archive: target strict descendant name or ID." },
