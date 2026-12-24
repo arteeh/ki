@@ -302,6 +302,7 @@ namespace Chat {
       ending : () => Chat.ending(chat),
       finish : () => Chat.finish(chat),
       parked : () => chat.resume !== null,
+      closed : () => chat.closing || Chat.archived(chat),
       on     : (run, ev) => Chat.on(chat, run, ev),
       drain  : (run) => Chat.drain(run),
       change : () => Chat.change(chat),
@@ -483,6 +484,15 @@ namespace Chat {
     const text = (await Chat.read(body, at, body.size - at)).toString("utf8");
     const pics = [...images, ...await Chat.pictured(chat, text, images)];
     const led = await Chat.led(chat, text, cmd);
+    if (Main.chats.get(chat.id) !== chat) {
+      return { error: "No agent " + chat.id + "." };
+    }
+    if (chat.closing) {
+      return { error: Chat.name(chat) + " is being archived." };
+    }
+    if (Chat.archived(chat)) {
+      return { error: Chat.name(chat) + " is archived: restore it in Settings to message it." };
+    }
     const why = await Run.take(chat.main, { kind: "user", text: led.text, images: pics, act: id, ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }) });
     if (why === null && chat.mem.draft !== "") {
       Chat.draft_set(chat, "", "", true);
@@ -1960,17 +1970,32 @@ namespace Chat {
   }
 
   export async function halt_jobs(chat: Chat): Promise<string[]> {
-    const outs = await Promise.all(Tools.opened(chat.tools).map(async ([device]) => {
+    const opened = Tools.opened(chat.tools);
+    const opened_names = new Set(opened.map(([device]) => device));
+    const offline = new Map<string, string[]>();
+    for (const j of Tools.bg(chat.tools, (a) => a === chat.who)) {
+      if (!opened_names.has(j.device)) {
+        const ids = offline.get(j.device) ?? [];
+        ids.push(j.id);
+        offline.set(j.device, ids);
+      }
+    }
+    const outs = await Promise.all(opened.map(async ([device]) => {
       const job = Tools.start_job(chat.tools, device, { name: "halt", input: { agent: chat.who }, cwd: "main" }, crypto.randomUUID());
       if (typeof job === "string") {
-        return null;
+        const ids = Tools.bg(chat.tools, (a) => a === chat.who).filter((j) => j.device === device).map((j) => j.id);
+        return ids.length > 0 ? device + ": offline (" + ids.join(", ") + ")" : null;
       }
       const timer = setTimeout(() => job.end({ text: "no answer", fail: true }), HALT);
       const out = await job.out;
       clearTimeout(timer);
       return out.fail ? device + ": " + out.text : null;
     }));
-    return outs.filter((o) => o !== null);
+    const left = outs.filter((o) => o !== null);
+    for (const [device, ids] of [...offline].sort(([a], [b]) => a.localeCompare(b))) {
+      left.push(device + ": offline (" + ids.join(", ") + ")");
+    }
+    return left;
   }
 
   export async function agent_act(chat: Chat, args: Record<string, unknown>): Promise<Done> {
@@ -2288,11 +2313,35 @@ namespace Chat {
     }
     there.closing = true;
     try {
-      const suppress = target_agent.temp !== 0 && Chat.report_target(there, target_agent) === caller.id;
-      const has_bg = Tools.bg(there.tools, (a) => a === there.who).length > 0;
-      const temp_report = target_agent.temp !== 0 && (there.mem.report_to !== null || there.mem.report_pending !== null);
-      if (target_agent.temp !== 0 || there.main.busy || there.resume !== null || temp_report || has_bg || Chat.has_deferred_turn(there)) {
-        const stopped = await Chat.stop_descendant(there, target_agent, reason, suppress);
+      Chat.timers_abort(there);
+      if (target_agent.temp !== 0) {
+        const suppress = Chat.report_target(there, target_agent) === caller.id;
+        const { ended, report_failed } = await Chat.stop_turn(there, target_agent, reason, suppress);
+        if (report_failed) {
+          return { text: "Could not deliver report for " + target_agent.name + " (" + target_agent.id + ").", fail: true };
+        }
+        const latest = Team.get(target_agent.id);
+        if (latest === null) {
+          return { text: "No agent " + target_agent.id + ".", fail: true };
+        }
+        if (latest.archived === 0) {
+          if (!Team.is_descendant(latest.id, caller.id)) {
+            return { text: "You can only manage strict descendants of yourself (not " + latest.name + ").", fail: true };
+          }
+          const ans = Main.shelve(there, true);
+          if (ans.error !== undefined) {
+            return { text: ans.error, fail: true };
+          }
+        }
+        const left = await Chat.halt_jobs(there);
+        const runs = left.length === 0 ? "" : " Still running: " + left.join("; ") + ".";
+        return {
+          text: (ended ? verb + latest.name + " (" + latest.id + ")." : verb + latest.name + " (" + latest.id + "); its turn hasn't ended yet.") + runs,
+          fail: !ended || left.length > 0,
+        };
+      }
+      if (there.main.busy || there.resume !== null || Chat.has_deferred_turn(there) || Tools.bg(there.tools, (a) => a === there.who).length > 0) {
+        const stopped = await Chat.stop_descendant(there, target_agent, reason);
         if (stopped.fail) {
           return stopped;
         }
@@ -2314,10 +2363,24 @@ namespace Chat {
       return { text: verb + latest.name + " (" + latest.id + ").", fail: false };
     } finally {
       there.closing = false;
+      if (!Chat.archived(there)) {
+        if (there.report_suppressed) {
+          if (!there.main.busy) {
+            there.report_suppressed = false;
+          } else {
+            void there.main.going.finally(() => {
+              if (!there.closing && !Chat.archived(there)) {
+                there.report_suppressed = false;
+              }
+            });
+          }
+        }
+        Chat.timed(there);
+      }
     }
   }
 
-  export async function stop_descendant(there: Chat, agent: Agent, reason: string, suppress_report = false): Promise<Done> {
+  export async function stop_turn(there: Chat, agent: Agent, reason: string, suppress_report = false): Promise<{ ended: boolean; report_failed: boolean }> {
     const was_busy = there.main.busy;
     const was_parked = there.resume !== null;
     const was_deferred = Chat.has_deferred_turn(there);
@@ -2330,6 +2393,9 @@ namespace Chat {
     }
     there.main.queue.splice(0).forEach((x) => x.done(null));
     Chat.queued(there, there.main);
+    if (there.closing) {
+      Run.drop(there.main);
+    }
     const stop_why = suppress_report ? null : reason;
     if (was_deferred) {
       Chat.cancel_deferred(there, stop_why);
@@ -2340,22 +2406,26 @@ namespace Chat {
     if (was_busy) {
       ended = await Promise.race([there.main.going.then(() => true, () => true), Bun.sleep(HALT).then(() => false)]);
     }
+    if (there.report_task !== null) {
+      await there.report_task;
+    }
+    let report_failed = false;
     if (suppress_report) {
-      if (there.report_task !== null) {
-        await there.report_task;
-      }
       Chat.clear_report(there);
     } else {
-      if (there.report_task !== null) {
-        await there.report_task;
-      }
       const latest = Team.get(agent.id);
-      if (ended && latest !== null && latest.archived === 0 && latest.temp !== 0 && there.mem.report_pending === null) {
-        await Chat.deliver_report(there, reason);
-      } else if (latest !== null && latest.temp === 0 && (there.mem.report_to !== null || there.mem.report_pending !== null)) {
+      if (latest !== null && latest.temp === 0 && (there.mem.report_to !== null || there.mem.report_pending !== null)) {
         Chat.clear_report(there);
+      } else if (latest !== null && latest.archived === 0 && latest.temp !== 0) {
+        await Chat.deliver_report(there, reason);
+        report_failed = there.mem.report_pending !== null;
       }
     }
+    return { ended, report_failed };
+  }
+
+  export async function stop_descendant(there: Chat, agent: Agent, reason: string): Promise<Done> {
+    const { ended } = await Chat.stop_turn(there, agent, reason, false);
     const left = await Chat.halt_jobs(there);
     const runs = left.length === 0 ? "" : " Still running: " + left.join("; ") + ".";
     return {
@@ -2379,6 +2449,12 @@ namespace Chat {
     if (Chat.archived(chat)) {
       return Chat.held(chat, post);
     }
+    if (chat.closing) {
+      if ((Team.get(chat.id)?.temp ?? 0) === 0) {
+        Chat.held(chat, post);
+      }
+      return;
+    }
     void Run.take(chat.main, post);
     Chat.change(chat);
   }
@@ -2401,6 +2477,9 @@ namespace Chat {
       }
       const note = text.replace("] ", "] " + row.name + " (" + row.id + ")'s job, ");
       const post: Pending = { kind: "work", text: note, images: [], act: id, ...Chat.run_context(dest) };
+      if (dest.closing) {
+        return { error: Chat.name(dest) + " is being archived." };
+      }
       if (Chat.archived(dest)) {
         Chat.held(dest, post);
         return {};
@@ -2411,6 +2490,9 @@ namespace Chat {
     }
     if (Chat.has_act(chat, id)) {
       return {};
+    }
+    if (chat.closing) {
+      return { error: Chat.name(chat) + " is being archived." };
     }
     text = agent === chat.who ? text : text.replace("] ", "] " + agent + "'s job, ");
     const post: Pending = { kind: "work", text, images: [], act: id, ...Chat.run_context(chat) };
@@ -2788,6 +2870,8 @@ namespace Chat {
   }
 
   export function timers_abort(chat: Chat): void {
+    clearTimeout(chat.bell);
+    chat.bell = undefined;
     for (const abort of chat.timer_aborts.values()) {
       abort.abort();
     }
@@ -2806,6 +2890,10 @@ namespace Chat {
 
   export function timed(chat: Chat, retry = false): void {
     clearTimeout(chat.bell);
+    chat.bell = undefined;
+    if (Chat.archived(chat) || chat.closing) {
+      return;
+    }
     const due = chat.mem.timers.filter((t) => !(t.cron === null && t.pending === true));
     const first = retry ? Date.now() + RING : Math.min(...due.map((t) => Date.parse(t.at)));
     if (first < Infinity) {
@@ -2950,7 +3038,7 @@ namespace Chat {
     chat.running_timers.add(t.id);
     try {
       const out = await Chat.message(chat, target, t.text, 0, chat.id);
-      if (Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
+      if (chat.closing || Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
         return;
       }
       const last: Timer.TimerLast = { at: new Date().toISOString(), ok: !out.fail, woke: out.fail, ...(out.fail ? { note: out.text.slice(0, 120) } : {}) };
@@ -2982,7 +3070,7 @@ namespace Chat {
     try {
       if (grace && !Tools.live(chat.tools.devices.get(device))) {
         const ok = await Main.wait_device(device, OFFLINE_GRACE, abort.signal);
-        if (abort.signal.aborted || Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
+        if (abort.signal.aborted || chat.closing || Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
           return;
         }
         if (!ok && !Tools.live(chat.tools.devices.get(device))) {
@@ -2991,11 +3079,11 @@ namespace Chat {
           return;
         }
       }
-      if (abort.signal.aborted || Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
+      if (abort.signal.aborted || chat.closing || Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
         return;
       }
       const out = await Tools.job(chat.tools, device, { name: "shell", input: { command, timeout: secs, hard: true }, cwd: chat.who }, abort.signal, crypto.randomUUID());
-      if (abort.signal.aborted || Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
+      if (abort.signal.aborted || chat.closing || Chat.archived(chat) || Main.chats.get(chat.id) !== chat) {
         return;
       }
       const m = /\((exit \d+|timed out|killed by [A-Z0-9]+|stopped|ended) in [0-9.]+ s(?:; (full output in .+))?\)$/.exec(out.text);
@@ -4118,9 +4206,26 @@ namespace Main {
         }
         chat.closing = true;
         try {
-          const has_bg = Tools.bg(chat.tools, (a) => a === chat.who).length > 0;
-          const temp_report = agent.temp !== 0 && (chat.mem.report_to !== null || chat.mem.report_pending !== null);
-          if (chat.main.busy || chat.resume !== null || temp_report || has_bg || Chat.has_deferred_turn(chat)) {
+          Chat.timers_abort(chat);
+          if (agent.temp !== 0) {
+            const { ended, report_failed } = await Chat.stop_turn(chat, agent, "Archived.", false);
+            if (report_failed) {
+              return out({ error: "Could not deliver report for " + agent.name + " (" + agent.id + ")." });
+            }
+            if (!Chat.archived(chat)) {
+              const ans = Main.shelve(chat, true);
+              if (ans.error !== undefined) {
+                return out(ans);
+              }
+            }
+            const left = await Chat.halt_jobs(chat);
+            if (!ended || left.length > 0) {
+              const runs = left.length === 0 ? "" : " Still running: " + left.join("; ") + ".";
+              return out({ error: (ended ? "Archived " + agent.name + " (" + agent.id + ")." : "Archived " + agent.name + " (" + agent.id + "); its turn hasn't ended yet.") + runs });
+            }
+            return out({});
+          }
+          if (chat.main.busy || chat.resume !== null || Chat.has_deferred_turn(chat) || Tools.bg(chat.tools, (a) => a === chat.who).length > 0) {
             const stopped = await Chat.stop_descendant(chat, agent, "Archived.");
             if (stopped.fail) {
               return out({ error: stopped.text });
@@ -4132,6 +4237,9 @@ namespace Main {
           return out(Main.shelve(chat, true));
         } finally {
           chat.closing = false;
+          if (!Chat.archived(chat)) {
+            Chat.timed(chat);
+          }
         }
       }
       return out(Main.shelve(chat, false));
@@ -4208,7 +4316,6 @@ namespace Main {
     Chat.stop(chat, null);
     Chat.timers_abort(chat);
     Agy.drop_chat(chat.id);
-    clearTimeout(chat.bell);
     if (chat.draft_save !== null) {
       clearTimeout(chat.draft_save);
       chat.draft_save = null;

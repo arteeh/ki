@@ -50,6 +50,7 @@ type LoopHooks<Q, M> = {
   ending : (run: Run<Q, M>) => void;
   finish : (run: Run<Q, M>) => void;
   parked : (run: Run<Q, M>) => boolean;
+  closed : (run: Run<Q, M>) => boolean;
 };
 
 type InboxHooks<Q, M> = {
@@ -101,6 +102,7 @@ export namespace Run {
     run.busy = true;
     run.halt = new AbortController();
     let again: boolean;
+    let closed: boolean;
     try {
       kind.begin(run);
       await Run.logs(run);
@@ -142,23 +144,42 @@ export namespace Run {
       await kind.drain(run);
       Run.safe(run, () => kind.ending(run));
       run.call = null;
-      // unanswered, so the next call carries them whole: messages taken into
-      // a call (a new turn for them, as for messages still queued), and every
-      // message of a run parked at a usage limit (its go-on carries them)
-      const parked = kind.parked(run);
-      const taken = run.sent.filter((s) => s.taken);
-      const missed = run.sent.filter((s) => parked || s.taken);
-      taken.forEach((s) => (s.taken = false));
-      const left = await Run.logs(run);
-      again = [...(parked ? [] : taken.map((s) => s.q)), ...left].some(kind.again);
-      run.wait = again || parked ? [...missed.map((s) => s.m), ...run.wait] : [];
-      run.busy = false;
-      if (!again && run.queue.length === 0 && !parked) {
+      closed = kind.closed(run);
+      if (closed) {
+        run.queue.splice(0).forEach((x) => x.done(null));
+        Run.safe(run, () => kind.queued(run));
+        run.wait = [];
         run.sent = [];
+        again = false;
+        run.busy = false;
+      } else {
+        // unanswered, so the next call carries them whole: messages taken into
+        // a call (a new turn for them, as for messages still queued), and every
+        // message of a run parked at a usage limit (its go-on carries them)
+        const parked = kind.parked(run);
+        const taken = run.sent.filter((s) => s.taken);
+        const missed = run.sent.filter((s) => parked || s.taken);
+        taken.forEach((s) => (s.taken = false));
+        const left = await Run.logs(run);
+        closed = kind.closed(run);
+        if (closed) {
+          run.queue.splice(0).forEach((x) => x.done(null));
+          Run.safe(run, () => kind.queued(run));
+          run.wait = [];
+          run.sent = [];
+          again = false;
+        } else {
+          again = [...(parked ? [] : taken.map((s) => s.q)), ...left].some(kind.again);
+          run.wait = again || parked ? [...missed.map((s) => s.m), ...run.wait] : [];
+          if (!again && run.queue.length === 0 && !parked) {
+            run.sent = [];
+          }
+        }
+        run.busy = false;
       }
       Run.safe(run, () => kind.finish(run));
     }
-    if ((again || run.queue.length > 0) && !run.busy) {
+    if ((again || run.queue.length > 0) && !run.busy && !closed && !kind.closed(run)) {
       run.going = Run.loop(run);
     }
   }
