@@ -746,21 +746,31 @@ namespace Chat {
           const trimmed = next.trim();
           if (trimmed === "") {
             Chat.all(chat, { $: "note", text: "No words heard." });
+          } else if (chat.closing) {
+            Chat.draft_set(chat, next, "", true, next.length);
+            Chat.all(chat, { $: "note", text: Chat.name(chat) + " is being archived." });
           } else if (Chat.archived(chat)) {
             Chat.draft_set(chat, next, "", true, next.length);
             Chat.all(chat, { $: "note", text: Chat.name(chat) + " is archived: restore it in Settings to message it." });
           } else {
+            const pics = await Chat.pictured(chat, trimmed, []);
             const known_skills = new Set(Tools.slashes(chat.tools).map((s) => s.name));
             const cmds = [...new Set(slash_tokens(trimmed).filter((n) => known_skills.has(n)))];
             const led = await Chat.led(chat, trimmed, cmds.length > 0 ? cmds.join(" ") : null);
             if (Main.chats.get(chat.id) !== chat) {
               return;
             }
-            if (chat.draft_rev !== rev) {
+            if (chat.closing) {
+              Chat.draft_set(chat, next, "", true, next.length);
+              Chat.all(chat, { $: "note", text: Chat.name(chat) + " is being archived." });
+            } else if (Chat.archived(chat)) {
+              Chat.draft_set(chat, next, "", true, next.length);
+              Chat.all(chat, { $: "note", text: Chat.name(chat) + " is archived: restore it in Settings to message it." });
+            } else if (chat.draft_rev !== rev) {
               Chat.draft_insert(chat, text, at, rev);
               Chat.all(chat, { $: "note", text: "Draft changed while transcribing; inserted text instead of sending." });
             } else {
-              const why = await Run.take(chat.main, { kind: "user", text: led.text, images: [], ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }), ...(aloud ? { aloud: true as const } : {}) });
+              const why = await Run.take(chat.main, { kind: "user", text: led.text, images: pics, ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }), ...(aloud ? { aloud: true as const } : {}) });
               if (why === null) {
                 if (chat.draft_rev === rev) {
                   Chat.draft_set(chat, "", "", true, 0);
