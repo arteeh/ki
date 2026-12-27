@@ -19,6 +19,7 @@ type Made = {
   offer             : Offer;
   known             : Map<string, string>;
   api_providers     : ApiProvider[];
+  openai_fast       : boolean;
   voice_provider    : string;
   voice             : string;
   voice_zdr         : boolean;
@@ -63,6 +64,7 @@ const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 export const SETTINGS: Setting[] = [
   { key: "providers",         def: "",                             server_only: false },
   { key: "models",            def: "",                             server_only: false },
+  { key: "openai_fast",       def: "off",                          server_only: false },
   { key: "voice_provider",    def: "",                             server_only: false },
   { key: "voice",             def: "microsoft/mai-transcribe-2.5", server_only: false },
   { key: "voice_zdr",         def: "on",                           server_only: false },
@@ -362,6 +364,7 @@ for (const [id, name] of MADE.known) {
 
 export const OFFER: Offer = MADE.offer;
 export let API_PROVIDERS: ApiProvider[] = MADE.api_providers;
+let OPENAI_FAST = MADE.openai_fast;
 
 let FOLLOWED = config_usable().join();
 
@@ -403,6 +406,14 @@ export function api_provider(id: Provider): ApiProvider | undefined {
 export function is_openrouter_provider(id: Provider): boolean {
   const p = api_provider(id);
   return p !== undefined && is_openrouter_url(p.url);
+}
+
+export function provider_fast(id: Provider): boolean {
+  if (id === "openai-sub") {
+    return OPENAI_FAST;
+  }
+  const p = api_provider(id);
+  return p !== undefined && is_openrouter_url(p.url) && p.fast === true;
 }
 
 export function provider_key(id: Provider): string {
@@ -553,7 +564,7 @@ function config_default_compactor(file: Record<string, unknown>, def: string, us
   if (provider === undefined || model === undefined) {
     return def;
   }
-  return [provider, model.label, model.effort, "slow"].join(":");
+  return model.effort === "" ? provider + ":" + model.label : [provider, model.label, model.effort].join(":");
 }
 
 function config_default_models(file: Record<string, unknown>): string {
@@ -765,6 +776,7 @@ export function config_make(file: Record<string, unknown>): Made {
     offer,
     known,
     api_providers,
+    openai_fast       : config_value(file, "openai_fast") === "on",
     voice_provider,
     voice,
     voice_zdr         : config_value(file, "voice_zdr") !== "off",
@@ -819,7 +831,7 @@ function config_int(key: string, text: string, min: number, max: number): number
 }
 
 function config_compactor(text: string, offer: Offer, known: Map<string, string>, configured: Map<Provider, string[]>, apis: ApiProvider[], from_env = false): { pick: Pick; why: string | null } {
-  const empty: Pick = { provider: offer.providers[0] ?? SUB_PROVIDERS[0], model: "", effort: "", speed: "slow" };
+  const empty: Pick = { provider: offer.providers[0] ?? SUB_PROVIDERS[0], model: "", effort: "" };
   if (text === "") {
     return { pick: empty, why: null };
   }
@@ -834,12 +846,12 @@ function config_compactor(text: string, offer: Offer, known: Map<string, string>
         : from_env ? [...known].find(([, name]) => name === pp.id || name === pp.id.trim()) : undefined;
       if (hit !== undefined) {
         const [id, name] = hit;
-        const norm = [id, ...(pp.effort === undefined ? [] : [pp.effort]), ...(pp.speed === undefined ? [] : [pp.speed])].join(":");
+        const norm = pp.effort === undefined ? id : id + ":" + pp.effort;
         const exact = Pick.profile_read(norm, offer);
         if (exact !== null) {
           return { pick: exact, why: null };
         }
-        const mended = Pick.profile(id, offer, pp.effort ?? "medium", pp.speed ?? "slow");
+        const mended = Pick.profile(id, offer, pp.effort ?? "medium");
         if (mended !== null) {
           config_said("ki: config compactor " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
           return { pick: mended, why: null };
@@ -847,18 +859,18 @@ function config_compactor(text: string, offer: Offer, known: Map<string, string>
         return { pick: { ...empty, profile: id }, why: "Compactor profile " + JSON.stringify(name) + " has no available models: re-enable a provider or pick another in Settings" };
       }
     }
-    throw new Error("config: compactor is no provider:model[:effort[:speed]] or profile" + (from_env ? " (ID or name)" : "") + " offered here: " + text);
+    throw new Error("config: compactor is no provider:model[:effort] or profile" + (from_env ? " (ID or name)" : "") + " offered here: " + text);
   }
   const parsed = Pick.parse(text, configured.get(head));
   if (parsed === null) {
-    throw new Error("config: compactor is no provider:model[:effort[:speed]] or profile offered here: " + text);
+    throw new Error("config: compactor is no provider:model[:effort] or profile offered here: " + text);
   }
-  const { provider, model, effort = "", speed = "slow" } = parsed;
-  const pick = Pick.read({ provider, model, effort, speed }, offer);
+  const { provider, model, effort = "" } = parsed;
+  const pick = Pick.read({ provider, model, effort }, offer);
   if (pick !== null) {
     return { pick, why: null };
   }
-  const mended = Pick.mend({ provider, model, effort, speed }, offer);
+  const mended = Pick.mend({ provider, model, effort }, offer);
   if (mended !== null) {
     config_said("ki: config compactor " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
     return { pick: mended, why: null };
@@ -875,7 +887,7 @@ function config_compactor(text: string, offer: Offer, known: Map<string, string>
       : !in_configured
         ? "not in configured models"
         : "no Zero Data Retention";
-  return { pick: { provider, model: "", effort: "", speed: "slow" }, why: "Compactor model " + (api?.name ?? provider) + ":" + model + " is unavailable (" + why + "): re-enable it or pick another in Settings" };
+  return { pick: { provider, model: "", effort: "" }, why: "Compactor model " + (api?.name ?? provider) + ":" + model + " is unavailable (" + why + "): re-enable it or pick another in Settings" };
 }
 
 function config_said(text: string): void {
@@ -959,9 +971,9 @@ function config_fall(name: string, f: string, offer: Offer, full: Offer["catalog
   const known = configured.get(head);
   const parsed = Pick.parse(f, known);
   if (parsed === null || known === undefined) {
-    throw new Error("config: profile " + JSON.stringify(name) + " has no provider:model[:effort[:speed]] offered here: " + f);
+    throw new Error("config: profile " + JSON.stringify(name) + " has no provider:model[:effort] offered here: " + f);
   }
-  const { provider, model: label, effort, speed } = parsed;
+  const { provider, model: label, effort } = parsed;
   const in_models = known.includes(label);
   const model = in_models && offer.providers.includes(provider) ? Pick.model(offer.catalog, provider, label) : undefined;
   if (model === undefined) {
@@ -974,15 +986,13 @@ function config_fall(name: string, f: string, offer: Offer, full: Offer["catalog
   }
   const pin_effort = effort === undefined ? undefined : Pick.take(model, effort);
   const bad_effort = effort !== undefined && pin_effort === null;
-  const bad_speed = speed !== undefined && !(model.speeds.includes(speed) || !model.known);
-  if (bad_effort || bad_speed) {
-    config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + " isn't offered as it is: it runs at " + label + "'s own " + (bad_effort && bad_speed ? "effort and speed" : bad_effort ? "effort" : "speed"));
+  if (bad_effort) {
+    config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + " isn't offered as it is: it runs at " + label + "'s own effort");
   }
   return {
     provider,
     model,
     ...(pin_effort !== null && pin_effort !== undefined ? { effort: pin_effort } : {}),
-    ...(!bad_speed && speed !== undefined ? { speed } : {}),
   };
 }
 
@@ -1123,6 +1133,7 @@ export function config_reload(): void {
   }
   OFFER.catalog = made.offer.catalog;
   API_PROVIDERS = made.api_providers;
+  OPENAI_FAST = made.openai_fast;
   VOICE_PROVIDER = made.voice_provider;
   VOICE = made.voice;
   VOICE_ZDR = made.voice_zdr;

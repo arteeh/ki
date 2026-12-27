@@ -339,7 +339,7 @@ namespace Chat {
     const was = mem.pick === null ? null : mem.pick as Pick & { vendor?: string };
     const saved = was === null ? null : Chat.pick_key(was);
     const moved = saved !== null && saved !== Chat.pick_key(pick);
-    const upgraded = was !== null && ((was.provider === undefined && typeof was.vendor === "string") || (was.effort !== "" && was.effort !== Pick.normalize_effort(was.effort)));
+    const upgraded = was !== null && ((was.provider === undefined && typeof was.vendor === "string") || (was.effort !== "" && was.effort !== Pick.normalize_effort(was.effort)) || "speed" in was);
     if (pick.model !== "" && (saved === null || moved || upgraded)) {
       mem.pick = pick;
       Memory.save(mem);

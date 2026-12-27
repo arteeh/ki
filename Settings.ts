@@ -641,7 +641,7 @@ export namespace Settings {
             const known = configured.get(head);
             const parsed = Pick.parse(entry, known);
             if (parsed === null || known === undefined || !known.includes(parsed.model) || Pick.model(full, parsed.provider, parsed.model) === undefined) {
-              throw new Error("config: profile " + JSON.stringify(p.name) + " has no provider:model[:effort[:speed]] offered here: " + entry);
+              throw new Error("config: profile " + JSON.stringify(p.name) + " has no provider:model[:effort] offered here: " + entry);
             }
           }
         }
@@ -655,7 +655,7 @@ export namespace Settings {
           const known = is_sub(head) ? models : api?.models;
           const parsed = Pick.parse(text, known);
           const ok = Pick.profile_read(text, offer) !== null
-            || (parsed !== null && Pick.read({ provider: parsed.provider, model: parsed.model, effort: parsed.effort ?? "", speed: parsed.speed ?? "slow" }, offer) !== null);
+            || (parsed !== null && Pick.read({ provider: parsed.provider, model: parsed.model, effort: parsed.effort ?? "" }, offer) !== null);
           if (!ok) {
             throw new Error("config: compactor is not offered as it is");
           }

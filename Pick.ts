@@ -5,11 +5,10 @@ export type Pick = {
   provider : Provider;
   model    : string;
   effort   : string;
-  speed    : string;
   profile? : string;
 };
 
-export type Move = "model" | "effort" | "speed";
+export type Move = "model" | "effort";
 
 export type Modality = "audio" | "video" | "file";
 
@@ -17,7 +16,7 @@ export type Modality = "audio" | "video" | "file";
 // the one its provider uses when a request names none; input: the most
 // tokens a request's input may hold, the room the context meter measures;
 // known: a list has it (else what it offers is UNKNOWN's or API_DEFAULT's)
-type Model = { label: string; id: string; speeds: string[]; efforts: string[]; effort: string; input: number; known: boolean; modalities?: Modality[] };
+type Model = { label: string; id: string; efforts: string[]; effort: string; input: number; known: boolean; modalities?: Modality[] };
 
 // what each provider offers of the models the user has on, in configured order
 export type Catalog = Partial<Record<Provider, Model[]>>;
@@ -36,7 +35,7 @@ export type Offer = {
   efforts?        : Efforts;
 };
 
-export type Fall = { provider: Provider; model: Model; effort?: string; speed?: string };
+export type Fall = { provider: Provider; model: Model; effort?: string };
 
 export type Listed = { label: string; id: string; efforts: string[]; effort: string; input: number; zdr?: boolean; modalities?: Modality[] };
 
@@ -59,7 +58,7 @@ export type Lists = {
   stt : Record<string, Stt[] | null>;
 };
 
-type ParsedPick = { provider: Provider; model: string; effort?: string; speed?: string };
+type ParsedPick = { provider: Provider; model: string; effort?: string };
 
 export const SUB_PROVIDERS: readonly SubProvider[] = ["claude-sub", "openai-sub", "google-sub"];
 
@@ -133,12 +132,10 @@ const UNKNOWN = { efforts: ["low", "medium", "high", "xhigh", "max"], effort: "m
 // defaults for generic OpenAI-compatible API providers when /models omits metadata
 export const API_DEFAULT = { efforts: ["low", "medium", "high"], effort: "medium", input: 128_000 };
 
-const SPEEDS = ["slow", "fast"];
-
 // every model's efforts, from least to most thought
 const LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const EFFORT_WORDS = new Set([...LEVELS, "extra"]);
-const SPEED_WORDS = new Set(SPEEDS);
+const LEGACY_SPEEDS = new Set(["slow", "fast"]);
 
 export namespace Pick {
 
@@ -147,7 +144,7 @@ export namespace Pick {
     return low === "extra" ? "xhigh" : low;
   }
 
-  // parse provider:model[:effort[:speed]] safely when model IDs contain colons (e.g. qwen3.5:35b)
+  // parse provider:model[:effort] safely when model IDs contain colons; ignores legacy :slow/:fast
   export function parse(text: string, known?: readonly string[]): ParsedPick | null {
     const first = text.indexOf(":");
     if (first <= 0) {
@@ -161,17 +158,15 @@ export namespace Pick {
     if (known?.includes(rest)) {
       return { provider, model: rest };
     }
-    let speed: string | undefined;
     let effort: string | undefined;
     const last_sp = rest.lastIndexOf(":");
     if (last_sp > 0) {
       const tail = rest.slice(last_sp + 1);
-      if (SPEED_WORDS.has(tail)) {
+      if (LEGACY_SPEEDS.has(tail)) {
         const before = rest.slice(0, last_sp);
         if (known?.includes(before)) {
-          return { provider, model: before, speed: tail };
+          return { provider, model: before };
         }
-        speed = tail;
         rest = before;
       }
     }
@@ -186,16 +181,19 @@ export namespace Pick {
         }
       }
     }
-    return { provider, model: rest, ...(effort === undefined ? {} : { effort }), ...(speed === undefined ? {} : { speed }) };
+    return { provider, model: rest, ...(effort === undefined ? {} : { effort }) };
   }
 
-  export function parse_profile(text: string): { id: string; effort?: string; speed?: string } | null {
+  export function parse_profile(text: string): { id: string; effort?: string } | null {
     const parts = text.split(":");
     if (parts.length === 0 || parts.length > 3 || parts[0] === "") {
       return null;
     }
+    if (parts.length === 3 && !LEGACY_SPEEDS.has(parts[2])) {
+      return null;
+    }
     const effort = parts[1] === undefined ? undefined : parts[1] === "" ? "" : Pick.normalize_effort(parts[1]);
-    return { id: parts[0], ...(effort === undefined ? {} : { effort }), ...(parts[2] === undefined ? {} : { speed: parts[2] }) };
+    return { id: parts[0], ...(effort === undefined ? {} : { effort }) };
   }
 
   export function closest(model: Model, effort: string): string {
@@ -238,9 +236,8 @@ export namespace Pick {
         if (mine === undefined) {
           return [];
         }
-        const speeds = v === "openai-sub" ? SPEEDS : ["slow"];
         const modalities = (mine.modalities?.length ?? 0) > 0 ? mine.modalities : undefined;
-        return [{ label, id: mine.id, speeds, efforts: mine.efforts, effort: mine.effort, input: mine.input, known: true, ...(modalities === undefined ? {} : { modalities }) }];
+        return [{ label, id: mine.id, efforts: mine.efforts, effort: mine.effort, input: mine.input, known: true, ...(modalities === undefined ? {} : { modalities }) }];
       });
     }
     for (const p of api_providers) {
@@ -253,20 +250,20 @@ export namespace Pick {
       out[p.id] = p.models.flatMap((label): Model[] => {
         if (or) {
           if (list === null) {
-            return [{ label, id: label, speeds: ["slow"], efforts: UNKNOWN.efforts, effort: UNKNOWN.effort, input: UNKNOWN.input, known: false }];
+            return [{ label, id: label, efforts: UNKNOWN.efforts, effort: UNKNOWN.effort, input: UNKNOWN.input, known: false }];
           }
           const listed = list.find((m) => m.label === label || m.id === label);
           if (listed === undefined || (zdr && listed.zdr !== true)) {
             return [];
           }
           const modalities = (listed.modalities?.length ?? 0) > 0 ? listed.modalities : undefined;
-          return [{ label, id: listed.id, speeds: ["slow"], efforts: listed.efforts, effort: listed.effort, input: listed.input || UNKNOWN.input, known: true, ...(modalities === undefined ? {} : { modalities }) }];
+          return [{ label, id: listed.id, efforts: listed.efforts, effort: listed.effort, input: listed.input || UNKNOWN.input, known: true, ...(modalities === undefined ? {} : { modalities }) }];
         }
         const listed = list?.find((m) => m.label === label || m.id === label);
         if (listed !== undefined) {
-          return [{ label, id: listed.id, speeds: ["slow"], efforts: listed.efforts, effort: listed.effort, input: listed.input || API_DEFAULT.input, known: true }];
+          return [{ label, id: listed.id, efforts: listed.efforts, effort: listed.effort, input: listed.input || API_DEFAULT.input, known: true }];
         }
-        return [{ label, id: label, speeds: ["slow"], efforts: API_DEFAULT.efforts, effort: API_DEFAULT.effort, input: API_DEFAULT.input, known: false }];
+        return [{ label, id: label, efforts: API_DEFAULT.efforts, effort: API_DEFAULT.effort, input: API_DEFAULT.input, known: false }];
       });
     }
     return out;
@@ -326,15 +323,13 @@ export namespace Pick {
   }
 
   export function on(pick: Pick, provider: Provider, model: Model, efforts: Efforts = {}, catalog?: Catalog): Pick {
-    const below = SPEEDS.slice(0, SPEEDS.indexOf(pick.speed) + 1);
-    const speed = below.filter((s) => model.speeds.includes(s)).pop() ?? "slow";
     const saved = Pick.saved(model, efforts, catalog, provider);
     const effort = model.efforts.length === 0 ? ""
       : pick.provider === provider && pick.model === model.label && pick.effort !== "" ? Pick.closest(model, pick.effort)
       : saved !== undefined ? saved
       : pick.effort !== "" ? Pick.closest(model, pick.effort)
       : model.effort;
-    return { ...pick, provider, model: model.label, effort, speed };
+    return { ...pick, provider, model: model.label, effort };
   }
 
   export function offers(model: Model, effort: string): boolean {
@@ -364,9 +359,6 @@ export namespace Pick {
       case "effort": {
         return (model?.efforts ?? []).map((effort) => [effort, { ...pick, effort }]);
       }
-      case "speed": {
-        return (model?.speeds ?? []).map((speed) => [speed, { ...pick, speed }]);
-      }
     }
   }
 
@@ -383,7 +375,7 @@ export namespace Pick {
   }
 
   export function label(pick: Pick): string {
-    return [pick.provider, pick.model, pick.effort, pick.speed].join(":");
+    return [pick.provider, pick.model, pick.effort].join(":");
   }
 
   export function ask(pick: Pick, catalog: Catalog): Pick {
@@ -397,11 +389,11 @@ export namespace Pick {
   }
 
   export function falls(run: Pick, falls: Fall[], catalog: Catalog, efforts: Efforts = {}): Pick[] {
-    const own = { provider: run.provider, model: run.model, effort: run.effort, speed: run.speed };
+    const own = { provider: run.provider, model: run.model, effort: run.effort };
     const named = Pick.named(own, catalog);
     const list = falls.map((f) => {
       const on = Pick.on(named, f.provider, f.model, efforts, catalog);
-      return Pick.ask({ ...on, effort: f.effort ?? on.effort, speed: f.speed ?? on.speed }, catalog);
+      return Pick.ask({ ...on, effort: f.effort ?? on.effort }, catalog);
     });
     return [own, ...list].filter((p, k, all) => all.findIndex((q) => q.provider === p.provider && q.model === p.model) === k);
   }
@@ -420,24 +412,24 @@ export namespace Pick {
       return null;
     }
     const on = Pick.on(pick, first.provider, first.model, offer.efforts, offer.catalog);
-    return { ...on, effort: first.effort ?? on.effort, speed: first.speed ?? on.speed, profile: id };
+    return { ...on, effort: first.effort ?? on.effort, profile: id };
   }
 
-  export function profile(id: string, offer: Offer, effort: string, speed: string): Pick | null {
+  export function profile(id: string, offer: Offer, effort: string): Pick | null {
     const first = Pick.first(id, offer);
     if (first === undefined) {
       return null;
     }
-    const on = Pick.on({ provider: first.provider, model: first.model.label, effort, speed }, first.provider, first.model);
-    return { ...on, effort: first.effort ?? on.effort, speed: first.speed ?? on.speed, profile: id };
+    const on = Pick.on({ provider: first.provider, model: first.model.label, effort }, first.provider, first.model);
+    return { ...on, effort: first.effort ?? on.effort, profile: id };
   }
 
   export function read(x: unknown, offer: Offer): Pick | null {
-    const [profile, raw_effort, speed, label] = [get(x, "profile"), get(x, "effort"), get(x, "speed"), get(x, "model")];
+    const [profile, raw_effort, label] = [get(x, "profile"), get(x, "effort"), get(x, "model")];
     const effort = typeof raw_effort === "string" ? (raw_effort === "" ? "" : Pick.normalize_effort(raw_effort)) : raw_effort;
     if (profile !== undefined) {
       const first = typeof profile === "string" ? Pick.first(profile, offer) : undefined;
-      return typeof profile === "string" && first !== undefined && typeof effort === "string" && Pick.takes(first.model, effort) ? Pick.profile(profile, offer, effort, String(speed)) : null;
+      return typeof profile === "string" && first !== undefined && typeof effort === "string" && Pick.takes(first.model, effort) ? Pick.profile(profile, offer, effort) : null;
     }
     const raw_p = get(x, "provider") ?? get(x, "vendor");
     const provider = offer.providers.find((v) => v === raw_p);
@@ -448,16 +440,12 @@ export namespace Pick {
     if (model === undefined) {
       return null;
     }
-    const ok = typeof effort === "string" && Pick.takes(model, effort) && typeof speed === "string" && Pick.takes_speed(model, speed);
-    return ok ? { provider, model: label, effort, speed } : null;
+    const ok = typeof effort === "string" && Pick.takes(model, effort);
+    return ok ? { provider, model: label, effort } : null;
   }
 
   export function takes(model: Model, effort: string): boolean {
     return Pick.offers(model, effort) || (!model.known && (effort === "" || LEVELS.includes(effort)));
-  }
-
-  export function takes_speed(model: Model, speed: string): boolean {
-    return model.speeds.includes(speed) || (!model.known && SPEEDS.includes(speed));
   }
 
   export function profile_read(text: string, offer: Offer): Pick | null {
@@ -470,20 +458,19 @@ export namespace Pick {
       return null;
     }
     if (parsed.effort === undefined) {
-      return Pick.profile(parsed.id, offer, "medium", "slow");
+      return Pick.profile(parsed.id, offer, "medium");
     }
     const effort_ok = first.effort !== undefined ? parsed.effort === first.effort : Pick.takes(first.model, parsed.effort);
-    const speed_ok = parsed.speed === undefined || (first.speed !== undefined ? parsed.speed === first.speed : Pick.takes_speed(first.model, parsed.speed));
-    return effort_ok && speed_ok ? Pick.profile(parsed.id, offer, parsed.effort, parsed.speed ?? "slow") : null;
+    return effort_ok ? Pick.profile(parsed.id, offer, parsed.effort) : null;
   }
 
-  export function mend(x: { provider: string; model: string; effort: string; speed: string }, offer: Offer): Pick | null {
+  export function mend(x: { provider: string; model: string; effort: string }, offer: Offer): Pick | null {
     const provider = offer.providers.find((v) => v === x.provider);
     const model = provider === undefined ? undefined : Pick.model(offer.catalog, provider, x.model);
     if (provider === undefined || model === undefined) {
       return null;
     }
-    const on = Pick.on({ provider, model: model.label, effort: x.effort, speed: SPEEDS.includes(x.speed) ? x.speed : "slow" }, provider, model);
+    const on = Pick.on({ provider, model: model.label, effort: x.effort }, provider, model);
     return { ...on, effort: Pick.closest(model, x.effort) };
   }
 
@@ -516,9 +503,9 @@ export namespace Pick {
     const provider = offer.providers.find((v) => (offer.catalog[v] ?? []).length > 0);
     const model = provider === undefined ? undefined : offer.catalog[provider]?.[0];
     if (provider === undefined || model === undefined) {
-      return { provider: offer.providers[0] ?? SUB_PROVIDERS[0], model: "", effort: "", speed: "slow" };
+      return { provider: offer.providers[0] ?? SUB_PROVIDERS[0], model: "", effort: "" };
     }
-    return { provider, model: model.label, effort: model.effort, speed: "slow" };
+    return { provider, model: model.label, effort: model.effort };
   }
 
   export function load(saved: object | null, offer: Offer, def: Pick): Pick {
@@ -529,8 +516,8 @@ export namespace Pick {
     return Pick.read(x, offer) ?? (model === undefined ? null : Pick.read({ ...x, effort }, offer)) ?? def;
   }
 
-  export function alone({ provider, model, effort, speed }: Pick): Pick {
-    return { provider, model, effort, speed };
+  export function alone({ provider, model, effort }: Pick): Pick {
+    return { provider, model, effort };
   }
 
   export function offered_providers(offer: Offer): Provider[] {

@@ -1162,10 +1162,6 @@ export function view_act(v: View, act: Act): Client[] {
         return [];
       }
       const to = Pick.move(from, act.move, v, act.to);
-      if (act.move === "speed" && Pick.options(from, "speed", v).length === 1) {
-        v.notes.push(from.model + " has no fast.");
-        return [];
-      }
       if (act.move === "effort" && Pick.options(from, "effort", v).length === 0) {
         v.notes.push(from.model + " has no effort to set.");
         return [];
@@ -1434,7 +1430,7 @@ export function view_pick(v: View): Knob[] {
 }
 
 function view_knobs(v: View, pick: Pick): Knob[] {
-  const { model, effort, speed, profile } = pick;
+  const { model, effort, profile } = pick;
   if (model === "" && profile === undefined) {
     return [];
   }
@@ -1445,7 +1441,6 @@ function view_knobs(v: View, pick: Pick): Knob[] {
   return [
     { text: name ?? model, move: "model", hint: name === undefined ? model : name + ": " + ranks, choices: choices("model") },
     ...(effort === "" ? [] : [{ text: effort, move: "effort" as const, hint: effort + " effort", choices: choices("effort") }]),
-    { text: speed, move: "speed", hint: speed, choices: choices("speed") },
   ];
 }
 

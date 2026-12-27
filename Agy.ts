@@ -1017,7 +1017,7 @@ export namespace Agy {
 
   // agy 1.5.27 omits application/pdf resource blocks on Claude models as unsupported
   export function modalities(model: string): Modality[] {
-    const mods = Pick.modalities({ provider: "google-sub", model, effort: "", speed: "" }, config.OFFER.catalog);
+    const mods = Pick.modalities({ provider: "google-sub", model, effort: "" }, config.OFFER.catalog);
     return /^claude-/i.test(model) ? mods.filter((m) => m !== "file") : mods;
   }
 

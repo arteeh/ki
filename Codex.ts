@@ -792,7 +792,7 @@ export namespace Codex {
         input,
         effort      : ask.effort === "" ? null : ask.effort,
         summary     : ask.minds === true ? "auto" : "none",
-        serviceTier : ask.speed === "fast" ? "priority" : null,
+        serviceTier : config.provider_fast("openai-sub") ? "priority" : null,
       };
       id = (await app.call<TurnStartResponse>("turn/start", params)).turn.id;
       signal.addEventListener("abort", interrupt, { once: true });

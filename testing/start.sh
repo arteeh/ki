@@ -43,7 +43,7 @@ up fake.log "fake up"
 
 if [ ! -f ~/.ki/config.json ]; then
   mkdir -p ~/.ki/harnesses/claude/home
-  echo '{ "owner": "tester@example.com", "providers": "claude-sub,openai-sub,google-sub", "models": "opus-5.6,fable-5.2,sonnet-5.6,haiku-5.5,gpt-6.3-astra,gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-terra,gpt-6-luna,gemini-4-neon,gemini-4-carbon,gemini-helium", "api_providers": [{ "id": "openrouter-api", "name": "OpenRouter", "url": "https://openrouter.ai/api/v1", "enabled": true, "models": [], "zdr": true }], "compactor": "claude-sub:haiku-5.5:low:slow" }' > ~/.ki/config.json
+  echo '{ "owner": "tester@example.com", "providers": "claude-sub,openai-sub,google-sub", "models": "opus-5.6,fable-5.2,sonnet-5.6,haiku-5.5,gpt-6.3-astra,gpt-6.2-astra,gpt-6.2-sol,gpt-6.1-terra,gpt-6-luna,gemini-4-neon,gemini-4-carbon,gemini-helium", "api_providers": [{ "id": "openrouter-api", "name": "OpenRouter", "url": "https://openrouter.ai/api/v1", "enabled": true, "models": [], "zdr": true }], "compactor": "claude-sub:haiku-5.5:low" }' > ~/.ki/config.json
   echo '{ "openrouter-api": "sk-or-v1-rig-fake-key" }' > ~/.ki/keys.json
   echo '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-fake","refreshToken":"sk-ant-ort01-rig-fake","expiresAt":4102444800000,"scopes":["user:inference","user:profile","user:sessions:claude_code"],"subscriptionType":"max"}}' > ~/.ki/harnesses/claude/home/.credentials.json
   ki serve chatgpt login > $R/logs/chatgpt-login.log

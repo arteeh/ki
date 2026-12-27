@@ -58,6 +58,7 @@ export namespace OpenAI {
         prompt_cache_key : sid,
         cache_control    : { type: "ephemeral", ttl: is_compactor(ask.who) ? "5m" : "1h" },
         ...(prov.zdr !== false ? { provider: { zdr: true } } : {}),
+        ...(prov.fast === true ? { service_tier: "priority" } : {}),
         input,
       };
     }

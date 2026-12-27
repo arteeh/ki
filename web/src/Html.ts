@@ -491,7 +491,8 @@ export function api_provider_html(p: ApiProviderView): string {
   const head = `<div class="card-head-row"><span class="card-head" title="${esc(p.id)}">${esc(p.name)}</span><div class="card-actions"><button type="button" class="chip prov-edit" data-p="${esc(p.id)}">Edit</button><button type="button" class="out prov-del" data-p="${esc(p.id)}" aria-label="Delete ${esc(p.name)}">${REMOVE}</button><input type="checkbox" role="switch" class="switch prov-on" data-p="${esc(p.id)}" aria-label="Enable ${esc(p.name)}"${p.enabled ? " checked" : ""}></div></div>`;
   const meta = `<p class="meta card-url">${esc(p.url)} · ${key_status_html(p)}</p>`;
   const zdr_box = !p.openrouter ? "" : `<div class="set zdr"><label class="opt"><span>Zero Data Retention</span><input type="checkbox" role="switch" class="switch prov-zdr" data-p="${esc(p.id)}"${p.zdr !== false ? " checked" : ""}></label></div>`;
-  return `<div class="card set block api-block" data-provider="${esc(p.id)}">${head}${meta}${zdr_box}<div class="mwrap" data-l="m:${esc(p.id)}"></div><p class="warn" role="status"></p><p class="err"></p></div>`;
+  const fast_box = !p.openrouter ? "" : `<div class="set zdr"><label class="opt"><span>Fast mode</span><input type="checkbox" role="switch" class="switch prov-fast" data-p="${esc(p.id)}"${p.fast === true ? " checked" : ""}></label></div>`;
+  return `<div class="card set block api-block" data-provider="${esc(p.id)}">${head}${meta}${zdr_box}${fast_box}<div class="mwrap" data-l="m:${esc(p.id)}"></div><p class="warn" role="status"></p><p class="err"></p></div>`;
 }
 
 export function provider_dialog_html(p: ApiProviderView | null): string {
@@ -541,7 +542,7 @@ function one_html(r: Row): string {
   return `<div class="set one" data-key="${esc(r.key)}"><div class="one-head"><span>${esc(ONE[r.key] ?? r.key)}</span>${end}</div><input type="hidden" name="${esc(r.key)}" value="${esc(r.value)}"><div class="onewrap"></div><p class="warn" role="status"></p><p class="err"></p></div>`;
 }
 
-export type One = { text: string; small: string; off: boolean; efforts: string[]; effort: string; speeds: string[]; speed: string; effort_locked?: boolean; speed_locked?: boolean };
+export type One = { text: string; small: string; off: boolean; efforts: string[]; effort: string; effort_locked?: boolean };
 
 export function one_field_html(key: string, o: One | null, locked: boolean): string {
   const name = ONE_FOR[key] ?? key;
@@ -549,7 +550,7 @@ export function one_field_html(key: string, o: One | null, locked: boolean): str
   const said = name + " model: " + (o === null ? "Not set" : o.text + (o.small === "" ? "" : " " + o.small));
   const field = `<button type="button" class="one-pick" data-one="${esc(key)}" aria-label="${esc(said)}"${locked ? " disabled" : ""}>${shown}<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>`;
   const seg = (part: string, all: string[], on: string, off: boolean) => (all.length < 2 ? "" : `<div class="seg" role="radiogroup" aria-label="${esc(name + " " + part.toLowerCase())}">${all.map((x) => `<label><input type="radio" name="${esc(key)}.${part.toLowerCase()}" value="${esc(x)}"${x === on ? " checked" : ""}${off ? " disabled" : ""}><span>${esc(x)}</span></label>`).join("")}</div>`);
-  return field + (o === null ? "" : seg("Effort", o.efforts, o.effort, locked || o.effort_locked === true) + seg("Speed", o.speeds, o.speed, locked || o.speed_locked === true));
+  return field + (o === null ? "" : seg("Effort", o.efforts, o.effort, locked || o.effort_locked === true));
 }
 
 function sub_html(b: (typeof SUBS)[number], page: Page, all: Map<string, Row>): string {
@@ -560,7 +561,9 @@ function sub_html(b: (typeof SUBS)[number], page: Page, all: Map<string, Row>): 
   const v = b.provider;
   const head = `<label class="opt card-head" title="${v}"><span>${esc(b.title)}</span><input type="checkbox" role="switch" class="switch" name="providers" value="${v}"${on.includes(v) ? " checked" : ""}${locked(providers)}></label>`;
   const how = `<p class="meta" data-sign-in="${v}">${sign_in_html(v, page.usable.includes(v))}</p>`;
-  return `<div class="card set block sub-block" data-key="providers models" data-provider="${v}">${head}${set_by(providers)}${how}<div class="mwrap" data-l="m:${v}"></div>${set_by(all.get("models"))}<p class="err"></p></div>`;
+  const fast = v === "openai-sub" ? all.get("openai_fast") : undefined;
+  const fast_box = fast === undefined ? "" : `<div class="set zdr" data-key="openai_fast"><label class="opt"><span>Fast mode</span><input type="checkbox" role="switch" class="switch" name="openai_fast" value="on"${fast.value === "on" ? " checked" : ""}${locked(fast)}></label>${set_by(fast)}<p class="err"></p></div>`;
+  return `<div class="card set block sub-block" data-key="providers models" data-provider="${v}">${head}${set_by(providers)}${how}${fast_box}<div class="mwrap" data-l="m:${v}"></div>${set_by(all.get("models"))}<p class="err"></p></div>`;
 }
 
 export function mlist_html(key: string, items: Array<{ value: string; text: string; small?: string; off?: string }>, locked = false): string {
@@ -597,7 +600,7 @@ export function from_html(r: Row): string {
   return `<span class="from">${r.from === "file" ? `<button type="button" class="reset">Reset</button>` : ""}</span>`;
 }
 
-export function profile_first(entries: string[], catalog: Catalog, configured: Map<Provider, string[]>): { provider: Provider; model: NonNullable<ReturnType<typeof Pick.model>>; effort?: string; speed?: string } | undefined {
+export function profile_first(entries: string[], catalog: Catalog, configured: Map<Provider, string[]>): { provider: Provider; model: NonNullable<ReturnType<typeof Pick.model>>; effort?: string } | undefined {
   for (const entry of entries) {
     const i = entry.indexOf(":");
     const head = i < 0 ? "" : entry.slice(0, i).trim();
@@ -610,8 +613,7 @@ export function profile_first(entries: string[], catalog: Catalog, configured: M
       continue;
     }
     const effort = parsed.effort === undefined ? undefined : Pick.take(model, parsed.effort) ?? undefined;
-    const speed = parsed.speed !== undefined && Pick.takes_speed(model, parsed.speed) ? parsed.speed : undefined;
-    return { provider: parsed.provider, model, ...(effort === undefined ? {} : { effort }), ...(speed === undefined ? {} : { speed }) };
+    return { provider: parsed.provider, model, ...(effort === undefined ? {} : { effort }) };
   }
   return undefined;
 }
@@ -629,8 +631,7 @@ export function pick_mend(text: string, catalog: Catalog, providers: Provider[],
     const m = hit.model;
     const raw_e = pp?.effort ?? "";
     const effort = hit.effort ?? (m.efforts.length === 0 ? "" : Pick.closest(m, raw_e !== "" ? raw_e : "medium"));
-    const speed = hit.speed ?? (pp?.speed !== undefined && m.speeds.includes(pp.speed) ? pp.speed : m.speeds[0] ?? "slow");
-    return speed !== "slow" ? [head, effort, speed].join(":") : effort !== "" ? [head, effort].join(":") : head;
+    return effort !== "" ? [head, effort].join(":") : head;
   }
   const parsed = Pick.parse(text, configured.get(head));
   if (parsed === null || !providers.includes(parsed.provider)) {
@@ -642,8 +643,7 @@ export function pick_mend(text: string, catalog: Catalog, providers: Provider[],
   }
   const raw_e = parsed.effort ?? "";
   const effort = raw_e !== "" ? Pick.closest(m, raw_e) : m.effort;
-  const speed = parsed.speed !== undefined && m.speeds.includes(parsed.speed) ? parsed.speed : m.speeds[0];
-  return [parsed.provider, m.label, effort, speed].join(":");
+  return effort === "" ? parsed.provider + ":" + m.label : [parsed.provider, m.label, effort].join(":");
 }
 
 function section_html(title: string, body: string, sub = ""): string {

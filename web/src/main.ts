@@ -4504,7 +4504,7 @@ function settings_draw(page: Page, seq: number): void {
   };
 
   const one_of = (key: string, value: string): [Html.One | null, string] => {
-    const none = { small: "", off: false, efforts: [], effort: "", speeds: [], speed: "" };
+    const none = { small: "", off: false, efforts: [], effort: "" };
     if (key === "voice") {
       const vp = selected_voice_provider();
       if (vp === null) {
@@ -4545,22 +4545,21 @@ function settings_draw(page: Page, seq: number): void {
       }
       const m = hit.model;
       const effort = hit.effort ?? (m.efforts.length === 0 ? "" : Pick.closest(m, pp?.effort !== undefined ? pp.effort : "medium"));
-      const speed = hit.speed ?? (pp?.speed !== undefined && m.speeds.includes(pp.speed) ? pp.speed : m.speeds[0] ?? "slow");
       const ap = api_of(hit.provider);
       const why = ap !== undefined && ap.openrouter && !ap.has_key ? "No API key set for " + ap.name + "." : "";
-      return [{ text: label, small: "Profile", off: false, efforts: m.efforts, effort, speeds: m.speeds, speed, effort_locked: hit.effort !== undefined, speed_locked: hit.speed !== undefined }, why];
+      return [{ text: label, small: "Profile", off: false, efforts: m.efforts, effort, effort_locked: hit.effort !== undefined }, why];
     }
     const parsed = Pick.parse(value, conf.get(head));
     if (parsed === null) {
       return [{ ...none, text: value, off: true }, "Not available."];
     }
-    const { provider, model: label, effort = "", speed = "" } = parsed;
+    const { provider, model: label, effort = "" } = parsed;
     const m = Pick.model(cat, provider, label);
     const ap = api_of(provider);
     const why = m === undefined
       ? (entry_why(value, cat, on, conf) ?? "Not available.")
       : ap !== undefined && ap.openrouter && !ap.has_key ? "No API key set for " + ap.name + "." : "";
-    return [{ text: label, small: provider_title(provider), off: m === undefined, efforts: m?.efforts ?? [], effort, speeds: m?.speeds ?? [], speed }, why];
+    return [{ text: label, small: provider_title(provider), off: m === undefined, efforts: m?.efforts ?? [], effort }, why];
   };
 
   const drawn = new Map<string, string>();
@@ -4722,6 +4721,10 @@ function settings_draw(page: Page, seq: number): void {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
       if (box_el !== null) box_el.checked = row("thinking")?.value === "on";
     }
+    if (!dirty.has("openai_fast")) {
+      const box_el = form.querySelector<HTMLInputElement>(`input[name="openai_fast"]`);
+      if (box_el !== null) box_el.checked = row("openai_fast")?.value === "on";
+    }
     if (!dirty.has("voice_zdr")) {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`);
       if (box_el !== null) box_el.checked = row("voice_zdr")?.value !== "off";
@@ -4789,6 +4792,9 @@ function settings_draw(page: Page, seq: number): void {
     } else if (key === "thinking") {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
       if (box_el !== null) box_el.checked = row("thinking")?.value === "on";
+    } else if (key === "openai_fast") {
+      const box_el = form.querySelector<HTMLInputElement>(`input[name="openai_fast"]`);
+      if (box_el !== null) box_el.checked = row("openai_fast")?.value === "on";
     } else if (key === "models") {
       for (const [c, models] of sub_blocks_of()) sub_blocks.set(c, models);
       blocks_draw();
@@ -5132,13 +5138,22 @@ function settings_draw(page: Page, seq: number): void {
       }
       return;
     }
+    if (target.classList.contains("prov-fast")) {
+      const id = target.dataset.p ?? "";
+      const p = api_of(id);
+      if (p !== undefined) {
+        p.fast = target.checked ? true : undefined;
+        update_api_provider(id, { fast: target.checked });
+      }
+      return;
+    }
     if (target.classList.contains("pname")) {
       save_profiles();
       ones_draw();
       return;
     }
     if (target.type === "radio") {
-      const [key = "", part] = target.name.split(".");
+      const [key = ""] = target.name.split(".");
       const value = must(field(key), "pick");
       const conf = configured_map();
       const first_colon = value.value.indexOf(":");
@@ -5146,18 +5161,9 @@ function settings_draw(page: Page, seq: number): void {
       let next_val: string;
       if (conf.has(head)) {
         const parsed = Pick.parse(value.value, conf.get(head));
-        if (parsed !== null) {
-          const effort = part === "effort" ? target.value : (parsed.effort ?? "");
-          const speed = part === "speed" ? target.value : (parsed.speed ?? "slow");
-          next_val = [parsed.provider, parsed.model, effort, speed].join(":");
-        } else {
-          next_val = value.value;
-        }
+        next_val = parsed !== null ? [parsed.provider, parsed.model, target.value].join(":") : value.value;
       } else {
-        const [cur] = one_of(key, value.value);
-        const effort = part === "effort" ? target.value : cur?.effort ?? "";
-        const speed = part === "speed" ? target.value : cur?.speed ?? "slow";
-        next_val = [head, effort, speed].join(":");
+        next_val = [head, target.value].join(":");
       }
       value.value = Html.pick_mend(next_val, catalog(), enabled_providers(), avail_profiles(), conf);
       save(key, value.value);
@@ -5184,7 +5190,7 @@ function settings_draw(page: Page, seq: number): void {
           const head = i < 0 ? "" : m.slice(0, i).trim();
           const parsed = Pick.parse(m, conf.get(head));
           const label = parsed?.model ?? m;
-          const rest = [parsed?.effort, parsed?.speed].filter((x): x is string => x !== undefined && x !== "");
+          const rest = [parsed?.effort].filter((x): x is string => x !== undefined && x !== "");
           const why = entry_why(m, cat, on, conf);
           return {
             value : m,
@@ -5312,7 +5318,7 @@ function settings_draw(page: Page, seq: number): void {
     const order = [...page.usable, ...offered.filter((v) => !page.usable.includes(v))].filter((v) => offered.includes(v));
     const provider = order.find((v) => (cat[v] ?? []).length > 0);
     const model = provider === undefined ? undefined : cat[provider]?.[0];
-    return provider === undefined || model === undefined ? (row("compactor")?.def ?? "") : [provider, model.label, model.effort, "slow"].join(":");
+    return provider === undefined || model === undefined ? (row("compactor")?.def ?? "") : model.effort === "" ? provider + ":" + model.label : [provider, model.label, model.effort].join(":");
   };
   const refresh_default_compactor = () => {
     const comp_row = row("compactor");
@@ -5561,8 +5567,7 @@ function settings_draw(page: Page, seq: number): void {
     modal("Choose model · " + (Html.ONE_FOR[key] ?? key), items, NONE, (value) => {
       const [cur_one] = one_of(key, input.value);
       const effort = cur_one?.effort ?? "";
-      const speed = cur_one?.speed ?? "";
-      const raw_next = value + (effort !== "" || speed !== "" ? ":" + effort + (speed !== "" ? ":" + speed : "") : "");
+      const raw_next = value + (effort !== "" ? ":" + effort : "");
       input.value = Html.pick_mend(raw_next, catalog(), enabled_providers(), avail_profiles(), conf);
       save(key, input.value, input.closest<HTMLElement>(".set") ?? undefined);
       ones_draw();

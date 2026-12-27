@@ -479,11 +479,11 @@ export namespace Tools {
 
   export function media_accept(provider: string, model: string): string[] {
     if (config.is_openrouter_provider(provider)) {
-      const mods = Picks.modalities({ provider, model, effort: "", speed: "" }, config.OFFER.catalog);
+      const mods = Picks.modalities({ provider, model, effort: "" }, config.OFFER.catalog);
       return openrouter_media(mods).map((m) => m.type);
     }
     if (provider === "openai-sub") {
-      const mods = Picks.modalities({ provider: "openai-sub", model, effort: "", speed: "" }, config.OFFER.catalog);
+      const mods = Picks.modalities({ provider: "openai-sub", model, effort: "" }, config.OFFER.catalog);
       return codex_media(mods).map((m) => m.type);
     }
     if (provider === "google-sub") {
