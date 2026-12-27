@@ -1496,7 +1496,18 @@ window.addEventListener("message", (e: MessageEvent) => {
   }
   for (const f of document.querySelectorAll<HTMLIFrameElement>("#log iframe.page")) {
     if (f.contentWindow === e.source) {
-      f.style.height = Math.ceil(Math.min(d.height, PAGE_MAX)) + 2 + "px";
+      const h = Math.ceil(Math.min(d.height, PAGE_MAX));
+      const cap = parseFloat(getComputedStyle(f).maxHeight);
+      if (Number.isFinite(cap) && cap > 0 && h >= cap - 1) {
+        if (f.style.height !== "") {
+          f.style.height = "";
+        }
+      } else {
+        const next = h + "px";
+        if (f.style.height !== next) {
+          f.style.height = next;
+        }
+      }
       return;
     }
   }
