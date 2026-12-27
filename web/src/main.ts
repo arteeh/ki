@@ -879,7 +879,7 @@ function chat(): void {
         mic_discard();
       } else if (Tts.tts_speaking()) {
         ev.preventDefault();
-        Tts.tts_stop();
+        Tts.tts_stop(true);
       }
     }
   });
@@ -1211,8 +1211,9 @@ function submit(): void {
   if (!stop) {
     Tts.tts_unlock();
     if (aloud) {
-      Tts.tts_arm(v.agent, last_reply_id());
-    } else {
+      const skip = queued_user_count(v.agent);
+      Tts.tts_arm(v.agent, last_user_id(), skip, v.busy || v.queue.length > 0 || skip > 0);
+    } else if (!v.busy) {
       Tts.tts_disarm(v.agent);
     }
   }
@@ -1350,7 +1351,7 @@ function click(ev: MouseEvent): void {
   if (el.classList.contains("aloud")) {
     Tts.tts_unlock();
     if (Tts.tts_speaking()) {
-      Tts.tts_stop();
+      Tts.tts_stop(true);
     } else {
       Tts.tts_set_auto(!Tts.tts_auto());
       draw();
@@ -1362,7 +1363,7 @@ function click(ev: MouseEvent): void {
     const msg_el = el.closest<HTMLElement>(".msg.reply");
     const raw = v.whole.get(id)?.text ?? "";
     if (raw.trim() !== "") {
-      Tts.tts_play(v.agent, id, raw, msg_el, () => draw(), (msg) => toast(msg));
+      Tts.tts_play(v.agent, id, raw, v.tts_max ?? 4000, msg_el, () => draw(), (msg) => toast(msg));
     }
     return;
   }
@@ -1790,7 +1791,7 @@ function mic_stop(send = false): void {
 
 async function mic(): Promise<void> {
   Tts.tts_unlock();
-  Tts.tts_stop();
+  Tts.tts_stop(true);
   if (composer_locked() && P.rec?.agent !== v.agent) {
     return;
   }
@@ -1888,8 +1889,9 @@ function words(audio: Blob, agent: string, at: number, rev: number, send = false
   if (send) {
     Tts.tts_unlock();
     if (aloud) {
-      Tts.tts_arm(agent, last_reply_id());
-    } else {
+      const skip = queued_user_count(agent);
+      Tts.tts_arm(agent, agent === v.agent ? last_user_id() : -1, skip, v.busy || v.queue.length > 0 || skip > 0);
+    } else if (!v.busy) {
       Tts.tts_disarm(agent);
     }
   }
@@ -3248,58 +3250,39 @@ function composer_switch(from: string, to: string): void {
 }
 
 // to another agent's chat: the server sends it, the box holds its draft
-function last_reply_id(): number {
+function last_user_id(): number {
   let best = -1;
   for (const [id, entry] of v.whole) {
-    if (entry.kind === "reply" && id > best) {
+    if (entry.kind === "user" && id > best) {
       best = id;
     }
   }
   return best;
 }
 
+function queued_user_count(agent: string): number {
+  const in_queue = agent === v.agent ? v.queue.filter((q) => q.kind === "user").length : 0;
+  const in_out = v.out.filter((p) => p.msg.agent === agent && (p.msg.$ === "say" || (p.msg.$ === "voice" && p.msg.send === true))).length;
+  return in_queue + in_out;
+}
+
 function tts_sync(): void {
-  const reading_id = Tts.tts_reading_id(v.agent);
-  if (reading_id !== null) {
-    Tts.tts_bind(ROWS_EL.querySelector<HTMLElement>(`.msg.reply[data-a="${reading_id}"]`));
-  } else if (Tts.tts_reading_live(v.agent)) {
-    const lives = TAIL_EL.querySelectorAll<HTMLElement>(".msg.reply");
-    Tts.tts_bind(lives.length > 0 ? lives[lives.length - 1] : null);
-  }
-  const armed = Tts.tts_armed(v.agent);
-  if (armed === null) {
-    return;
-  }
-  let newest_id = -1;
-  let newest_text = "";
-  for (const [id, entry] of v.whole) {
-    if (entry.kind === "reply" && id > armed.baseline && id > newest_id) {
-      newest_id = id;
-      newest_text = entry.text;
+  const find_el = (msg_id: number | null): HTMLElement | null => {
+    if (msg_id !== null) {
+      return ROWS_EL.querySelector<HTMLElement>(`.msg.reply[data-a="${msg_id}"]`);
     }
-  }
-  if (newest_id > armed.baseline) {
-    const el = ROWS_EL.querySelector<HTMLElement>(`.msg.reply[data-a="${newest_id}"]`);
-    Tts.tts_finish(v.agent, newest_id, newest_text, el, () => draw(), (msg) => toast(msg));
-    return;
-  }
-  const live_text = v.live.filter((x) => x.kind === "reply").map((x) => x.text).join("");
-  if (live_text !== "") {
     const lives = TAIL_EL.querySelectorAll<HTMLElement>(".msg.reply");
-    const live_el = lives.length > 0 ? lives[lives.length - 1] : null;
-    Tts.tts_stream(v.agent, live_text, live_el, () => draw(), (msg) => toast(msg));
-    return;
-  }
-  if (!v.busy && !v.transcribing && v.out.length === 0) {
-    Tts.tts_disarm(v.agent);
-  }
+    return lives.length > 0 ? lives[lives.length - 1] : null;
+  };
+  const waiting_send = v.transcribing || v.out.some((p) => p.msg.agent === v.agent && (p.msg.$ === "say" || (p.msg.$ === "voice" && p.msg.send === true)));
+  const has_queued = v.queue.some((q) => q.kind === "user");
+  Tts.tts_sync(v.agent, v.whole, v.live, v.busy, waiting_send, has_queued, v.tts_max ?? 4000, find_el, () => draw(), (msg) => toast(msg));
 }
 
 function chat_to(agent: string): void {
   const from = P.composer || v.agent;
   if (agent !== v.agent) {
-    Tts.tts_stop();
-    Tts.tts_disarm();
+    Tts.tts_stop(true);
     for (const msg of View.view_switch(v, agent)) {
       View.link_send(v, msg);
     }

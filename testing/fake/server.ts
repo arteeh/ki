@@ -419,10 +419,19 @@ const STT: Array<[string, boolean]> = [
   ["mistralai/voxtral-mini", true],
 ];
 
-const TTS_MODELS: Array<{ id: string; zdr: boolean; voices: string[]; formats: string[]; max_characters: number; unknown_top_voice?: boolean }> = [
-  { id: "openai/tts-1", zdr: false, voices: ["alloy", "nova", "echo"], formats: ["mp3", "wav"], max_characters: 4096 },
-  { id: "google/gemini-tts", zdr: false, voices: ["Kore", "Puck"], formats: ["wav"], max_characters: 4000, unknown_top_voice: true },
-  { id: "mistralai/voxtral-mini-tts-2603", zdr: true, voices: ["en_female", "en_male"], formats: ["mp3"], max_characters: 3000 },
+const TTS_MODELS: Array<{
+  id: string;
+  provider_slug: string;
+  voices: string[] | "unknown";
+  formats: string[];
+  top_max?: number;
+  ep_max: number;
+}> = [
+  { id: "openai/tts-1", provider_slug: "openai", voices: ["alloy", "nova", "echo"], formats: ["mp3", "wav"], top_max: 4096, ep_max: 4096 },
+  { id: "google/gemini-tts", provider_slug: "google-vertex", voices: ["Kore", "Puck"], formats: ["pcm", "wav"], top_max: 4000, ep_max: 4000 },
+  { id: "qwen/qwen-audio-3.1-tts-next", provider_slug: "alibaba", voices: "unknown", formats: ["mp3", "wav"], top_max: 4000, ep_max: 4000 },
+  { id: "mistralai/voxtral-mini-tts-3-1", provider_slug: "mistral/zdr", voices: ["en_female", "en_male"], formats: ["mp3"], top_max: 3000, ep_max: 3000 },
+  { id: "sesame/csm-1b", provider_slug: "deepinfra", voices: ["alloy"], formats: ["wav"], top_max: 500, ep_max: 200 },
 ];
 
 // valid tiny 8kHz mono 16-bit PCM WAV (~120ms silence) so Chromium <audio> decodes and fires ended
@@ -447,18 +456,25 @@ function lists(url: URL): Response | null {
     return json(200, { data: STT.map(([id]) => ({ id, name: id })) });
   }
   if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/audio/speech/models") {
-    const data = TTS_MODELS.map((m) => ({
-      id: m.id,
-      name: m.id,
-      voice: m.unknown_top_voice ? { type: "unknown" } : { type: "enum", enum: m.voices },
-      endpoints: [{ voice: { enum: m.voices }, response_format: { enum: m.formats } }],
-      response_format: { enum: m.formats },
-      max_characters: m.max_characters,
-    }));
+    const data = TTS_MODELS.map((m) => {
+      const voice = m.voices === "unknown" ? { type: "unknown" } : { type: "enum", values: m.voices };
+      const out_mod = { type: "audio", supported_parameters: { voice, response_format: { type: "enum", values: m.formats } } };
+      return {
+        id: m.id,
+        name: m.id,
+        input_modalities: [{ type: "text", ...(m.top_max === undefined ? {} : { max_characters: m.top_max }) }],
+        output_modalities: [out_mod],
+        endpoints: [{
+          provider_slug: m.provider_slug,
+          input_modalities: [{ type: "text", max_characters: m.ep_max }],
+          output_modalities: [out_mod],
+        }],
+      };
+    });
     return json(200, { data });
   }
   if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/endpoints/zdr") {
-    const ids = [...ROUTED.filter(([, , , zdr]) => zdr).map(([id]) => id), ...STT.filter(([, zdr]) => zdr).map(([id]) => id), ...TTS_MODELS.filter((m) => m.zdr).map((m) => m.id)];
+    const ids = [...ROUTED.filter(([, , , zdr]) => zdr).map(([id]) => id), ...STT.filter(([, zdr]) => zdr).map(([id]) => id)];
     return json(200, { data: ids.map((id) => ({ model_id: id, provider_name: "Fake", name: "Fake | " + id })) });
   }
   return null;

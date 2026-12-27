@@ -86,6 +86,7 @@ type ServerSays = {
   thinking? : boolean;
   voice?    : boolean;
   tts?      : boolean;
+  tts_max?  : number;
   build?    : string;
   skills?   : Slash[];
 };

@@ -45,6 +45,10 @@ function str_list(x: unknown): string[] {
   return inner === undefined ? [] : str_list(inner);
 }
 
+function voice_enum(v: unknown): string[] {
+  return str(get(v, "type")) === "unknown" ? [] : str_list(v);
+}
+
 function parse_tts(raw: unknown, kept: Set<string>): TtsModel[] {
   const data = Array.isArray(raw) ? raw : get(raw, "data");
   if (!Array.isArray(data)) {
@@ -55,22 +59,32 @@ function parse_tts(raw: unknown, kept: Set<string>): TtsModel[] {
     if (id === "") {
       return [];
     }
-    const v_obj = get(m, "voice");
-    const unknown_voice = str(get(v_obj, "type")) === "unknown";
-    let voices = unknown_voice ? [] : [...new Set([...str_list(v_obj), ...str_list(get(m, "voices"))])];
     const eps = list(get(m, "endpoints"));
-    if (voices.length === 0 && eps.length > 0) {
-      voices = [...new Set(eps.flatMap((ep) => [...str_list(get(ep, "voice")), ...str_list(get(ep, "voices")), ...str_list(get(ep, "supported_voices"))]))];
-    }
+    const out_mods = [...list(get(m, "output_modalities")), ...eps.flatMap((ep) => list(get(ep, "output_modalities")))];
+    const in_mods = [...list(get(m, "input_modalities")), ...eps.flatMap((ep) => list(get(ep, "input_modalities")))];
+    const voices = [...new Set([
+      ...out_mods.flatMap((om) => voice_enum(get(get(om, "supported_parameters"), "voice"))),
+      ...voice_enum(get(m, "voice")),
+      ...str_list(get(m, "voices")),
+      ...eps.flatMap((ep) => [...voice_enum(get(ep, "voice")), ...str_list(get(ep, "voices")), ...str_list(get(ep, "supported_voices"))]),
+    ])];
     const raw_fmt = [
+      ...out_mods.flatMap((om) => str_list(get(get(om, "supported_parameters"), "response_format"))),
       ...str_list(get(m, "response_format")),
       ...str_list(get(m, "supported_formats")),
       ...str_list(get(m, "output_formats")),
       ...eps.flatMap((ep) => [...str_list(get(ep, "response_format")), ...str_list(get(ep, "supported_formats"))]),
     ].map((f) => f.toLowerCase());
     const formats = [...new Set(raw_fmt)];
-    const max_chars = pos_int(get(m, "max_characters")) || pos_int(get(m, "max_input_length")) || 4000;
-    return [{ id, zdr: kept.has(id), voices, formats, max_chars }];
+    const limits = [
+      pos_int(get(m, "max_characters")),
+      pos_int(get(m, "max_input_length")),
+      ...in_mods.map((im) => pos_int(get(im, "max_characters"))),
+      ...eps.map((ep) => pos_int(get(ep, "max_characters"))),
+    ].filter((n) => n > 0);
+    const max_chars = limits.length > 0 ? Math.min(...limits) : 4000;
+    const ep_zdr = eps.some((ep) => (str(get(ep, "provider_slug")) ?? "").toLowerCase().split("/").includes("zdr"));
+    return [{ id, zdr: kept.has(id) || ep_zdr, voices, formats, max_chars }];
   });
 }
 

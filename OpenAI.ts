@@ -33,6 +33,14 @@ type State = { res: Res | null; error: Fail };
 const LOOSE = ["zoom", "search_memory", "agent", "schedule", "view_media", "download"];
 const TTS_AUDIO_MAX = 20 * 1024 * 1024;
 
+export class SpeechLimitError extends Error {
+  readonly max_chars: number;
+  constructor(max_chars: number) {
+    super("Text exceeds the speech model limit of " + max_chars + " characters.");
+    this.max_chars = max_chars;
+  }
+}
+
 export namespace OpenAI {
 
   export async function body(ask: Ask, items: Item[], tools: Tool[], cache: MediaCache) {
@@ -348,11 +356,14 @@ export namespace OpenAI {
     }
     const format = config.tts_format(prov, config.TTS);
     const max_chars = config.tts_max_chars(prov, config.TTS);
-    const input = cleaned.length <= max_chars ? cleaned : cleaned.slice(0, max_chars).trimEnd();
+    if (cleaned.length > max_chars) {
+      throw new SpeechLimitError(max_chars);
+    }
+    const voice = config.TTS_VOICE.trim();
     const body = {
       model           : config.TTS,
-      input,
-      ...(config.TTS_VOICE === "" ? {} : { voice: config.TTS_VOICE }),
+      input           : cleaned,
+      ...(voice === "" ? {} : { voice }),
       response_format : format,
       ...(openrouter && config.TTS_ZDR ? { provider: { zdr: true } } : {}),
     };

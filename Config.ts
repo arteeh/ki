@@ -1210,6 +1210,11 @@ export function tts_max_chars(prov: ApiProvider, model: string): number {
   return 4000;
 }
 
+export function tts_max_chars_active(): number {
+  const prov = config_tts_provider();
+  return prov === null || TTS === "" ? 4000 : tts_max_chars(prov, TTS);
+}
+
 export function config_reload(): void {
   const file = config_file();
   const keys = config_keys(keys_read(), config_api_providers(file));
