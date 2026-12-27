@@ -854,6 +854,18 @@ function chat(): void {
   COMP.onsubmit = (ev) => {
     ev.preventDefault();
     if (P.rec !== null && P.rec.agent === v.agent) {
+      if (Box.box_items().some((item) => item.dataset.state === "bad")) {
+        P.after = null;
+        toast(FAILED);
+        return;
+      }
+      if (UPS.size > 0) {
+        P.after = v.agent;
+        mic_stop(false);
+        toast("Sends once uploaded.");
+        draw();
+        return;
+      }
       mic_stop(true);
       draw();
       return;
@@ -925,9 +937,11 @@ function chat(): void {
     if (keyboard() && Box.box_focused()) {
       Box.box_reveal();
     }
+    pages_fit();
     pick_place();
     draw();
   };
+  addEventListener("resize", pages_fit);
   const vv = must(visualViewport, "visualViewport");
   vv.onresize = fit;
   if (KEYS === undefined) {
@@ -1286,7 +1300,7 @@ function upload(item: HTMLElement, file: File): void {
       toast(out.error);
     }
     typed();
-    if (P.after !== null && UPS.size === 0) {
+    if (P.after !== null && UPS.size === 0 && !composer_locked() && P.rec === null) {
       const target = P.after;
       P.after = null;
       if (target === v.agent) {
@@ -1495,24 +1509,40 @@ window.addEventListener("message", (e: MessageEvent) => {
   if (typeof d !== "object" || d === null || !("ki_page" in d) || d.ki_page !== true || !("height" in d) || typeof d.height !== "number" || !Number.isFinite(d.height) || d.height < 0) {
     return;
   }
+  const fill = "fill" in d && d.fill === true;
   for (const f of document.querySelectorAll<HTMLIFrameElement>("#log iframe.page")) {
     if (f.contentWindow === e.source) {
-      const h = Math.ceil(Math.min(d.height, PAGE_MAX));
-      const cap = parseFloat(getComputedStyle(f).maxHeight);
-      if (Number.isFinite(cap) && cap > 0 && h >= cap - 1) {
-        if (f.style.height !== "") {
-          f.style.height = "";
-        }
-      } else {
-        const next = h + "px";
-        if (f.style.height !== next) {
-          f.style.height = next;
-        }
+      if (!fill) {
+        page_apply(f, Math.ceil(Math.min(d.height, PAGE_MAX)));
       }
       return;
     }
   }
 });
+
+function page_apply(f: HTMLIFrameElement, h: number): void {
+  const cap = parseFloat(getComputedStyle(f).maxHeight);
+  if (Number.isFinite(cap) && cap > 0 && h >= cap - 1) {
+    if (f.style.height !== "") {
+      f.style.height = "";
+    }
+  } else {
+    const next = h + "px";
+    if (f.style.height !== next) {
+      f.style.height = next;
+    }
+  }
+}
+
+function pages_fit(): void {
+  for (const f of document.querySelectorAll<HTMLIFrameElement>("#log iframe.page")) {
+    const cap = parseFloat(getComputedStyle(f).maxHeight);
+    const cur = parseFloat(f.style.height);
+    if (f.style.height !== "" && Number.isFinite(cap) && cap > 0 && Number.isFinite(cur) && cur >= cap - 1) {
+      f.style.height = "";
+    }
+  }
+}
 
 // where the reader is: the innermost block at the viewport's vertical center,
 // its px offset from that center, and the share of its height (#127, #317)
@@ -2866,7 +2896,6 @@ function bars(): void {
     setTimeout(() => void renew());
   }
   const mate = v.team.find((m) => m.id === v.agent);
-  BOX.dataset.placeholder = "Message " + (mate?.name ?? "");
   ListTree.list_draw(v.team, WIDE.matches || location.pathname !== "/" ? v.agent : null);
   const is_temp = mate?.temp ?? false;
   const who_btn = $("header button.who", HTMLButtonElement);
@@ -2923,7 +2952,12 @@ function bars(): void {
   mic_btn.classList.toggle("busy", mic_wait);
   mic_btn.classList.toggle("cut", tts_cut);
   mic_btn.setAttribute("aria-busy", mic_wait ? "true" : "false");
-  BOX.dataset.placeholder = mic_wait ? "Transcribing…" : tts_cut ? "Tap the mic to interrupt" : View.HINT;
+  const idle_hint = mate?.name ? "Message " + mate.name : View.HINT;
+  BOX.dataset.placeholder = mic_wait ? "Transcribing…" : tts_cut ? "Tap the mic to interrupt" : idle_hint;
+  if (P.after === v.agent && UPS.size === 0 && !locked && P.rec === null) {
+    P.after = null;
+    queueMicrotask(() => submit());
+  }
   COMP.classList.toggle("rec", rec_here);
   COMP.classList.toggle("locked", locked && !rec_here);
   Box.box_editable(!locked && !rec_here);

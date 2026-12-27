@@ -1992,7 +1992,11 @@ export namespace Memory {
     mem.seen.high = config.COMPACTOR_CONTEXT;
     Memory.reach(mem, mem.view, mem.leaves.length);
     if (mem.talk === null && mem.talk_was === null && mem.tail_at === null) {
+      const before = mem.view.parts.length;
       shrink(mem.view);
+      if (mem.view.parts.length !== before) {
+        mem.std_used = {};
+      }
     }
     const seen_to = upto ?? (() => {
       const upcoming = Memory.next(mem);

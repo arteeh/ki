@@ -325,7 +325,8 @@ export function pick_html(knobs: View.Knob[], talk: View.Talk | null, aloud: Alo
   const aloud_btn = !aloud.show ? "" : `<button type="button" class="aloud${aloud.on ? " on" : ""}${aloud.live ? " live" : ""}" aria-pressed="${aloud.on}" title="${aloud_label}" aria-label="${aloud_label}">${ALOUD_SVG}</button>`;
   const how = `<div class="side how">${knob("mode", "", MODES[is_talk ? 1 : 0], MODES.map(mode).join(""))}${aloud_btn}</div>`;
   const used = talk === null ? 0 : View.talk_percent(talk);
-  const heat = used >= 80 ? " hot" : used >= 50 ? " warm" : "";
+  const ratio = talk === null ? 0 : talk.input > 0 ? talk.tokens / talk.input : talk.used;
+  const heat = ratio >= 0.8 ? " hot" : ratio >= 0.5 ? " warm" : "";
   const rule = `<span class="rule${heat}" style="--used:${used}%" role="meter" aria-valuenow="${used}" aria-valuemin="0" aria-valuemax="100" aria-label="Context"></span>`;
   const dot = `<span class="dot">·</span>`;
   const parts = knobs.map((k) => k.choices.length === 0 ? `<span class="knob" title="${esc(k.hint)}">${esc(k.text)}</span>` : knob(k.move, k.hint, k.text, k.choices.map(choice_html).join("")));

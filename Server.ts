@@ -202,7 +202,7 @@ const BODIES     = ["say", "import", "voice"];
 const PAIR       = 200;
 
 const PAGE_CSP   = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-popups";
-const PAGE_BASE  = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>:root { color-scheme: light dark; } body { margin: 10px 12px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color: #111111; background: #ffffff; } a { color: inherit; } @media (prefers-color-scheme: dark) { body { color: #e3e3e6; background: #171719; } }</style><script>(()=>{const w=window,p=w.parent;if(p===w)return;const post=p.postMessage.bind(p),d=document,RO=w.ResizeObserver,MO=w.MutationObserver,raf=w.requestAnimationFrame.bind(w),cs=w.getComputedStyle.bind(w),ceil=Math.ceil,max=Math.max,min=Math.min,now=Date.now,seen=new Set(),clip=/^(hidden|clip|scroll|auto)$/;let h=-1,lastRaw=-1,lastW=w.innerWidth,lastAt=0,burst=0,queued=false;const reset=()=>{seen.clear();burst=0};const measure=(r)=>{const b=r.getBoundingClientRect().height,sh=r.scrollHeight,ih=w.innerHeight;if(sh>ih)return max(b,sh);if(b<sh){let mb=b;const body=d.body;if(body){const sy=w.scrollY||0,st=[];for(let c=body.firstElementChild;c;c=c.nextElementSibling)st.push(c);while(st.length){const el=st.pop(),s=cs(el);if(s.display==="none")continue;const bt=el.getBoundingClientRect().bottom+sy;if(bt>mb)mb=bt;if(el.tagName==="DETAILS"&&!el.open)continue;if(!clip.test(s.overflowY)){for(let c=el.firstElementChild;c;c=c.nextElementSibling)st.push(c)}}}return min(sh,max(b,mb))}return b};const send=()=>{const r=d.documentElement;if(!r)return;const iw=w.innerWidth,raw=measure(r);if(iw!==lastW){lastW=iw;lastRaw=-1;reset()}else if(lastRaw>=0&&Math.abs(raw-lastRaw)<1)return;const n=ceil(raw);if(n===h)return;const t=now();if(t-lastAt>250)reset();else if(seen.has(n)||burst>=6)return;seen.add(n);burst++;lastAt=t;h=n;lastRaw=raw;post({ki_page:true,height:n},"*")};const sched=()=>{if(queued)return;queued=true;raf(()=>{queued=false;send()})};const watch=()=>{const r=d.documentElement;if(typeof RO==="function"&&r){const o=new RO(send);o.observe(r);if(d.body)o.observe(d.body)}if(typeof MO==="function"&&r){new MO(sched).observe(r,{subtree:true,childList:true,attributes:true,characterData:true})}send()};for(const ev of["pointerdown","keydown","click","input","change"])w.addEventListener(ev,reset,true);w.addEventListener("transitionend",sched,true);w.addEventListener("animationend",sched,true);d.readyState==="loading"?w.addEventListener("DOMContentLoaded",watch):watch();w.addEventListener("load",send)})()</script>\n`;
+const PAGE_BASE  = `<!doctype html><meta charset="utf-8"><base target="_blank"><style>:root { color-scheme: light dark; } body { margin: 10px 12px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; color: #111111; background: #ffffff; } a { color: inherit; } @media (prefers-color-scheme: dark) { body { color: #e3e3e6; background: #171719; } }</style><script>(()=>{const w=window,p=w.parent;if(p===w)return;const post=p.postMessage.bind(p),d=document,RO=w.ResizeObserver,MO=w.MutationObserver,raf=w.requestAnimationFrame.bind(w),cs=w.getComputedStyle.bind(w),ceil=Math.ceil,max=Math.max,min=Math.min,now=Date.now,seen=new Set(),clip=/^(hidden|clip|scroll|auto)$/;let h=-1,lastRaw=-1,lastW=w.innerWidth,lastH=w.innerHeight,lastAt=0,burst=0,queued=false;const reset=()=>{seen.clear();burst=0};const measure=(r)=>{const b=r.getBoundingClientRect().height,sh=r.scrollHeight,ih=w.innerHeight;if(sh>ih)return max(b,sh);if(b<sh){let mb=b;const body=d.body;if(body){const sy=w.scrollY||0,st=[];for(let c=body.firstElementChild;c;c=c.nextElementSibling)st.push(c);while(st.length){const el=st.pop(),s=cs(el);if(s.display==="none")continue;const bt=el.getBoundingClientRect().bottom+sy;if(bt>mb)mb=bt;if(el.tagName==="DETAILS"&&!el.open)continue;if(!clip.test(s.overflowY)){for(let c=el.firstElementChild;c;c=c.nextElementSibling)st.push(c)}}}return min(sh,max(b,mb))}return b};const send=()=>{const r=d.documentElement;if(!r)return;const iw=w.innerWidth,ih=w.innerHeight,raw=measure(r);if(iw!==lastW){lastW=iw;lastH=ih;h=-1;lastRaw=-1;reset()}else if(ih!==lastH){lastH=ih;h=-1;lastRaw=-1;seen.clear()}else if(lastRaw>=0&&Math.abs(raw-lastRaw)<1)return;const n=ceil(raw);if(n===h)return;const t=now();if(t-lastAt>250)reset();else if(seen.has(n)||burst>=6)return;seen.add(n);burst++;lastAt=t;h=n;lastRaw=raw;post({ki_page:true,height:n,fill:Math.abs(raw-ih)<=1},"*")};const sched=()=>{if(queued)return;queued=true;raf(()=>{queued=false;send()})};const watch=()=>{const r=d.documentElement;if(typeof RO==="function"&&r){const o=new RO(send);o.observe(r);if(d.body)o.observe(d.body)}if(typeof MO==="function"&&r){new MO(sched).observe(r,{subtree:true,childList:true,attributes:true,characterData:true})}send()};for(const ev of["pointerdown","keydown","click","input","change"])w.addEventListener(ev,reset,true);w.addEventListener("transitionend",sched,true);w.addEventListener("animationend",sched,true);w.addEventListener("resize",sched);d.readyState==="loading"?w.addEventListener("DOMContentLoaded",watch):watch();w.addEventListener("load",send)})()</script>\n`;
 
 const READ        = 2 ** 20;
 const INBOUND_MAX     = 2 ** 20;
@@ -738,23 +738,38 @@ namespace Chat {
       if (text === "") {
         Chat.all(chat, { $: "note", text: "No words heard." });
       } else if (send) {
-        const { next } = Chat.draft_combine(chat.mem.draft, text, at, rev, chat.draft_rev);
-        const trimmed = next.trim();
-        if (trimmed === "") {
-          Chat.all(chat, { $: "note", text: "No words heard." });
-        } else if (Chat.archived(chat)) {
-          Chat.draft_set(chat, next, "", true, next.length);
-          Chat.all(chat, { $: "note", text: Chat.name(chat) + " is archived: restore it in Settings to message it." });
+        if (rev === null || rev !== chat.draft_rev) {
+          Chat.draft_insert(chat, text, at, rev);
+          Chat.all(chat, { $: "note", text: "Draft changed while transcribing; inserted text instead of sending." });
         } else {
-          const known_skills = new Set(Tools.slashes(chat.tools).map((s) => s.name));
-          const cmds = [...new Set(slash_tokens(trimmed).filter((n) => known_skills.has(n)))];
-          const led = await Chat.led(chat, trimmed, cmds.length > 0 ? cmds.join(" ") : null);
-          const why = await Run.take(chat.main, { kind: "user", text: led.text, images: [], ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }), ...(aloud ? { aloud: true as const } : {}) });
-          if (why === null) {
-            Chat.draft_set(chat, "", "", true, 0);
-          } else {
+          const { next } = Chat.draft_combine(chat.mem.draft, text, at, rev, chat.draft_rev);
+          const trimmed = next.trim();
+          if (trimmed === "") {
+            Chat.all(chat, { $: "note", text: "No words heard." });
+          } else if (Chat.archived(chat)) {
             Chat.draft_set(chat, next, "", true, next.length);
-            Chat.all(chat, { $: "note", text: why });
+            Chat.all(chat, { $: "note", text: Chat.name(chat) + " is archived: restore it in Settings to message it." });
+          } else {
+            const known_skills = new Set(Tools.slashes(chat.tools).map((s) => s.name));
+            const cmds = [...new Set(slash_tokens(trimmed).filter((n) => known_skills.has(n)))];
+            const led = await Chat.led(chat, trimmed, cmds.length > 0 ? cmds.join(" ") : null);
+            if (Main.chats.get(chat.id) !== chat) {
+              return;
+            }
+            if (chat.draft_rev !== rev) {
+              Chat.draft_insert(chat, text, at, rev);
+              Chat.all(chat, { $: "note", text: "Draft changed while transcribing; inserted text instead of sending." });
+            } else {
+              const why = await Run.take(chat.main, { kind: "user", text: led.text, images: [], ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }), ...(aloud ? { aloud: true as const } : {}) });
+              if (why === null) {
+                if (chat.draft_rev === rev) {
+                  Chat.draft_set(chat, "", "", true, 0);
+                }
+              } else {
+                Chat.draft_set(chat, next, "", true, next.length);
+                Chat.all(chat, { $: "note", text: why });
+              }
+            }
           }
         }
       } else {
@@ -1257,6 +1272,7 @@ namespace Chat {
     const prepare_compact = () => {
       Agy.drop(chat.id, chat.who);
       chat.mem.tail_at = null;
+      chat.mem.std_used = {};
       chat.tail_settle = true;
       if (chat.mem.talk === null && chat.mem.talk_was === null) {
         Memory.fit(chat.mem, true);
@@ -1691,6 +1707,7 @@ namespace Chat {
     chat.mem.talk_head = null;
     chat.mem.talk_was = null;
     chat.mem.used = {};
+    chat.mem.std_used = {};
     chat.talk_id = 0;
     chat.talk_was_id = 0;
     chat.mem.talked.clear();
@@ -1756,7 +1773,7 @@ namespace Chat {
     }
     const kept = mem.std_used[Chat.used_key(chat.pick)];
     const valid = kept !== undefined && kept.at >= 0 && kept.at <= mem.count ? kept : null;
-    const tokens = valid === null ? Chat.guess(chat) : valid.tokens;
+    const tokens = valid === null ? Chat.guess(chat) : valid.tokens + Math.ceil(Memory.talk_size(mem, mem.count, valid.at) / TOKEN);
     return { talk: false, used: Math.min(1, tokens / input), tokens, input, model: Chat.model_name(chat), guess: valid === null };
   }
 

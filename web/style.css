@@ -786,13 +786,11 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .prov-add { margin-top: 12px; }
 .models-dialog .clear-key { margin-top: 8px; }
 .models-dialog .manual-add { font-weight: 500; border-top: 1px solid var(--hair); }
-.card .set.key .field { margin-top: 0; }
-.card .set.key .from { margin-top: 6px; }
 .card .zdr .opt { font-size: 14px; color: var(--ink); }
 .card .mwrap { display: flex; flex-direction: column; gap: 8px; }
 
 /* a card's one model: a field that opens the model modal, then its
-   effort and speed when it has a choice of them */
+   effort when it has a choice of it */
 .set.one { display: flex; flex-direction: column; gap: 8px; }
 .one-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-weight: 500; }
 .onewrap { display: flex; flex-direction: column; gap: 8px; }

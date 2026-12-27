@@ -1435,8 +1435,9 @@ function view_knobs(v: View, pick: Pick): Knob[] {
   const name = prof?.name;
   const ranks = (prof?.falls ?? []).map((f) => f.model.label).join(", ");
   const choices = (move: Move) => view_choices(pick, move, v);
+  const short_model = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
   return [
-    { text: name ?? model, move: "model", hint: name === undefined ? model : name + ": " + ranks, choices: choices("model") },
+    { text: name ?? short_model, move: "model", hint: name === undefined ? model : name + ": " + ranks, choices: choices("model") },
     ...(effort === "" ? [] : [{ text: effort, move: "effort" as const, hint: effort + " effort", choices: choices("effort") }]),
   ];
 }
