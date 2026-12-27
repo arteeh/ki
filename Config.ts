@@ -1228,9 +1228,9 @@ function config_efforts_read(): Efforts {
     const out: Efforts = Object.create(null) as Efforts;
     for (const [k, v] of Object.entries(got)) {
       if (typeof v === "string" && v !== "") {
-        out[k] = v;
+        out[k] = Pick.normalize_effort(v);
       } else if (rec(v) && typeof v.effort === "string" && v.effort !== "") {
-        out[k] = { effort: v.effort };
+        out[k] = { effort: Pick.normalize_effort(v.effort) };
       }
     }
     return out;

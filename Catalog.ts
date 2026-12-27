@@ -53,8 +53,9 @@ async function fetch_openrouter(base: string, key: string): Promise<ProviderCata
     if (id === "" || /:(free|batch)$/.test(id) || !list(get(m, "supported_parameters")).includes("tools")) {
       return [];
     }
-    const efforts = Pick.levels(list(get(get(m, "reasoning"), "supported_efforts")).map(String));
-    const def = str(get(get(m, "reasoning"), "default_effort"));
+    const efforts = Pick.levels(list(get(get(m, "reasoning"), "supported_efforts")).map((e) => Pick.normalize_effort(String(e))));
+    const raw_def = str(get(get(m, "reasoning"), "default_effort"));
+    const def = raw_def === undefined ? undefined : Pick.normalize_effort(raw_def);
     const effort = efforts.length === 0 ? "" : def !== undefined && efforts.includes(def) ? def : efforts[Math.floor(efforts.length / 2)];
     const raw = list(get(get(m, "architecture"), "input_modalities")).map(String);
     const modalities = MODALITIES.filter((k) => raw.includes(k));

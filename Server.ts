@@ -339,7 +339,7 @@ namespace Chat {
     const was = mem.pick === null ? null : mem.pick as Pick & { vendor?: string };
     const saved = was === null ? null : Chat.pick_key(was);
     const moved = saved !== null && saved !== Chat.pick_key(pick);
-    const upgraded = was !== null && was.provider === undefined && typeof was.vendor === "string";
+    const upgraded = was !== null && ((was.provider === undefined && typeof was.vendor === "string") || (was.effort !== "" && was.effort !== Pick.normalize_effort(was.effort)));
     if (pick.model !== "" && (saved === null || moved || upgraded)) {
       mem.pick = pick;
       Memory.save(mem);
@@ -369,7 +369,7 @@ namespace Chat {
   }
 
   export function pick_key(pick: Pick & { vendor?: string }): string {
-    const norm = pick.provider !== undefined ? pick : { ...pick, provider: pick.vendor ?? "" };
+    const norm = { ...pick, provider: pick.provider ?? pick.vendor ?? "", effort: pick.effort === "" ? "" : Pick.normalize_effort(pick.effort) };
     return norm.profile ?? Pick.label(norm);
   }
 

@@ -95,8 +95,8 @@ export function normalize_provider_url(raw: string): string | null {
 }
 
 const PLAN_EFFORTS     = ["low", "medium", "high", "xhigh", "max"];
-const GOOGLE_EFFORTS_4 = ["Low", "Medium", "High", "Extra"];
-const GOOGLE_EFFORTS_3 = ["Low", "Medium", "High"];
+const GOOGLE_EFFORTS_4 = ["low", "medium", "high", "xhigh"];
+const GOOGLE_EFFORTS_3 = ["low", "medium", "high"];
 const GEMINI_MODS: Modality[] = ["audio", "video", "file"];
 
 export const STATIC_MODELS: Partial<Record<SubProvider, Listed[]>> = {
@@ -118,12 +118,12 @@ export const STATIC_MODELS: Partial<Record<SubProvider, Listed[]>> = {
     { label: "gpt-5.6-luna",  id: "gpt-5.6-luna",  efforts: PLAN_EFFORTS, effort: "medium", input: 872_000 },
   ],
   "google-sub": [
-    { label: "gemini-4-neon",     id: "gemini-4-neon",     efforts: GOOGLE_EFFORTS_4, effort: "High",   input: 1_048_576, modalities: GEMINI_MODS },
-    { label: "gemini-4-carbon",   id: "gemini-4-carbon",   efforts: GOOGLE_EFFORTS_3, effort: "High",   input: 1_048_576, modalities: GEMINI_MODS },
-    { label: "gemini-helium",     id: "gemini-helium",     efforts: GOOGLE_EFFORTS_4, effort: "High",   input: 1_048_576, modalities: GEMINI_MODS },
-    { label: "gemini-4-hydrogen", id: "gemini-4-hydrogen", efforts: GOOGLE_EFFORTS_4, effort: "High",   input: 1_048_576, modalities: GEMINI_MODS },
-    { label: "claude-opus-5-5",   id: "claude-opus-5-5",   efforts: GOOGLE_EFFORTS_3, effort: "Medium", input: 1_000_000, modalities: ["file"] },
-    { label: "claude-sonnet-5-5", id: "claude-sonnet-5-5", efforts: GOOGLE_EFFORTS_3, effort: "Medium", input: 1_000_000, modalities: ["file"] },
+    { label: "gemini-4-neon",     id: "gemini-4-neon",     efforts: GOOGLE_EFFORTS_4, effort: "high",   input: 1_048_576, modalities: GEMINI_MODS },
+    { label: "gemini-4-carbon",   id: "gemini-4-carbon",   efforts: GOOGLE_EFFORTS_3, effort: "high",   input: 1_048_576, modalities: GEMINI_MODS },
+    { label: "gemini-helium",     id: "gemini-helium",     efforts: GOOGLE_EFFORTS_4, effort: "high",   input: 1_048_576, modalities: GEMINI_MODS },
+    { label: "gemini-4-hydrogen", id: "gemini-4-hydrogen", efforts: GOOGLE_EFFORTS_4, effort: "high",   input: 1_048_576, modalities: GEMINI_MODS },
+    { label: "claude-opus-5-5",   id: "claude-opus-5-5",   efforts: GOOGLE_EFFORTS_3, effort: "medium", input: 1_000_000, modalities: ["file"] },
+    { label: "claude-sonnet-5-5", id: "claude-sonnet-5-5", efforts: GOOGLE_EFFORTS_3, effort: "medium", input: 1_000_000, modalities: ["file"] },
   ],
 };
 
@@ -141,6 +141,11 @@ const EFFORT_WORDS = new Set([...LEVELS, "extra"]);
 const SPEED_WORDS = new Set(SPEEDS);
 
 export namespace Pick {
+
+  export function normalize_effort(effort: string): string {
+    const low = effort.trim().toLowerCase();
+    return low === "extra" ? "xhigh" : low;
+  }
 
   // parse provider:model[:effort[:speed]] safely when model IDs contain colons (e.g. qwen3.5:35b)
   export function parse(text: string, known?: readonly string[]): ParsedPick | null {
@@ -176,7 +181,7 @@ export namespace Pick {
       if (tail === "" || EFFORT_WORDS.has(tail.toLowerCase())) {
         const before = rest.slice(0, last_ef);
         if (before !== "") {
-          effort = tail;
+          effort = tail === "" ? "" : Pick.normalize_effort(tail);
           rest = before;
         }
       }
@@ -189,14 +194,15 @@ export namespace Pick {
     if (parts.length === 0 || parts.length > 3 || parts[0] === "") {
       return null;
     }
-    return { id: parts[0], ...(parts[1] === undefined ? {} : { effort: parts[1] }), ...(parts[2] === undefined ? {} : { speed: parts[2] }) };
+    const effort = parts[1] === undefined ? undefined : parts[1] === "" ? "" : Pick.normalize_effort(parts[1]);
+    return { id: parts[0], ...(effort === undefined ? {} : { effort }), ...(parts[2] === undefined ? {} : { speed: parts[2] }) };
   }
 
   export function closest(model: Model, effort: string): string {
     if (model.efforts.length === 0) {
       return "";
     }
-    const low = effort.toLowerCase();
+    const low = Pick.normalize_effort(effort);
     const exact = model.efforts.find((e) => e.toLowerCase() === low);
     if (exact !== undefined) {
       return exact;
@@ -291,8 +297,8 @@ export namespace Pick {
     }
     const raw = efforts[key];
     const explicit = typeof raw !== "string";
-    const value = explicit ? raw.effort : raw;
-    const hit = model.efforts.find((e) => e.toLowerCase() === value.toLowerCase());
+    const value = Pick.normalize_effort(explicit ? raw.effort : raw);
+    const hit = model.efforts.find((e) => e.toLowerCase() === value);
     if (hit === undefined) {
       return undefined;
     }
@@ -311,7 +317,7 @@ export namespace Pick {
     if (model.efforts.length === 0) {
       return effort === "" ? "" : null;
     }
-    const low = effort.toLowerCase();
+    const low = Pick.normalize_effort(effort);
     const hit = model.efforts.find((e) => e.toLowerCase() === low);
     if (hit !== undefined) {
       return hit;
@@ -427,7 +433,8 @@ export namespace Pick {
   }
 
   export function read(x: unknown, offer: Offer): Pick | null {
-    const [profile, effort, speed, label] = [get(x, "profile"), get(x, "effort"), get(x, "speed"), get(x, "model")];
+    const [profile, raw_effort, speed, label] = [get(x, "profile"), get(x, "effort"), get(x, "speed"), get(x, "model")];
+    const effort = typeof raw_effort === "string" ? (raw_effort === "" ? "" : Pick.normalize_effort(raw_effort)) : raw_effort;
     if (profile !== undefined) {
       const first = typeof profile === "string" ? Pick.first(profile, offer) : undefined;
       return typeof profile === "string" && first !== undefined && typeof effort === "string" && Pick.takes(first.model, effort) ? Pick.profile(profile, offer, effort, String(speed)) : null;
@@ -500,7 +507,8 @@ export namespace Pick {
 
   export function refused(x: unknown, offer: Offer): string | null {
     const model = Pick.named_model(x, offer);
-    const effort = get(x, "effort");
+    const raw = get(x, "effort");
+    const effort = typeof raw === "string" ? (raw === "" ? "" : Pick.normalize_effort(raw)) : raw;
     return model !== undefined && typeof effort === "string" && !Pick.takes(model, effort) ? Pick.no_effort(model, effort) : null;
   }
 
@@ -600,10 +608,11 @@ export namespace Pick {
       given = Pick.on(Pick.alone(base), hit[0], hit[1], offer.efforts, offer.catalog);
     }
     if (spec.effort !== null) {
-      if (target === undefined || !Pick.offers(target, spec.effort)) {
+      const norm_e = spec.effort === "" ? "" : Pick.normalize_effort(spec.effort);
+      if (target === undefined || !Pick.offers(target, norm_e)) {
         return target === undefined ? "unknown model for effort " + spec.effort : Pick.no_effort(target, spec.effort);
       }
-      return Pick.on({ ...given, effort: spec.effort }, given.provider, target);
+      return Pick.on({ ...given, effort: norm_e }, given.provider, target);
     }
     return given;
   }

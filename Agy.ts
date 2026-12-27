@@ -2128,11 +2128,19 @@ export namespace Agy {
     }
   }
 
-  // the value of a thinking level the model offers, by agy's name for it
-  // or its value
+  // map Ki's lowercase effort name to Antigravity's thought_level wire value
+  const AGY_LEVEL_NAME: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" };
+
   export function level(options: unknown, effort: string): string {
     const levels = list(get(list(get(options, "configOptions")).find((o) => get(o, "id") === "thought_level"), "options"));
-    return text_of(get(levels.find((o) => get(o, "name") === effort), "value"), effort);
+    const low = effort.toLowerCase();
+    const agy_name = AGY_LEVEL_NAME[low] ?? effort;
+    const hit = levels.find((o) => {
+      const name = text_of(get(o, "name"), "").toLowerCase();
+      const val = text_of(get(o, "value"), "").toLowerCase();
+      return name === agy_name.toLowerCase() || val === low || name === low;
+    });
+    return text_of(get(hit, "value"), low);
   }
 
   // what a call that failed ends as: a quota or rate limit's wait, a sign-in
