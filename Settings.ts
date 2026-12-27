@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import type { Provider } from "./AskAI.ts";
 import { Catalog } from "./Catalog.ts";
 import * as config from "./Config.ts";
-import { err_code, err_why } from "./Err.ts";
+import { err_code, err_why, read_bytes } from "./Err.ts";
 import { get, rec } from "./Json.ts";
 import { is_openrouter_url, is_sub, normalize_provider_url, Pick, SUB_PROVIDERS, type ApiProvider, type Lists } from "./Pick.ts";
 import { VERSION } from "./Update.ts";
@@ -54,15 +54,16 @@ const TAIL = 4;
 const MASK = 20;
 
 function provider_view(p: ApiProvider, keys: Record<string, string>): ApiProviderView {
-  const from = config.provider_key_from(p.id, keys);
-  const raw_key = from === "env" ? config.provider_key(p.id) : (keys[p.id] ?? (p.id === config.OPENROUTER_ID ? keys.openrouter ?? "" : ""));
+  const openrouter = is_openrouter_url(p.url);
+  const from = config.provider_key_from(p.id, keys, p.url);
+  const raw_key = from === "env" ? config.provider_key(p.id) : (keys[p.id] ?? (p.id === config.OPENROUTER_ID && openrouter ? keys.openrouter ?? "" : ""));
   return {
     ...p,
-    openrouter : is_openrouter_url(p.url),
+    openrouter,
     has_key    : raw_key !== "",
     key_tail   : Settings.tail(raw_key),
     key_from   : from,
-    ...(p.id === config.OPENROUTER_ID ? { key_env: "OPENROUTER_API_KEY" } : {}),
+    ...(p.id === config.OPENROUTER_ID && openrouter ? { key_env: "OPENROUTER_API_KEY" } : {}),
   };
 }
 
@@ -74,9 +75,8 @@ function same_origin(a: string, b: string): boolean {
   }
 }
 
-function write_config_and_keys(file: Record<string, unknown>, keys: Record<string, string> | null): void {
+function write_config_and_keys(file: Record<string, unknown>, keys: Record<string, string> | null, prev_keys_text: string | null = null): void {
   const mode = fs.existsSync(config.FILE_PATH) ? fs.statSync(config.FILE_PATH).mode & 0o777 : 0o600;
-  write_whole(config.FILE_PATH, JSON.stringify(file, null, 2) + "\n", mode);
   if (keys !== null) {
     const out = config.keys_text(keys);
     if (out === null) {
@@ -85,19 +85,42 @@ function write_config_and_keys(file: Record<string, unknown>, keys: Record<strin
       write_whole(config.KEYS_PATH, out, 0o600);
     }
   }
+  try {
+    write_whole(config.FILE_PATH, JSON.stringify(file, null, 2) + "\n", mode);
+  } catch (err) {
+    if (keys !== null) {
+      try {
+        if (prev_keys_text === null) {
+          fs.rmSync(config.KEYS_PATH, { force: true });
+        } else {
+          write_whole(config.KEYS_PATH, prev_keys_text, 0o600);
+        }
+      } catch {}
+    }
+    throw err;
+  }
+}
+
+function list_str(x: unknown): string[] {
+  if (Array.isArray(x)) {
+    return x.map((v) => String(v).trim()).filter((v) => v !== "");
+  }
+  if (typeof x === "string") {
+    return x.split(",").map((v) => v.trim()).filter((v) => v !== "");
+  }
+  return [];
 }
 
 // materialize migrated Ki 58 fields onto config.json when writing api_providers
-function materialize_api(file: Record<string, unknown>, apis: ApiProvider[]): Record<string, unknown> {
+function materialize_api(file: Record<string, unknown>, apis: ApiProvider[], orig: Record<string, unknown> = file, changed: Set<string> = new Set()): Record<string, unknown> {
   const next: Record<string, unknown> = { ...file, api_providers: apis };
-  if (file.api_providers === undefined) {
-    if (typeof next.models === "string") {
-      const sub_only = next.models.split(",").map((m) => m.trim()).filter((m) => m !== "" && !m.includes("/")).join(",");
-      next.models = sub_only;
+  if (orig.api_providers === undefined) {
+    if (!changed.has("models") && next.models !== undefined) {
+      next.models = list_str(next.models).filter((m) => !m.includes("/")).join(",");
     }
-    if (typeof next.vendors === "string" && next.providers === undefined) {
-      const subs = next.vendors.split(",").map((v) => v.trim()).filter(is_sub).join(",");
-      next.providers = subs;
+    if (!changed.has("providers") && (orig.providers !== undefined || orig.vendors !== undefined)) {
+      const raw = orig.providers !== undefined ? orig.providers : orig.vendors;
+      next.providers = list_str(raw).filter(is_sub).join(",");
     }
     delete next.vendors;
     delete next.zdr;
@@ -109,13 +132,11 @@ async function read_json_body(req: Request): Promise<{ ok: true; body: Record<st
   if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) {
     return { ok: false, status: 415, error: "Request body must be JSON." };
   }
-  if (Number(req.headers.get("content-length") ?? 0) > BODY) {
+  const bytes = await read_bytes(req.body, req.headers.get("content-length"), BODY);
+  if (bytes === null) {
     return { ok: false, status: 413, error: "Too large." };
   }
-  const text = await req.text();
-  if (text.length > BODY) {
-    return { ok: false, status: 413, error: "Too large." };
-  }
+  const text = new TextDecoder().decode(bytes);
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -244,9 +265,6 @@ export namespace Settings {
       } else {
         return refuse(400, "Wrong value for " + key + ".", key);
       }
-      if (key === "models" && file.api_providers === undefined) {
-        next = materialize_api(next, apis);
-      }
       saved.push(key);
       changed.add(key);
     }
@@ -265,6 +283,9 @@ export namespace Settings {
       }
       saved.push("profiles");
       changed.add("profiles");
+    }
+    if (saved.length > 0 && file.api_providers === undefined) {
+      next = materialize_api(next, apis, file, changed);
     }
     if (changed.has("models") || changed.has("profiles")) {
       next = config.config_repair(next, changed.has("models"), changed.has("models"));
@@ -353,10 +374,14 @@ export namespace Settings {
     const openrouter = is_openrouter_url(url);
     const entry: ApiProvider = { id, name, url, enabled: true, models: [], ...(openrouter ? { zdr: true } : {}) };
     const next_apis = [...apis, entry];
-    const next_file = materialize_api(file, next_apis);
+    const next_file = materialize_api(file, next_apis, file);
+    const bad = Settings.check(next_file, new Set());
+    if (bad !== null) {
+      return refuse(400, bad.error);
+    }
     const next_keys = raw_key === "" ? null : { ...keys, [id]: raw_key };
     try {
-      write_config_and_keys(next_file, next_keys);
+      write_config_and_keys(next_file, next_keys, snap.keys);
     } catch (err) {
       return refuse(500, "Couldn't write settings: " + (err_code(err) ?? err_why(err)));
     }
@@ -417,14 +442,20 @@ export namespace Settings {
       }
       url = norm;
     }
+    if (body.key !== undefined && typeof body.key !== "string") {
+      return refuse(400, "Invalid API key.");
+    }
+    const trimmed_key = typeof body.key === "string" ? body.key.trim() : "";
     const url_changed = url !== prev.url;
     const origin_changed = !same_origin(url, prev.url);
-    const has_stored_key = (keys[id] ?? "") !== "" || (id === config.OPENROUTER_ID && (keys.openrouter ?? "") !== "");
-    if (origin_changed && has_stored_key && body.key === undefined && body.clear_key !== true) {
+    const prev_key_from = config.provider_key_from(id, keys, prev.url);
+    const has_effective_key = prev_key_from === "env" || (keys[id] ?? "") !== "" || (id === config.OPENROUTER_ID && is_openrouter_url(prev.url) && (keys.openrouter ?? "") !== "");
+    if (origin_changed && has_effective_key && trimmed_key === "" && body.clear_key !== true) {
       return refuse(400, "Re-enter or clear the API key when changing the URL host.");
     }
+    const next_key_env = id === config.OPENROUTER_ID && is_openrouter_url(url) && config.has_env_openrouter_key();
     if (body.clear_key === true) {
-      if (config.provider_key_from(id, keys) === "env") {
+      if (next_key_env) {
         return refuse(400, "API key is set by OPENROUTER_API_KEY on the server.");
       }
       delete next_keys[id];
@@ -432,24 +463,21 @@ export namespace Settings {
         delete next_keys.openrouter;
       }
       key_changed = true;
-    } else if (body.key !== undefined) {
-      if (typeof body.key !== "string") {
+    } else if (trimmed_key !== "") {
+      if (next_key_env) {
+        return refuse(400, "API key is set by OPENROUTER_API_KEY on the server.");
+      }
+      if (trimmed_key.length > KEY || /[\x00-\x1f\x7f]/.test(trimmed_key)) {
         return refuse(400, "Invalid API key.");
       }
-      const trimmed = body.key.trim();
-      if (trimmed !== "") {
-        if (config.provider_key_from(id, keys) === "env") {
-          return refuse(400, "API key is set by OPENROUTER_API_KEY on the server.");
-        }
-        if (trimmed.length > KEY || /[\x00-\x1f\x7f]/.test(trimmed)) {
-          return refuse(400, "Invalid API key.");
-        }
-        next_keys[id] = trimmed;
-        if (id === config.OPENROUTER_ID) {
-          delete next_keys.openrouter;
-        }
-        key_changed = true;
+      next_keys[id] = trimmed_key;
+      if (id === config.OPENROUTER_ID) {
+        delete next_keys.openrouter;
       }
+      key_changed = true;
+    } else if (origin_changed && id === config.OPENROUTER_ID && "openrouter" in next_keys) {
+      delete next_keys.openrouter;
+      key_changed = true;
     }
     if (body.enabled !== undefined) {
       if (typeof body.enabled !== "boolean") {
@@ -505,12 +533,16 @@ export namespace Settings {
       ...(fast === undefined ? {} : { fast }),
     };
     const next_apis = apis.map((p, k) => (k === idx ? updated : p));
-    let next_file = materialize_api(file, next_apis);
+    let next_file = materialize_api(file, next_apis, file);
     if (models_changed) {
       next_file = config.config_repair(next_file, true, true);
     }
+    const bad = Settings.check(next_file, new Set());
+    if (bad !== null) {
+      return refuse(400, bad.error);
+    }
     try {
-      write_config_and_keys(next_file, key_changed ? next_keys : null);
+      write_config_and_keys(next_file, key_changed ? next_keys : null, snap.keys);
     } catch (err) {
       return refuse(500, "Couldn't write settings: " + (err_code(err) ?? err_why(err)));
     }
@@ -540,8 +572,12 @@ export namespace Settings {
       return refuse(404, "Provider not found.");
     }
     const next_apis = apis.filter((p) => p.id !== id);
-    let next_file = materialize_api(file, next_apis);
-    next_file = config.config_repair(next_file, true, true);
+    let next_file = materialize_api(file, next_apis, file);
+    next_file = config.config_repair(next_file, true, true, id, apis);
+    const bad = Settings.check(next_file, new Set());
+    if (bad !== null) {
+      return refuse(400, bad.error);
+    }
     const next_keys = { ...keys };
     let key_changed = false;
     if (id in next_keys) {
@@ -553,7 +589,7 @@ export namespace Settings {
       key_changed = true;
     }
     try {
-      write_config_and_keys(next_file, key_changed ? next_keys : null);
+      write_config_and_keys(next_file, key_changed ? next_keys : null, snap.keys);
     } catch (err) {
       return refuse(500, "Couldn't write settings: " + (err_code(err) ?? err_why(err)));
     }
@@ -673,6 +709,7 @@ export namespace Settings {
         ? Settings.shown(config.config_profiles_set(file)).find((p) => p.id === comp_first || p.name === comp_first.trim())?.name ?? config.PROFILE_NAMES.get(comp_first) ?? comp_first
         : comp_val;
       const error = comp && process.env.KI_COMPACTOR !== undefined ? "KI_COMPACTOR names " + comp_label + ", which this leaves out: change KI_COMPACTOR on the server first."
+        : key === "profiles" && process.env.KI_PROFILES !== undefined ? "KI_PROFILES references a removed provider or model: change KI_PROFILES on the server first."
         : comp ? comp_label + " isn't offered by the providers and models checked: pick another." : key === "providers" ? "There is no provider " + text.replace(/^providers can't offer /, "") + "." : text + ".";
       return { error, key };
     }

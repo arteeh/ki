@@ -349,7 +349,11 @@ export const HARNESSES  = DIR + "/harnesses";
 export const CLAUDE     = config_path(config_get("claude", ""));
 
 const ENV_OPENROUTER_KEY = config_key("OPENROUTER_API_KEY");
-const KEYS: Record<string, string> = config_keys(keys_read());
+let INIT_APIS: ApiProvider[] = [];
+try {
+  INIT_APIS = config_api_providers(FILE);
+} catch {}
+const KEYS: Record<string, string> = config_keys(keys_read(), INIT_APIS);
 
 // static subscription model lists + in-memory API provider lists
 export const LISTS: Lists = { own: STATIC_MODELS, api: Object.create(null) as Record<string, Listed[] | null>, stt: Object.create(null) as Record<string, Stt[] | null>, tts: Object.create(null) as Record<string, TtsModel[] | null> };
@@ -428,18 +432,37 @@ export function provider_fast(id: Provider): boolean {
   return p !== undefined && is_openrouter_url(p.url) && p.fast === true;
 }
 
+export function has_env_openrouter_key(): boolean {
+  return ENV_OPENROUTER_KEY !== "";
+}
+
 export function provider_key(id: Provider): string {
   return KEYS[id] ?? "";
 }
 
-export function provider_key_from(id: Provider, kept: Record<string, string>): From {
-  if (id === OPENROUTER_ID && ENV_OPENROUTER_KEY !== "") {
+export function all_provider_keys(): string[] {
+  return Object.values(KEYS);
+}
+
+export function provider_key_from(id: Provider, kept: Record<string, string>, url?: string): From {
+  const effective_url = url ?? api_provider(id)?.url;
+  const is_or = id === OPENROUTER_ID && (effective_url === undefined || is_openrouter_url(effective_url));
+  if (is_or && ENV_OPENROUTER_KEY !== "") {
     return "env";
   }
-  if ((kept[id] ?? "") !== "" || (id === OPENROUTER_ID && (kept.openrouter ?? "") !== "")) {
+  if ((kept[id] ?? "") !== "" || (is_or && (kept.openrouter ?? "") !== "")) {
     return "file";
   }
   return "default";
+}
+
+export function provider_gen(id: Provider): string | null {
+  const p = api_provider(id);
+  if (p === undefined) {
+    return null;
+  }
+  const key = provider_key(id);
+  return p.url + "\0" + (key === "" ? "" : String(Bun.hash(key)));
 }
 
 export function provider_name(id: Provider): string {
@@ -515,12 +538,14 @@ export function config_api_providers(file: Record<string, unknown>): ApiProvider
   return out;
 }
 
+function default_api_provider(providers: ApiProvider[]): ApiProvider | null {
+  return providers.find((p) => p.id === OPENROUTER_ID) ?? providers.find((p) => is_openrouter_url(p.url)) ?? providers[0] ?? null;
+}
+
 export function config_voice_provider(providers: ApiProvider[] = API_PROVIDERS, raw: string = VOICE_PROVIDER): ApiProvider | null {
   const id = raw.trim();
-  if (id !== "") {
-    return providers.find((p) => p.id === id) ?? null;
-  }
-  return providers.find((p) => p.id === OPENROUTER_ID) ?? providers.find((p) => is_openrouter_url(p.url)) ?? providers[0] ?? null;
+  const hit = id !== "" ? (providers.find((p) => p.id === id) ?? null) : default_api_provider(providers);
+  return hit !== null && hit.enabled ? hit : null;
 }
 
 export function config_tts_provider(providers: ApiProvider[] = API_PROVIDERS, raw: string = TTS_PROVIDER): ApiProvider | null {
@@ -580,7 +605,8 @@ function config_default_compactor(file: Record<string, unknown>, def: string, us
   if (provider === undefined || model === undefined) {
     return def;
   }
-  return model.effort === "" ? provider + ":" + model.label : [provider, model.label, model.effort].join(":");
+  const known = is_sub(provider) ? sub_models : apis.find((p) => p.id === provider)?.models;
+  return Pick.format(provider, model.label, model.effort, known);
 }
 
 function config_default_models(file: Record<string, unknown>): string {
@@ -1107,13 +1133,19 @@ function config_key(name: string): string {
   return key;
 }
 
-function config_keys(kept: Record<string, string>): Record<string, string> {
+function config_keys(kept: Record<string, string>, apis: ApiProvider[]): Record<string, string> {
   const out: Record<string, string> = { ...kept };
-  if ((out[OPENROUTER_ID] ?? "") === "" && (kept.openrouter ?? "") !== "") {
-    out[OPENROUTER_ID] = kept.openrouter;
-  }
-  if (ENV_OPENROUTER_KEY !== "") {
-    out[OPENROUTER_ID] = ENV_OPENROUTER_KEY;
+  const or_prov = apis.find((p) => p.id === OPENROUTER_ID);
+  const or_is_or = or_prov !== undefined && is_openrouter_url(or_prov.url);
+  if (or_is_or) {
+    if ((out[OPENROUTER_ID] ?? "") === "" && (kept.openrouter ?? "") !== "") {
+      out[OPENROUTER_ID] = kept.openrouter;
+    }
+    if (ENV_OPENROUTER_KEY !== "") {
+      out[OPENROUTER_ID] = ENV_OPENROUTER_KEY;
+    }
+  } else {
+    delete out.openrouter;
   }
   return out;
 }
@@ -1180,7 +1212,7 @@ export function tts_max_chars(prov: ApiProvider, model: string): number {
 
 export function config_reload(): void {
   const file = config_file();
-  const keys = config_keys(keys_read());
+  const keys = config_keys(keys_read(), config_api_providers(file));
   for (const k of Object.keys(KEYS)) {
     delete KEYS[k];
   }
@@ -1217,19 +1249,27 @@ export function config_reload(): void {
   RELOADED.forEach((f) => f());
 }
 
-export function config_provider_models(id: Provider, got: { models: Listed[]; stt?: Stt[]; tts?: TtsModel[] }): void {
+export function config_provider_models(id: Provider, got: { models: Listed[]; stt?: Stt[]; tts?: TtsModel[] }, expected_gen?: string | null): boolean {
+  if (expected_gen !== undefined && provider_gen(id) !== expected_gen) {
+    return false;
+  }
   LISTS.api[id] = got.models;
   if (got.stt !== undefined) {
     LISTS.stt[id] = got.stt;
+  } else {
+    delete LISTS.stt[id];
   }
   if (got.tts !== undefined) {
     LISTS.tts[id] = got.tts;
+  } else {
+    delete LISTS.tts[id];
   }
   try {
     config_reload();
   } catch (err) {
     console.error("ki: provider models changed, but " + err_why(err));
   }
+  return true;
 }
 
 export function config_clear_provider_lists(id: Provider): void {
@@ -1248,7 +1288,7 @@ export function config_effort_used(pick: Picked): void {
   write_whole(EFFORTS_PATH, JSON.stringify(EFFORTS, null, 2) + "\n");
 }
 
-export function config_repair(file: Record<string, unknown>, repair_models = true, repair_profiles = repair_models): Record<string, unknown> {
+export function config_repair(file: Record<string, unknown>, repair_models = true, repair_profiles = repair_models, deleted_id?: string, prev_apis?: ApiProvider[]): Record<string, unknown> {
   const next = { ...file };
   const apis = config_api_providers(next);
   const sub_models = config_models(config_value(next, "models"));
@@ -1292,13 +1332,17 @@ export function config_repair(file: Record<string, unknown>, repair_models = tru
       delete next.compactor;
     }
   }
+  const prev_def = prev_apis === undefined ? null : default_api_provider(prev_apis);
   const vp = (config_str(next.voice_provider) ?? "").trim();
-  if (vp !== "" && !apis.some((p) => p.id === vp)) {
+  if ((vp !== "" && !apis.some((p) => p.id === vp)) || (vp === "" && deleted_id !== undefined && prev_def?.id === deleted_id)) {
     delete next.voice_provider;
+    delete next.voice;
   }
   const tp = (config_str(next.tts_provider) ?? "").trim();
-  if (tp !== "" && !apis.some((p) => p.id === tp)) {
+  if ((tp !== "" && !apis.some((p) => p.id === tp)) || (tp === "" && deleted_id !== undefined && prev_def?.id === deleted_id)) {
     delete next.tts_provider;
+    delete next.tts;
+    delete next.tts_voice;
   }
   return next;
 }

@@ -161,6 +161,14 @@ export namespace Pick {
     if (known?.includes(rest)) {
       return { provider, model: rest };
     }
+    const dbl = rest.lastIndexOf("::");
+    if (dbl > 0) {
+      const before = rest.slice(0, dbl);
+      const tail = rest.slice(dbl + 2);
+      if (before !== "" && (tail === "" || EFFORT_WORDS.has(tail.toLowerCase()))) {
+        return { provider, model: before, effort: tail === "" ? "" : Pick.normalize_effort(tail) };
+      }
+    }
     let effort: string | undefined;
     const last_sp = rest.lastIndexOf(":");
     if (last_sp > 0) {
@@ -185,6 +193,17 @@ export namespace Pick {
       }
     }
     return { provider, model: rest, ...(effort === undefined ? {} : { effort }) };
+  }
+
+  export function format(provider: Provider, model: string, effort: string, known?: readonly string[]): string {
+    if (effort === "") {
+      const last = model.lastIndexOf(":");
+      const tail = last > 0 ? model.slice(last + 1) : "";
+      const ambiguous = last > 0 && (tail === "" || EFFORT_WORDS.has(tail.toLowerCase()) || LEGACY_SPEEDS.has(tail));
+      return provider + ":" + model + (ambiguous ? "::" : "");
+    }
+    const sep = known?.includes(model + ":" + effort) ? "::" : ":";
+    return provider + ":" + model + sep + effort;
   }
 
   export function parse_profile(text: string): { id: string; effort?: string } | null {

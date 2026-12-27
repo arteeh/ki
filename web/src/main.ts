@@ -4703,6 +4703,9 @@ function settings_draw(page: Page, seq: number): void {
       if (value === "") {
         return [null, "No dictation model set."];
       }
+      if (!vp.enabled) {
+        return [{ ...none, text: value, off: true }, vp.name + " is disabled."];
+      }
       if (vp.openrouter) {
         const why = voice_why(vp, value);
         return [{ ...none, text: value, off: why !== undefined }, !vp.has_key ? "No API key set for " + vp.name + "." : why === undefined ? "" : why + "."];
@@ -4713,6 +4716,9 @@ function settings_draw(page: Page, seq: number): void {
       const tp = selected_tts_provider();
       if (tp === null) return [null, "Add an API provider to use speech."];
       if (value === "") return [null, ""];
+      if (!tp.enabled) {
+        return [{ ...none, text: value, off: true }, tp.name + " is disabled."];
+      }
       if (tp.openrouter) {
         const why = tts_why(tp, value);
         return [{ ...none, text: value, off: why !== undefined }, !tp.has_key ? "No API key set for " + tp.name + "." : why === undefined ? "" : why + "."];
@@ -4919,19 +4925,25 @@ function settings_draw(page: Page, seq: number): void {
     const el = where?.querySelector(":scope > .err");
     if (el) el.textContent = why;
   };
+  const prov_gen = (p: ApiProviderView): string => [p.url, p.has_key ? "1" : "0", p.key_tail, p.key_from].join("\0");
+  const same_provider = (previous: Page, next: Page, id: string): boolean => {
+    const a = previous.api_providers.find((p) => p.id === id);
+    const b = next.api_providers.find((p) => p.id === id);
+    return a !== undefined && b !== undefined && prov_gen(a) === prov_gen(b);
+  };
   const preserve_lists = (previous: Page, next: Page) => {
     for (const [id, list] of Object.entries(previous.lists.api)) {
-      if ((next.lists.api[id] === undefined || next.lists.api[id] === null) && list !== null && next.api_providers.some((p) => p.id === id)) {
+      if ((next.lists.api[id] === undefined || next.lists.api[id] === null) && list !== null && same_provider(previous, next, id)) {
         next.lists.api[id] = list;
       }
     }
     for (const [id, list] of Object.entries(previous.lists.stt)) {
-      if ((next.lists.stt[id] === undefined || next.lists.stt[id] === null) && list !== null && next.api_providers.some((p) => p.id === id)) {
+      if ((next.lists.stt[id] === undefined || next.lists.stt[id] === null) && list !== null && same_provider(previous, next, id)) {
         next.lists.stt[id] = list;
       }
     }
     for (const [id, list] of Object.entries(previous.lists.tts)) {
-      if ((next.lists.tts[id] === undefined || next.lists.tts[id] === null) && list !== null && next.api_providers.some((p) => p.id === id)) {
+      if ((next.lists.tts[id] === undefined || next.lists.tts[id] === null) && list !== null && same_provider(previous, next, id)) {
         next.lists.tts[id] = list;
       }
     }
@@ -5391,7 +5403,7 @@ function settings_draw(page: Page, seq: number): void {
       let next_val: string;
       if (conf.has(head)) {
         const parsed = Pick.parse(value.value, conf.get(head));
-        next_val = parsed !== null ? [parsed.provider, parsed.model, target.value].join(":") : value.value;
+        next_val = parsed !== null ? Pick.format(parsed.provider, parsed.model, target.value, conf.get(parsed.provider)) : value.value;
       } else {
         next_val = [head, target.value].join(":");
       }
@@ -5489,6 +5501,8 @@ function settings_draw(page: Page, seq: number): void {
     } else if (b?.classList.contains("prov-del")) {
       const id = b.dataset.p ?? "";
       if (id === "" || deleting_providers.has(id)) return;
+      const ap = api_of(id);
+      if (!confirm("Delete provider " + (ap?.name ?? id) + "? Its API key and any profile entries using it will be removed.")) return;
       deleting_providers.add(id);
       b.disabled = true;
       void fetch("/api/providers/" + encodeURIComponent(id), { method: "DELETE" })
@@ -5549,7 +5563,7 @@ function settings_draw(page: Page, seq: number): void {
     const order = [...page.usable, ...offered.filter((v) => !page.usable.includes(v))].filter((v) => offered.includes(v));
     const provider = order.find((v) => (cat[v] ?? []).length > 0);
     const model = provider === undefined ? undefined : cat[provider]?.[0];
-    return provider === undefined || model === undefined ? (row("compactor")?.def ?? "") : model.effort === "" ? provider + ":" + model.label : [provider, model.label, model.effort].join(":");
+    return provider === undefined || model === undefined ? (row("compactor")?.def ?? "") : Pick.format(provider, model.label, model.effort, configured_map().get(provider));
   };
   const refresh_default_compactor = () => {
     const comp_row = row("compactor");
@@ -5565,8 +5579,16 @@ function settings_draw(page: Page, seq: number): void {
     }
   };
   const fetch_provider_models = (id: string): Promise<ProvResult> => {
-    const existing = prov_flights.get(id);
+    const start_prov = api_of(id);
+    if (start_prov === undefined) return Promise.resolve({ ok: false, error: "Provider not found." });
+    const gen = prov_gen(start_prov);
+    const flight_key = id + "\0" + gen;
+    const existing = prov_flights.get(flight_key);
     if (existing !== undefined) return existing;
+    const still_matches = () => {
+      const cur = api_of(id);
+      return cur !== undefined && prov_gen(cur) === gen;
+    };
     const run = (async (): Promise<ProvResult> => {
       const r = await fetch("/api/providers/" + encodeURIComponent(id) + "/models", { signal: AbortSignal.timeout(25_000) }).catch(() => null);
       if (r?.status === 401) {
@@ -5575,10 +5597,12 @@ function settings_draw(page: Page, seq: number): void {
       }
       const out = r === null ? null : ((await r.json().catch(() => null)) as { models?: Listed[]; stt?: Stt[]; tts?: TtsModel[]; openrouter?: boolean; error?: string } | null);
       if (r?.ok && Array.isArray(out?.models)) {
-        if (active_page()) {
+        if (active_page() && still_matches()) {
           page.lists.api[id] = out.models;
           if (Array.isArray(out.stt)) page.lists.stt[id] = out.stt;
+          else delete page.lists.stt[id];
           if (Array.isArray(out.tts)) page.lists.tts[id] = out.tts;
+          else delete page.lists.tts[id];
           provider_errs.delete(id);
           refresh_default_compactor();
           blocks_draw(undefined, id);
@@ -5592,15 +5616,15 @@ function settings_draw(page: Page, seq: number): void {
         return { ok: true, models: out.models, stt: out.stt, tts: out.tts, openrouter: out.openrouter === true };
       }
       const msg = out?.error ?? "Could not load models.";
-      if (active_page()) {
+      if (active_page() && still_matches()) {
         provider_errs.set(id, msg);
         warning();
       }
       return { ok: false, error: msg };
     })().finally(() => {
-      prov_flights.delete(id);
+      prov_flights.delete(flight_key);
     });
-    prov_flights.set(id, run);
+    prov_flights.set(flight_key, run);
     return run;
   };
 
@@ -5843,7 +5867,8 @@ function settings_draw(page: Page, seq: number): void {
     modal("Choose model · " + (Html.ONE_FOR[key] ?? key), items, NONE, (value) => {
       const [cur_one] = one_of(key, input.value);
       const effort = cur_one?.effort ?? "";
-      const raw_next = value + (effort !== "" ? ":" + effort : "");
+      const ci = value.indexOf(":");
+      const raw_next = ci > 0 ? Pick.format(value.slice(0, ci), value.slice(ci + 1), effort, conf.get(value.slice(0, ci))) : value + (effort !== "" ? ":" + effort : "");
       input.value = Html.pick_mend(raw_next, catalog(), enabled_providers(), avail_profiles(), conf);
       save(key, input.value, input.closest<HTMLElement>(".set") ?? undefined);
       ones_draw();

@@ -311,7 +311,7 @@ function own52() {
     const vendor = [...usable, ...VENDORS.filter((v) => !usable.includes(v))].filter((v) => vendors.includes(v)).find((v) => model(v) !== undefined);
     if (conf.models === undefined) {
       conf.models = models.join(",");
-      said.push("config.json names the models Ki 51 offered, to keep them on: Ki now reads its vendors' lists of models.");
+      said.push("config.json names the models Ki 51 offered, to keep them on: Ki now reads its providers' lists of models.");
     }
     const picked = vendor === undefined ? [] : ["pick", "compactor"].filter((k) => conf[k] === undefined);
     picked.forEach((k) => (conf[k] = vendor + ":" + model(vendor) + ":medium:slow"));

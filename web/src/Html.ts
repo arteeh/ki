@@ -669,7 +669,7 @@ export function pick_mend(text: string, catalog: Catalog, providers: Provider[],
   }
   const raw_e = parsed.effort ?? "";
   const effort = raw_e !== "" ? Pick.closest(m, raw_e) : m.effort;
-  return effort === "" ? parsed.provider + ":" + m.label : [parsed.provider, m.label, effort].join(":");
+  return Pick.format(parsed.provider, m.label, effort, configured.get(parsed.provider));
 }
 
 function section_html(title: string, body: string, sub = ""): string {

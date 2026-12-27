@@ -286,7 +286,7 @@ export namespace Harness {
     if (got.raw !== file.sha256) {
       return "its sha256 is not the one Ki " + VERSION + " pins";
     }
-    return file.sha512 !== undefined && got.sha512 !== file.sha512 ? "its sha512 is not the one in its vendor's manifest" : null;
+    return file.sha512 !== undefined && got.sha512 !== file.sha512 ? "its sha512 is not the one in its provider's manifest" : null;
   }
 
   // why the vendor's own check refuses it: Anthropic's manifest of the

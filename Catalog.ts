@@ -1,4 +1,4 @@
-import { err_why } from "./Err.ts";
+import { err_redact, err_why } from "./Err.ts";
 import { get, list, str } from "./Json.ts";
 import { API_DEFAULT, is_openrouter_url, normalize_provider_url, Pick, type Listed, type Modality, type Stt, type TtsModel } from "./Pick.ts";
 
@@ -10,10 +10,6 @@ type ProviderCatalog = { models: Listed[]; stt?: Stt[]; tts?: TtsModel[]; openro
 type TestResult = { ok: true; count: number; models: string[]; openrouter: boolean } | { ok: false; error: string };
 
 const IN_FLIGHT = new Map<string, Promise<ProviderCatalog>>();
-
-function redact(text: string, key: string): string {
-  return key === "" ? text : text.replaceAll(key, "[redacted]");
-}
 
 async function fetch_json(url: string, key: string, wait: number): Promise<unknown> {
   const headers: Record<string, string> = {};
@@ -126,7 +122,7 @@ async function fetch_generic(base: string, key: string): Promise<ProviderCatalog
       continue;
     }
     seen.add(id);
-    const input = pos_int(get(m, "context_length")) || pos_int(get(m, "max_context_length")) || pos_int(get(m, "loaded_context_length")) || API_DEFAULT.input;
+    const input = pos_int(get(m, "loaded_context_length")) || pos_int(get(m, "context_length")) || pos_int(get(m, "max_context_length")) || API_DEFAULT.input;
     models.push({ label: id, id, efforts: API_DEFAULT.efforts, effort: API_DEFAULT.effort, input });
   }
   return { models, openrouter: false };
@@ -143,7 +139,7 @@ export namespace Catalog {
     }
     const run = (is_openrouter_url(url) ? fetch_openrouter(url, key) : fetch_generic(url, key))
       .catch((err: unknown) => {
-        throw new Error(redact(err_why(err), key));
+        throw new Error(err_redact(err_why(err), [key]));
       })
       .finally(() => {
         IN_FLIGHT.delete(flight_key);
@@ -172,7 +168,7 @@ export namespace Catalog {
       }
       return { ok: true, count: models.length, models, openrouter };
     } catch (err) {
-      const why = redact(err_why(err), key);
+      const why = err_redact(err_why(err), [key]);
       if (why === "HTTP 401") {
         return { ok: false, error: "Unauthorized (HTTP 401): check the API key." };
       }

@@ -36,7 +36,7 @@ import { JOB, Machine } from "./Machine.ts";
 import { HEADS } from "./Heads.ts";
 import { ACTIVE, ENTRIES_MAX, FOCUSED, FRAME, IDLE, IMAGES, limit_note, live_push, MEDIA, media_kind, media_name, media_query_name, media_refs, media_url, moved_job, PING, QUIT, slash_tokens, SUMMARIES, TICK, TURN, WIRE, type Answer, type Aside, type Dims, type Entry, type Live, type Part, type Pending, type Queued, type Server as Out, type Stub, type Sums, type Talk as Meter, TOKEN, type Wait, type Mate } from "./View.ts";
 import * as config from "./Config.ts";
-import { err_code, err_stack, err_why } from "./Err.ts";
+import { err_code, err_redact, err_stack, err_why, read_bytes } from "./Err.ts";
 import { get, rec, text_of } from "./Json.ts";
 import hello_md from "./prompts/hello.md" with { type: "text" };
 import app_js from "./web/app.js" with { type: "file" };
@@ -762,7 +762,7 @@ namespace Chat {
       }
     } catch (err) {
       if (Main.chats.get(chat.id) === chat) {
-        Chat.all(chat, { $: "note", text: err_why(err) });
+        Chat.all(chat, { $: "note", text: err_redact(err_why(err), config.all_provider_keys()) });
       }
     } finally {
       await body.fh.close().catch(() => {});
@@ -4832,11 +4832,14 @@ namespace Main {
     void Peers.refresh_all().catch(() => {});
     setInterval(() => void Peers.refresh_all().catch(() => {}), PEERS_REFRESH).unref();
     for (const ap of config.API_PROVIDERS) {
-      if (ap.enabled && config.is_openrouter_provider(ap.id)) {
-        void Catalog.provider(ap.url, config.provider_key(ap.id)).then((got) => {
-          config.config_provider_models(ap.id, got);
-          Main.offer();
-        }, (err: unknown) => console.error("ki: " + ap.name + " models: " + err_why(err)));
+      if (ap.enabled && (config.is_openrouter_provider(ap.id) || ap.models.length > 0)) {
+        const gen = config.provider_gen(ap.id);
+        const key = config.provider_key(ap.id);
+        void Catalog.provider(ap.url, key).then((got) => {
+          if (config.config_provider_models(ap.id, got, gen)) {
+            Main.offer();
+          }
+        }, (err: unknown) => console.error("ki: " + ap.name + " models: " + err_redact(err_why(err), [key])));
       }
     }
     process.on("unhandledRejection", Main.unowned);
@@ -5306,13 +5309,17 @@ namespace Main {
     if (ap === undefined) {
       return Response.json({ error: "Provider not found." }, { status: 404, headers: fresh });
     }
+    const gen = config.provider_gen(ap.id);
+    const key = config.provider_key(ap.id);
     try {
-      const got = await Catalog.provider(ap.url, config.provider_key(ap.id));
-      config.config_provider_models(ap.id, got);
+      const got = await Catalog.provider(ap.url, key);
+      if (!config.config_provider_models(ap.id, got, gen)) {
+        return Response.json({ error: "Provider changed while loading models." }, { status: 409, headers: fresh });
+      }
       Main.offer();
       return Response.json(got, { headers: fresh });
     } catch (err) {
-      return Response.json({ error: "Could not reach " + ap.name + " (" + err_why(err) + ")." }, { status: 502, headers: fresh });
+      return Response.json({ error: "Could not reach " + ap.name + " (" + err_redact(err_why(err), [key]) + ")." }, { status: 502, headers: fresh });
     }
   }
 
@@ -5321,10 +5328,11 @@ namespace Main {
     if (req.method !== "POST") {
       return new Response("tts requires POST", { status: 405 });
     }
-    const raw = await req.text().catch(() => "");
-    if (raw.length > 65536) {
+    const bytes = await read_bytes(req.body, req.headers.get("content-length"), 65536).catch(() => null);
+    if (bytes === null) {
       return Response.json({ error: "Text too large." }, { status: 413, headers: fresh });
     }
+    const raw = new TextDecoder().decode(bytes);
     let body: unknown;
     try {
       body = JSON.parse(raw);
@@ -5345,7 +5353,7 @@ namespace Main {
       if (req.signal.aborted) {
         return new Response(null, { status: 499, headers: fresh });
       }
-      return Response.json({ error: err_why(err) }, { status: 502, headers: fresh });
+      return Response.json({ error: err_redact(err_why(err), config.all_provider_keys()) }, { status: 502, headers: fresh });
     }
   }
 

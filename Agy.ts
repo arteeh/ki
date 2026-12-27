@@ -2140,7 +2140,7 @@ export namespace Agy {
       const val = text_of(get(o, "value"), "").toLowerCase();
       return name === agy_name.toLowerCase() || val === low || name === low;
     });
-    return text_of(get(hit, "value"), low);
+    return text_of(get(hit, "value"), agy_name);
   }
 
   // what a call that failed ends as: a quota or rate limit's wait, a sign-in

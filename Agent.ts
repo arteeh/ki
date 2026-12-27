@@ -3,7 +3,7 @@ import { OpenAI, type MediaCache } from "./OpenAI.ts";
 import { Limit } from "./Limit.ts";
 import { live_push, type At, type Live } from "./View.ts";
 import { Machine, type Spec } from "./Machine.ts";
-import { err_why } from "./Err.ts";
+import { err_redact, err_why } from "./Err.ts";
 import { get } from "./Json.ts";
 
 export type Out = { text: string; fail: boolean; imgs?: Img[]; media?: Media[]; empty?: boolean };
@@ -340,12 +340,12 @@ export namespace Agent {
       } as RequestInit);
       const text = res.ok && res.body ? null : await res.text();
       const spent = text !== null && SPENT.test(text);
-      const why = "HTTP " + res.status + ": " + Agent.reason(text ?? "");
+      const why = err_redact("HTTP " + res.status + ": " + Agent.reason(text ?? ""), [target.key], 2000);
       const off = spent || OFF.includes(res.status);
       const stop = text !== null && Agent.limited(res, text) && !spent ? "limit" : text !== null && Agent.passing(res) && !spent ? "busy" : "down";
       step = text !== null || res.body === null ? { ...Agent.fail(why, [], stop), off, quota: spent } : await Agent.stream(wire, run, res.body, timer, seen, st, flight.begun);
     } catch (err) {
-      step = Agent.fail(err_why(err), [], "busy");
+      step = Agent.fail(err_redact(err_why(err), [target.key]), [], "busy");
     }
     clearTimeout(timer);
     flight.end();

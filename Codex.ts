@@ -391,7 +391,7 @@ export namespace Codex {
     if (ask.server === "") {
       return [];
     }
-    const listed = await Agent.rpc(ask.server + "?vendor=openai-sub&model=" + encodeURIComponent(ask.model), signal, "tools/list", {});
+    const listed = await Agent.rpc(ask.server + "?provider=openai-sub&model=" + encodeURIComponent(ask.model), signal, "tools/list", {});
     return listed.tools.map((t) => ({ name: t.name, info: t.description, schema: t.inputSchema }));
   }
 

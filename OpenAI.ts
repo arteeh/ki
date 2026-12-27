@@ -1,6 +1,7 @@
 import { is_compactor, type Ask, type Img, type Media } from "./AskAI.ts";
 import { Agent, type Emit, type Entry, type Item, type Step, type Tool, type Use, type Wire, type WireTarget } from "./Agent.ts";
 import * as config from "./Config.ts";
+import { err_redact, err_why, read_bytes } from "./Err.ts";
 import { get, str, text_of } from "./Json.ts";
 import { is_openrouter_url, Pick, type Modality } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
@@ -30,6 +31,7 @@ type State = { res: Res | null; error: Fail };
 // schema makes a tool with no strict strict, every argument required, and a
 // model then fills one it would leave out (#207)
 const LOOSE = ["zoom", "search_memory", "agent", "schedule", "view_media", "download"];
+const TTS_AUDIO_MAX = 20 * 1024 * 1024;
 
 export namespace OpenAI {
 
@@ -279,34 +281,41 @@ export namespace OpenAI {
     const raw = (audio.type.split(/[/;]/)[1] ?? "wav").replace(/^x-/, "").toLowerCase();
     const format = raw === "mp4" ? "m4a" : raw === "mpeg" ? "mp3" : raw === "wave" ? "wav" : raw;
     let res: Response;
-    if (openrouter) {
-      if (key === "") {
-        throw fail("Dictation needs an API key for " + prov.name, false);
+    try {
+      if (openrouter) {
+        if (key === "") {
+          throw fail("Dictation needs an API key for " + prov.name, false);
+        }
+        const data = Buffer.from(await audio.arrayBuffer()).toString("base64");
+        const body = {
+          model       : config.VOICE,
+          input_audio : { data, format },
+          ...(config.VOICE_ZDR ? { provider: { zdr: true } } : {}),
+        };
+        res = await fetch(prov.url + "/audio/transcriptions", {
+          method  : "POST",
+          headers : { authorization: "Bearer " + key, "content-type": "application/json", "x-title": "Ki" },
+          body    : JSON.stringify(body),
+        });
+      } else {
+        const form = new FormData();
+        form.append("file", audio, "audio." + format);
+        form.append("model", config.VOICE);
+        const headers: Record<string, string> = {};
+        if (key !== "") {
+          headers.authorization = "Bearer " + key;
+        }
+        res = await fetch(prov.url + "/audio/transcriptions", {
+          method : "POST",
+          headers,
+          body   : form,
+        });
       }
-      const data = Buffer.from(await audio.arrayBuffer()).toString("base64");
-      const body = {
-        model       : config.VOICE,
-        input_audio : { data, format },
-        ...(config.VOICE_ZDR ? { provider: { zdr: true } } : {}),
-      };
-      res = await fetch(prov.url + "/audio/transcriptions", {
-        method  : "POST",
-        headers : { authorization: "Bearer " + key, "content-type": "application/json", "x-title": "Ki" },
-        body    : JSON.stringify(body),
-      });
-    } else {
-      const form = new FormData();
-      form.append("file", audio, "audio." + format);
-      form.append("model", config.VOICE);
-      const headers: Record<string, string> = {};
-      if (key !== "") {
-        headers.authorization = "Bearer " + key;
+    } catch (err) {
+      if (err instanceof Error && "retry" in err) {
+        throw err;
       }
-      res = await fetch(prov.url + "/audio/transcriptions", {
-        method : "POST",
-        headers,
-        body   : form,
-      });
+      throw fail("Transcription failed: " + err_redact(err_why(err), [key]), true);
     }
     const ct = res.headers.get("content-type") ?? "";
     if (res.ok && ct.startsWith("text/plain")) {
@@ -314,7 +323,8 @@ export namespace OpenAI {
     }
     const out: unknown = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw fail("Transcription failed: " + text_of(get(get(out, "error"), "message"), "HTTP " + res.status), res.status >= 500 || res.status === 429);
+      const msg = err_redact(text_of(get(get(out, "error"), "message"), "HTTP " + res.status), [key]);
+      throw fail("Transcription failed: " + msg, res.status >= 500 || res.status === 429);
     }
     return { text: str(get(out, "text")) };
   }
@@ -353,12 +363,17 @@ export namespace OpenAI {
     if (openrouter) {
       headers["x-title"] = "Ki";
     }
-    const res = await fetch(prov.url + "/audio/speech", {
-      method : "POST",
-      headers,
-      body   : JSON.stringify(body),
-      signal : signal === undefined ? AbortSignal.timeout(45e3) : AbortSignal.any([signal, AbortSignal.timeout(45e3)]),
-    });
+    let res: Response;
+    try {
+      res = await fetch(prov.url + "/audio/speech", {
+        method : "POST",
+        headers,
+        body   : JSON.stringify(body),
+        signal : signal === undefined ? AbortSignal.timeout(45e3) : AbortSignal.any([signal, AbortSignal.timeout(45e3)]),
+      });
+    } catch (err) {
+      throw new Error("Speech failed: " + err_redact(err_why(err), [key]), { cause: err });
+    }
     if (!res.ok) {
       const raw = await res.text().catch(() => "");
       let msg = "HTTP " + res.status;
@@ -368,9 +383,13 @@ export namespace OpenAI {
       } catch {
         if (raw.trim() !== "") msg = raw.trim().slice(0, 200);
       }
-      throw new Error("Speech failed: " + msg);
+      throw new Error("Speech failed: " + err_redact(msg, [key]));
     }
-    const audio = await res.arrayBuffer();
+    const bytes = await read_bytes(res.body, res.headers.get("content-length"), TTS_AUDIO_MAX);
+    if (bytes === null) {
+      throw new Error("Speech audio exceeded maximum size.");
+    }
+    const audio = new Uint8Array(bytes).buffer;
     const ct = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     const type = ct.startsWith("audio/") ? ct : format === "wav" ? "audio/wav" : format === "ogg" || format === "opus" ? "audio/ogg" : "audio/mpeg";
     return { audio, type };
