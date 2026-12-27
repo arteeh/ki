@@ -296,37 +296,31 @@ function images_html(names: string[]): string {
   return names.length === 0 ? "" : `<div class="pics">${pics.join("")}</div>`;
 }
 
-const MODES: Array<[string, string]> = [
-  ["standard", "Each message, and the agent's work between them, is summarized for its memory. Cheapest, good for long working sessions."],
-  ["conversation", "Every message, including tool calls and outputs, stays word-for-word in the agent's view until you switch back. Use it for discussions. It costs more per turn."],
-];
+const MODES = ["standard", "conversation"] as const;
 
-// modes: the standard/conversation button; talk: the context meter
 export function pick_html(knobs: View.Knob[], talk: View.Talk | null): string[] {
-  const knob = (move: string, hint: string, text: string, rows: string) => [
-    `<button title="${esc(hint)}" data-knob="${move}" popovertarget="pick-${move}" aria-haspopup="menu">${esc(text)}</button>`,
-    `<div id="pick-${move}" class="choices" popover role="menu" aria-label="${move[0].toUpperCase() + move.slice(1)}">${rows}</div>`,
-  ];
-  const parts = knobs.map((k) => k.choices.length === 0 ? [`<span class="knob" title="${esc(k.hint)}">${esc(k.text)}</span>`] : knob(k.move, k.hint, k.text, k.choices.map(choice_html).join("")));
-  const mode = ([name, hint]: [string, string], k: number) => {
-    const here = (talk !== null) === (k === 1);
-    return `<button role="menuitemradio" aria-checked="${here}" title="${esc(hint)}"${here ? " autofocus" : act_html({ $: "Talk", on: k === 1 })}>${name}</button>`;
+  const knob = (move: string, hint: string, text: string, rows: string) =>
+    `<button type="button"${hint === "" ? "" : ` title="${esc(hint)}"`} data-knob="${move}" popovertarget="pick-${move}" aria-haspopup="menu"><span>${esc(text)}</span></button>` +
+    `<div id="pick-${move}" class="choices" popover role="menu" aria-label="${move[0].toUpperCase() + move.slice(1)}">${rows}</div>`;
+  const is_talk = talk?.talk === true;
+  const mode = (name: string, k: number) => {
+    const here = is_talk === (k === 1);
+    return `<button type="button" role="menuitemradio" aria-checked="${here}"${here ? " autofocus" : act_html({ $: "Talk", on: k === 1 })}>${name}</button>`;
   };
-  const [now, about] = MODES[talk === null ? 0 : 1];
-  const mode_knob = knob("mode", about, now, MODES.map(mode).join(""));
+  const how = `<div class="side how">${knob("mode", "", MODES[is_talk ? 1 : 0], MODES.map(mode).join(""))}</div>`;
   const used = talk === null ? 0 : View.talk_percent(talk);
   const heat = used >= 80 ? " hot" : used >= 50 ? " warm" : "";
-  const label = talk === null ? "" : talk.guess ? `Context: ~${used}% estimated (${esc(View.talk_tokens(talk))})` : `Context: ${used}% used (${esc(View.talk_tokens(talk))})`;
-  const rule = talk === null ? `<span class="rule"></span>` : `<span class="rule meter${heat}" style="--used:${used}%" title="${label}" role="meter" aria-valuenow="${used}" aria-valuemin="0" aria-valuemax="100" aria-label="${talk.guess ? "Estimated context used" : "Context used"}"></span>`;
+  const rule = `<span class="rule${heat}" style="--used:${used}%" role="meter" aria-valuenow="${used}" aria-valuemin="0" aria-valuemax="100" aria-label="Context"></span>`;
   const dot = `<span class="dot">·</span>`;
-  const join = (groups: string[][]) => groups.filter((g) => g.length > 0).flatMap((g, i) => (i === 0 ? g : [dot, ...g]));
-  return [...join([mode_knob]), rule, ...join(parts)];
+  const parts = knobs.map((k) => k.choices.length === 0 ? `<span class="knob" title="${esc(k.hint)}">${esc(k.text)}</span>` : knob(k.move, k.hint, k.text, k.choices.map(choice_html).join("")));
+  const who = parts.length === 0 ? "" : `<div class="side who">${parts.join(dot)}</div>`;
+  return [how, rule, ...(who === "" ? [] : [who])];
 }
 
 function choice_html(c: View.Choice): string {
   const head = c.provider === null ? "" : `<p>${esc(c.provider)}</p>`;
   const act  = c.here ? " autofocus" : act_html({ $: "Move", move: c.move, to: c.to });
-  return `${head}<button role="menuitemradio" aria-checked="${c.here}"${act}>${esc(c.text)}</button>`;
+  return `${head}<button type="button" role="menuitemradio" aria-checked="${c.here}"${act}>${esc(c.text)}</button>`;
 }
 
 export function mcp_html(plugs: View.Plug[]): string[] {

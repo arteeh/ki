@@ -668,22 +668,21 @@ namespace Chat {
     Chat.all(chat, { $: "draft", agent: chat.id, text, rev: chat.draft_rev, ...(by === "" ? {} : { by }), ...(caret === undefined ? {} : { caret }) });
   }
 
-  export function draft_insert(chat: Chat, text: string, at: number | null, rev: number | null): void {
-    const cur = chat.mem.draft;
-    let next: string;
-    let caret: number;
-    if (at !== null && rev !== null && rev === chat.draft_rev && at >= 0 && at <= cur.length) {
+  export function draft_combine(cur: string, text: string, at: number | null, rev: number | null, cur_rev: number): { next: string; caret: number } {
+    if (at !== null && rev !== null && rev === cur_rev && at >= 0 && at <= cur.length) {
       const before = cur.slice(0, at);
       const after = cur.slice(at);
       const pre = /\S$/.test(before) ? " " : "";
       const post = /^\S/.test(after) ? " " : "";
-      next = before + pre + text + post + after;
-      caret = before.length + pre.length + text.length;
-    } else {
-      const pre = /\S$/.test(cur) ? " " : "";
-      next = cur + pre + text;
-      caret = next.length;
+      return { next: before + pre + text + post + after, caret: before.length + pre.length + text.length };
     }
+    const pre = /\S$/.test(cur) ? " " : "";
+    const next = cur + pre + text;
+    return { next, caret: next.length };
+  }
+
+  export function draft_insert(chat: Chat, text: string, at: number | null, rev: number | null): void {
+    const { next, caret } = Chat.draft_combine(chat.mem.draft, text, at, rev, chat.draft_rev);
     Chat.draft_set(chat, next, "", true, caret);
   }
 
@@ -714,6 +713,7 @@ namespace Chat {
     const at = typeof msg.at === "string" && /^\d+$/.test(msg.at) ? Number(msg.at) : null;
     const rev = typeof msg.rev === "string" && /^\d+$/.test(msg.rev) ? Number(msg.rev) : null;
     const tab = typeof msg.tab === "string" ? msg.tab : "";
+    const send = msg.send === "true" || msg.send === "1" || msg.send === true;
     if (tab !== "") {
       for (const s of [...chat.recording]) {
         if (s.data.tab === tab) {
@@ -724,11 +724,11 @@ namespace Chat {
     chat.transcribing += 1;
     Chat.mark(chat, id, { ans: { going: true } });
     Chat.change(chat);
-    void Chat.transcribe_bg(chat, type, body, at, rev);
+    void Chat.transcribe_bg(chat, type, body, at, rev, send);
     return { going: true };
   }
 
-  export async function transcribe_bg(chat: Chat, type: string, body: Body, at: number | null, rev: number | null): Promise<void> {
+  export async function transcribe_bg(chat: Chat, type: string, body: Body, at: number | null, rev: number | null, send = false): Promise<void> {
     try {
       const text = await Audio.transcribe(body, type, OpenAI.transcribe);
       if (Main.chats.get(chat.id) !== chat) {
@@ -736,6 +736,26 @@ namespace Chat {
       }
       if (text === "") {
         Chat.all(chat, { $: "note", text: "No words heard." });
+      } else if (send) {
+        const { next } = Chat.draft_combine(chat.mem.draft, text, at, rev, chat.draft_rev);
+        const trimmed = next.trim();
+        if (trimmed === "") {
+          Chat.all(chat, { $: "note", text: "No words heard." });
+        } else if (Chat.archived(chat)) {
+          Chat.draft_set(chat, next, "", true, next.length);
+          Chat.all(chat, { $: "note", text: Chat.name(chat) + " is archived: restore it in Settings to message it." });
+        } else {
+          const known_skills = new Set(Tools.slashes(chat.tools).map((s) => s.name));
+          const cmds = [...new Set(slash_tokens(trimmed).filter((n) => known_skills.has(n)))];
+          const led = await Chat.led(chat, trimmed, cmds.length > 0 ? cmds.join(" ") : null);
+          const why = await Run.take(chat.main, { kind: "user", text: led.text, images: [], ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }) });
+          if (why === null) {
+            Chat.draft_set(chat, "", "", true, 0);
+          } else {
+            Chat.draft_set(chat, next, "", true, next.length);
+            Chat.all(chat, { $: "note", text: why });
+          }
+        }
       } else {
         Chat.draft_insert(chat, text, at, rev);
       }
@@ -1184,6 +1204,7 @@ namespace Chat {
       if (talking && session !== null) {
         Chat.used(chat, tokens, session, by, at);
       } else if (!talking && Number.isFinite(tokens) && tokens > 0) {
+        Chat.used_std(chat, tokens, by, at);
         const limit = Pick.input(by, config.OFFER.catalog);
         if (limit > 0) {
           const floor = Math.floor(limit * CUT_FLOOR);
@@ -1706,16 +1727,35 @@ namespace Chat {
     }
   }
 
+  export function used_std(chat: Chat, tokens: number, by: Pick, at = chat.mem.count): void {
+    if (!Number.isFinite(tokens) || tokens <= 0) {
+      return;
+    }
+    const key = Chat.used_key(by);
+    const bound = Math.min(Math.max(0, at), chat.mem.count);
+    chat.mem.std_used[key] = { tokens: Math.round(tokens), at: bound };
+    Memory.save(chat.mem);
+    if (key === Chat.used_key(chat.pick)) {
+      Chat.all(chat, Chat.state(chat));
+    }
+  }
+
   export function meter(chat: Chat): Meter | null {
     const mem = chat.mem;
-    if (mem.talk === null) {
+    if (chat.pick.model === "") {
       return null;
     }
     const input = Pick.input(chat.pick, config.OFFER.catalog);
-    const kept = mem.used[Chat.used_key(chat.pick)];
-    const valid = kept !== undefined && kept.at >= mem.talk && kept.at <= mem.count ? kept : null;
-    const tokens = valid === null ? Chat.guess(chat) : valid.tokens + Math.ceil(Memory.talk_size(mem, mem.count, valid.at) / TOKEN);
-    return { from: mem.talk, used: Math.min(1, tokens / input), tokens, input, model: Chat.model_name(chat), guess: valid === null };
+    if (mem.talk !== null) {
+      const kept = mem.used[Chat.used_key(chat.pick)];
+      const valid = kept !== undefined && kept.at >= mem.talk && kept.at <= mem.count ? kept : null;
+      const tokens = valid === null ? Chat.guess(chat) : valid.tokens + Math.ceil(Memory.talk_size(mem, mem.count, valid.at) / TOKEN);
+      return { talk: true, from: mem.talk, used: Math.min(1, tokens / input), tokens, input, model: Chat.model_name(chat), guess: valid === null };
+    }
+    const kept = mem.std_used[Chat.used_key(chat.pick)];
+    const valid = kept !== undefined && kept.at >= 0 && kept.at <= mem.count ? kept : null;
+    const tokens = valid === null ? Chat.guess(chat) : valid.tokens;
+    return { talk: false, used: Math.min(1, tokens / input), tokens, input, model: Chat.model_name(chat), guess: valid === null };
   }
 
   export function guess(chat: Chat): number {

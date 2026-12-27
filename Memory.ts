@@ -65,7 +65,7 @@ type Talked = { bytes: number; day: string; weekday: string; zone: string };
 
 type ReportPending = { id: string; to: string; text: string; hop: number; origin: string | null };
 
-type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_head_tag?: string; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; head_tag?: unknown; used?: unknown } | null; turn_at?: number; used?: unknown; hop?: number; origin?: string | null; draft?: string; report_to?: string | null; report_from?: number; report_hop?: number; report_origin?: string | null; report_id?: string | null; report_pending?: ReportPending | null; dropped?: string[] };
+type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; work?: string[]; timers?: Timer[]; talk?: number | null; talk_cuts?: number[]; talk_head?: string | null; talk_head_tag?: string; talk_was?: { talk?: unknown; cuts?: unknown; head?: unknown; head_tag?: unknown; used?: unknown } | null; turn_at?: number; used?: unknown; std_used?: unknown; hop?: number; origin?: string | null; draft?: string; report_to?: string | null; report_from?: number; report_hop?: number; report_origin?: string | null; report_id?: string | null; report_pending?: ReportPending | null; dropped?: string[] };
 
 // main: the run's inbox, as it was last; held: what came for an archived
 // agent, delivered on its restore
@@ -99,6 +99,7 @@ type Chosen = {
   turn_at       : number;
   talked        : Map<number, Talked>;
   used          : Record<string, Used>;
+  std_used      : Record<string, Used>;
   work          : string[];
   timers        : Timer[];
   hop           : number;
@@ -202,7 +203,7 @@ export namespace Memory {
     fs.mkdirSync(dir, { recursive: true });
     Memory.cache_drop(dir + "\0");
     const mem: Memory = {
-      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, talked: new Map(), used: {}, work: [], timers: [], hop: 0, origin: null, draft: "", report_to: null, report_from: 0, report_hop: 0, report_origin: null, report_id: null, report_pending: null, dropped: [], queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
+      dir, fds: new Map(), count: 0, open: 0, notes: new Map(), pick: null, talk: null, talk_cuts: [], talk_head: null, talk_was: null, turn_at: 0, talked: new Map(), used: {}, std_used: {}, work: [], timers: [], hop: 0, origin: null, draft: "", report_to: null, report_from: 0, report_hop: 0, report_origin: null, report_id: null, report_pending: null, dropped: [], queue: [], held: [], interrupted: false, nodes: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: config.MEMORY_CONTEXT }, seen: { parts: [], size: 0, batch: false, high: config.COMPACTOR_CONTEXT },
       leaves: [], grouped: 0, pend: null, busy: false, sides: new Map(), calls: new Map(), whole: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted, again: null, burst: null, pauses: 0, quiesces: 0, lazy, demand: 0, settlers: new Map(), waking: false, pumping: false, tail_at: null,
     };
@@ -240,6 +241,7 @@ export namespace Memory {
     }
     Memory.leaves_load(mem);
     mem.used = saved?.talk != null && saved.talk_cuts === undefined ? {} : Memory.read_used(saved?.used, mem.talk, mem.count);
+    mem.std_used = Memory.read_used(saved?.std_used, 0, mem.count);
     mem.talk_was = saved?.talk_was != null && typeof saved.talk_was.talk === "number"
       ? { talk: saved.talk_was.talk, cuts: Array.isArray(saved.talk_was.cuts) ? saved.talk_was.cuts.filter((n) => typeof n === "number") : [], head: typeof saved.talk_was.head === "string" && saved.talk_was.head_tag === tag ? saved.talk_was.head : null, used: Memory.read_used(saved.talk_was.used, saved.talk_was.talk, mem.count) }
       : null;
@@ -943,7 +945,7 @@ export namespace Memory {
     const [chat, seen] = [mem.view, mem.seen].map((view): Kept => ({ parts: view.parts.map((part) => [part.l, part.i]), batch: view.batch }));
     const tag = head_tag();
     const talk_was = mem.talk_was === null ? null : { ...mem.talk_was, ...(mem.talk_was.head === null ? {} : { head_tag: tag }) };
-    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, ...(mem.talk_head === null ? {} : { talk_head_tag: tag }), talk_was, turn_at: mem.turn_at, used: mem.used, work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...(mem.draft === "" ? {} : { draft: mem.draft }), ...(mem.report_from > 0 ? { report_from: mem.report_from } : {}), ...(mem.report_to === null ? {} : { report_to: mem.report_to, report_hop: mem.report_hop, ...(mem.report_origin === null ? {} : { report_origin: mem.report_origin }), ...(mem.report_id === null ? {} : { report_id: mem.report_id }) }), ...(mem.report_pending === null ? {} : { report_pending: mem.report_pending }), ...(mem.dropped.length === 0 ? {} : { dropped: mem.dropped }), ...mem.ends }));
+    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, talk: mem.talk, talk_cuts: mem.talk_cuts, talk_head: mem.talk_head, ...(mem.talk_head === null ? {} : { talk_head_tag: tag }), talk_was, turn_at: mem.turn_at, used: mem.used, ...(Object.keys(mem.std_used).length === 0 ? {} : { std_used: mem.std_used }), work: mem.work, timers: mem.timers, hop: mem.hop, origin: mem.origin, ...(mem.draft === "" ? {} : { draft: mem.draft }), ...(mem.report_from > 0 ? { report_from: mem.report_from } : {}), ...(mem.report_to === null ? {} : { report_to: mem.report_to, report_hop: mem.report_hop, ...(mem.report_origin === null ? {} : { report_origin: mem.report_origin }), ...(mem.report_id === null ? {} : { report_id: mem.report_id }) }), ...(mem.report_pending === null ? {} : { report_pending: mem.report_pending }), ...(mem.dropped.length === 0 ? {} : { dropped: mem.dropped }), ...mem.ends }));
     move_over(file + ".new", file);
     void Disk.wrote(file);
   }

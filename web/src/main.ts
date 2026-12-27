@@ -105,7 +105,10 @@ const FLOW_EL = $("#log > .flow");
 const ROWS_EL = $("#log .rows");
 const TAIL_EL = $("#log .tail");
 
-const BOX = $(".composer .field", HTMLElement);
+const COMP = $(".composer", HTMLFormElement);
+const BOX = $(".composer .field:not(.twin)", HTMLElement);
+const TWIN = $(".composer .twin", HTMLElement);
+const TOOLS = $(".composer .tools", HTMLElement);
 
 const UPS = new Map<HTMLElement, XMLHttpRequest>();
 
@@ -847,11 +850,35 @@ function chat(): void {
       slash_pick(name);
     }
   };
-  $("form").onsubmit = (ev) => {
+  COMP.onsubmit = (ev) => {
     ev.preventDefault();
+    if (P.rec !== null && P.rec.agent === v.agent) {
+      mic_stop(true);
+      draw();
+      return;
+    }
     submit();
   };
-  $(".attach").onclick = () => file.click();
+  COMP.addEventListener("click", (ev) => {
+    if (ev.target === COMP && !composer_locked() && P.rec === null) {
+      Box.box_focus();
+    }
+  });
+  $(".attach").onclick = () => {
+    if (P.rec !== null && P.rec.agent === v.agent) {
+      mic_discard();
+      return;
+    }
+    file.click();
+  };
+  window.addEventListener("keydown", (ev: KeyboardEvent) => {
+    if (ev.key === "Escape" && !document.querySelector(":popover-open") && !document.querySelector("dialog[open]") && $("#slash").hidden) {
+      if (P.rec !== null) {
+        ev.preventDefault();
+        mic_discard();
+      }
+    }
+  });
   $("#pick").onkeydown = roam;
   $("#pick").addEventListener("focusout", left);
   // nor does a menu of it take the focus then
@@ -939,6 +966,7 @@ function chat(): void {
   $(".mine").onclick = mine;
   $(".down").onclick = down;
   const keep = new ResizeObserver(() => {
+    composer_fit();
     flow_snap();
     pick_place();
     anchor_keep(true);
@@ -1333,13 +1361,36 @@ function place(knob: HTMLElement): void {
   const menu = $("#pick-" + knob.dataset.knob);
   const box = knob.getBoundingClientRect();
   const { clientWidth: w, clientHeight: h } = document.documentElement;
-  const left = box.left + box.width / 2 < w / 2 ? Math.max(8, box.left) : null;
-  const right = Math.max(8, w - box.right);
+  const right_side = knob.closest(".who") !== null;
+  const left = right_side ? null : Math.max(10, box.left);
+  const right = Math.max(10, w - box.right);
   menu.style.left = left === null ? "auto" : left + "px";
   menu.style.right = left === null ? right + "px" : "auto";
-  menu.style.bottom = h - box.top + 4 + "px";
-  menu.style.maxWidth = (left === null ? w - right : w - left) - 8 + "px";
-  menu.style.maxHeight = box.top - 12 + "px";
+  menu.style.bottom = h - box.top + 6 + "px";
+  menu.style.maxWidth = (left === null ? w - right : w - left) - 10 + "px";
+  menu.style.maxHeight = Math.max(120, box.top - 16) + "px";
+}
+
+function composer_fit(): void {
+  if (LOG.hidden || COMP.offsetWidth === 0) {
+    return;
+  }
+  const rec_here = P.rec !== null && P.rec.agent === v.agent;
+  const blank = Box.box_blank();
+  if (blank) {
+    COMP.classList.toggle("foot", false);
+    return;
+  }
+  TWIN.innerHTML = BOX.innerHTML;
+  const end = TWIN.appendChild(document.createElement("span"));
+  end.textContent = "\u200b";
+  const room = TOOLS.offsetLeft - BOX.offsetLeft - 16;
+  const multi = TWIN.offsetHeight > 40;
+  const max_h = parseFloat(getComputedStyle(BOX).maxHeight) || Infinity;
+  const tall = TWIN.offsetHeight > max_h;
+  const foot = multi || rec_here || tall || end.offsetLeft > room;
+  COMP.classList.toggle("foot", foot);
+  TWIN.textContent = "";
 }
 
 function roam(ev: KeyboardEvent): void {
@@ -1657,7 +1708,19 @@ function mic_cancel(): void {
   ask.abort();
 }
 
-function mic_stop(): void {
+function mic_discard(): void {
+  mic_cancel();
+  if (P.rec === null) {
+    return;
+  }
+  const { rec, agent } = P.rec;
+  P.rec = null;
+  rec.cancel();
+  View.link_fire(v, { $: "recording", agent, on: false });
+  draw();
+}
+
+function mic_stop(send = false): void {
   mic_cancel();
   if (P.rec === null) {
     return;
@@ -1671,7 +1734,7 @@ function mic_stop(): void {
       View.link_fire(v, { $: "recording", agent, on: false });
       toast("No words heard.");
     } else {
-      words(wav, agent, at, rev);
+      words(wav, agent, at, rev, send);
     }
   }).catch(() => {
     View.link_fire(v, { $: "recording", agent, on: false });
@@ -1775,8 +1838,8 @@ function meter(rec: Voice.Recorder): void {
   requestAnimationFrame(frame);
 }
 
-function words(audio: Blob, agent: string, at: number, rev: number): void {
-  const act: View.Client = { $: "voice", type: audio.type, body: () => audio, agent, ...(rev >= 0 ? { at, rev } : {}), tab: v.tab };
+function words(audio: Blob, agent: string, at: number, rev: number, send = false): void {
+  const act: View.Client = { $: "voice", type: audio.type, body: () => audio, agent, ...(rev >= 0 ? { at, rev } : {}), tab: v.tab, ...(send ? { send: true } : {}) };
   View.link_send(v, act, (out) => heard(agent, out));
   draw();
 }
@@ -2771,9 +2834,17 @@ function bars(): void {
   const mic_wait = mic_waiting();
   const locked = composer_locked();
   const mic_why = locked && !rec_here ? (mic_wait ? "Transcribing" : "Another device is dictating") : null;
-  send.classList.toggle("stop", stop);
-  send.disabled = locked && !stop;
-  $(".attach", HTMLButtonElement).disabled = locked;
+  const show_stop = stop && !rec_here;
+  send.classList.toggle("stop", show_stop);
+  send.disabled = locked && !show_stop && !rec_here;
+  const send_label = show_stop ? "Stop" : rec_here ? "Stop and send" : "Send";
+  send.setAttribute("aria-label", send_label);
+  send.title = send_label;
+  const attach_btn = $(".attach", HTMLButtonElement);
+  attach_btn.disabled = locked && !rec_here;
+  const attach_label = rec_here ? "Discard recording" : "Attach files";
+  attach_btn.setAttribute("aria-label", attach_label);
+  attach_btn.title = attach_label;
   const mic_btn = $(".mic", HTMLButtonElement);
   mic_btn.hidden = v.voice === false && !rec_here && !mic_wait;
   if (mic_why !== null) {
@@ -2781,15 +2852,17 @@ function bars(): void {
     mic_btn.title = mic_why;
   } else {
     mic_btn.removeAttribute("aria-disabled");
-    mic_btn.removeAttribute("title");
+    mic_btn.title = rec_here ? "Stop and edit" : "Dictate";
   }
-  mic_btn.setAttribute("aria-label", rec_here ? "Stop dictation" : mic_why ?? "dictate");
+  mic_btn.setAttribute("aria-label", rec_here ? "Stop and edit" : mic_why ?? "Dictate");
   mic_btn.classList.toggle("rec", rec_here);
   mic_btn.classList.toggle("busy", mic_wait);
   mic_btn.setAttribute("aria-busy", mic_wait ? "true" : "false");
-  $(".composer").classList.toggle("rec", rec_here);
-  $(".composer").classList.toggle("locked", locked);
-  Box.box_editable(!locked);
+  BOX.dataset.placeholder = mic_wait ? "Transcribing…" : View.HINT;
+  COMP.classList.toggle("rec", rec_here);
+  COMP.classList.toggle("locked", locked && !rec_here);
+  Box.box_editable(!locked && !rec_here);
+  composer_fit();
   const knob = (document.activeElement as HTMLElement | null)?.dataset?.knob;
   markup($("#pick"), Html.pick_html(View.view_pick(v), v.talk));
   if (knob !== undefined) {

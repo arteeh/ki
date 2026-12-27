@@ -91,7 +91,7 @@ type ServerSays = {
 
 type State = Turning & ByRun & Offered & ChatSet & ServerSays;
 
-export type Talk = { from: number; used: number; tokens: number; input: number; model: string; guess: boolean };
+export type Talk = { talk: boolean; from?: number; used: number; tokens: number; input: number; model: string; guess: boolean };
 
 export type Plug = { name: string; on: boolean };
 
@@ -192,7 +192,7 @@ type Body   = () => Upload | Promise<Upload>;
 export type Client =
   | { $: "say"; sizes: number[]; body: Body; cmd?: string }
   | { $: "import"; body: Body; agent: string }
-  | { $: "voice"; type: string; body: Body; agent: string; at?: number; rev?: number; tab?: string }
+  | { $: "voice"; type: string; body: Body; agent: string; at?: number; rev?: number; tab?: string; send?: boolean }
   | { $: "draft"; text: string; agent: string }
   | { $: "recording"; on: boolean; agent: string }
   | { $: "stop" }
@@ -796,12 +796,7 @@ function Cap(text: string): Row {
 export const TOKEN = 3;
 
 export function talk_percent(talk: Talk): number {
-  return Math.ceil(talk.used * 100);
-}
-
-export function talk_tokens(talk: Talk): string {
-  const k = (n: number) => (n >= 1e6 ? +(n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "K" : String(n));
-  return "about " + k(talk.tokens) + " of " + talk.model + "'s " + k(talk.input) + " input tokens";
+  return Math.min(100, Math.max(0, Math.ceil(talk.used * 100)));
 }
 
 export function view_new(agent: string): View {
