@@ -1,11 +1,12 @@
 import * as fs from "node:fs";
+import type { Provider } from "./AskAI.ts";
+import { Catalog } from "./Catalog.ts";
 import * as config from "./Config.ts";
-import type { Vendor } from "./AskAI.ts";
-import { Pick, VENDORS, type Lists } from "./Pick.ts";
-import { write_whole } from "./Write.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, rec } from "./Json.ts";
+import { is_openrouter_url, is_sub, normalize_provider_url, Pick, SUB_PROVIDERS, type ApiProvider, type Lists } from "./Pick.ts";
 import { VERSION } from "./Update.ts";
+import { write_whole } from "./Write.ts";
 
 export type Row = {
   key     : string;
@@ -16,11 +17,26 @@ export type Row = {
   web     : boolean;
 };
 
-export type Key = { name: string; env: string; from: config.From; tail: string };
+export type ApiProviderView = ApiProvider & {
+  openrouter : boolean;
+  has_key    : boolean;
+  key_tail   : string;
+  key_from   : config.From;
+  key_env?   : string;
+};
 
-// profiles_env: KI_PROFILES sets the profiles; lists: the vendors' lists of
-// models (#229); usable: the routes signed in to or with a key
-export type Page = { version: string; ki: string; settings: Row[]; keys: Key[]; profiles: config.ProfileEntry[]; profiles_env: boolean; error: string | null; none: string | null; lists: Lists; usable: Vendor[] };
+export type Page = {
+  version       : string;
+  ki            : string;
+  settings      : Row[];
+  api_providers : ApiProviderView[];
+  profiles      : config.ProfileEntry[];
+  profiles_env  : boolean;
+  error         : string | null;
+  none          : string | null;
+  lists         : Lists;
+  usable        : Provider[];
+};
 
 type Out = { status: number; body: object; saved: string[]; wrote: boolean };
 
@@ -31,10 +47,86 @@ const KEY   = 16384;
 const PROFILES = 50;
 const RANKS    = 20;
 const NAME     = 60;
+const API_MAX  = 50;
+const MODELS_MAX = 200;
 
 const TAIL = 4;
 const MASK = 20;
 
+function provider_view(p: ApiProvider, keys: Record<string, string>): ApiProviderView {
+  const from = config.provider_key_from(p.id, keys);
+  const raw_key = from === "env" ? config.provider_key(p.id) : (keys[p.id] ?? (p.id === config.OPENROUTER_ID ? keys.openrouter ?? "" : ""));
+  return {
+    ...p,
+    openrouter : is_openrouter_url(p.url),
+    has_key    : raw_key !== "",
+    key_tail   : Settings.tail(raw_key),
+    key_from   : from,
+    ...(p.id === config.OPENROUTER_ID ? { key_env: "OPENROUTER_API_KEY" } : {}),
+  };
+}
+
+function same_origin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+function write_config_and_keys(file: Record<string, unknown>, keys: Record<string, string> | null): void {
+  const mode = fs.existsSync(config.FILE_PATH) ? fs.statSync(config.FILE_PATH).mode & 0o777 : 0o600;
+  write_whole(config.FILE_PATH, JSON.stringify(file, null, 2) + "\n", mode);
+  if (keys !== null) {
+    const out = config.keys_text(keys);
+    if (out === null) {
+      fs.rmSync(config.KEYS_PATH, { force: true });
+    } else {
+      write_whole(config.KEYS_PATH, out, 0o600);
+    }
+  }
+}
+
+// materialize migrated Ki 58 fields onto config.json when writing api_providers
+function materialize_api(file: Record<string, unknown>, apis: ApiProvider[]): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...file, api_providers: apis };
+  if (file.api_providers === undefined) {
+    if (typeof next.models === "string") {
+      const sub_only = next.models.split(",").map((m) => m.trim()).filter((m) => m !== "" && !m.includes("/")).join(",");
+      next.models = sub_only;
+    }
+    if (typeof next.vendors === "string" && next.providers === undefined) {
+      const subs = next.vendors.split(",").map((v) => v.trim()).filter(is_sub).join(",");
+      next.providers = subs;
+    }
+    delete next.vendors;
+    delete next.zdr;
+  }
+  return next;
+}
+
+async function read_json_body(req: Request): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; status: number; error: string }> {
+  if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) {
+    return { ok: false, status: 415, error: "Request body must be JSON." };
+  }
+  if (Number(req.headers.get("content-length") ?? 0) > BODY) {
+    return { ok: false, status: 413, error: "Too large." };
+  }
+  const text = await req.text();
+  if (text.length > BODY) {
+    return { ok: false, status: 413, error: "Too large." };
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return { ok: false, status: 400, error: "Invalid JSON." };
+  }
+  if (!rec(body)) {
+    return { ok: false, status: 400, error: "Expected a JSON object." };
+  }
+  return { ok: true, body };
+}
 
 export namespace Settings {
 
@@ -54,23 +146,33 @@ export namespace Settings {
     } catch {
       error ??= "keys.json can't be read: fix it on the server (or remove it); nothing can be saved here till then.";
     }
+    let apis: ApiProvider[] = [];
+    try {
+      apis = config.config_api_providers(file);
+    } catch (err) {
+      error ??= err_why(err);
+    }
     const settings = config.SETTINGS.map((s): Row => {
-      const env = "KI_" + s.key.toUpperCase();
-      const from: config.From = process.env[env] !== undefined ? "env" : file[s.key] !== undefined && file[s.key] !== null ? "file" : "default";
+      const env = config.setting_env_name(s.key);
+      const from = config.setting_from(file, s.key);
       const value = config.config_value(file, s.key);
       return { key: s.key, value, def: config.config_default(file, s.key), from, env, web: !s.server_only };
     });
-    const shown = Object.entries(config.VARS).map(([name, env]): Key => {
-      const from = config.config_key_from(name, keys);
-      const key = from === "env" ? config.KEYS[name] : keys[name] ?? "";
-      return { name, env, from, tail: Settings.tail(key) };
-    });
     const profiles = Settings.shown(config.config_profiles_set(file));
-    return { version: snap.version, ki: VERSION, settings, keys: shown, profiles, profiles_env: process.env.KI_PROFILES !== undefined, error, none: config.config_none(), lists: config.LISTS, usable: config.config_usable() };
+    return {
+      version       : snap.version,
+      ki            : VERSION,
+      settings,
+      api_providers : apis.map((p) => provider_view(p, keys)),
+      profiles,
+      profiles_env  : process.env.KI_PROFILES !== undefined,
+      error,
+      none          : config.config_none(),
+      lists         : config.LISTS,
+      usable        : config.config_usable(file),
+    };
   }
 
-  // the profiles as ki runs them (Config.ts config_profiles), not as this
-  // page may save them (Settings.profiles)
   export function shown(x: unknown): config.ProfileEntry[] {
     if (!Array.isArray(x)) {
       return [];
@@ -90,133 +192,384 @@ export namespace Settings {
 
   export async function save(req: Request): Promise<Out> {
     const refuse = (status: number, error: string, key?: string): Out => ({ status, body: { error, key }, saved: [], wrote: false });
-    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) {
-      return refuse(415, "Settings are saved as JSON.");
+    const parsed = await read_json_body(req);
+    if (!parsed.ok) {
+      return refuse(parsed.status, parsed.error);
     }
-    if (Number(req.headers.get("content-length") ?? 0) > BODY) {
-      return refuse(413, "Too large.");
+    const body = parsed.body;
+    const version = get(body, "version");
+    const settings = get(body, "set");
+    const profiles = get(body, "profiles");
+    if (typeof version !== "string" || (settings !== undefined && !rec(settings))) {
+      return refuse(400, "Wrong settings format.");
     }
-    const text = await req.text();
-    if (text.length > BODY) {
-      return refuse(413, "Too large.");
-    }
-    let body: unknown;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      return refuse(400, "Not JSON.");
-    }
-    const set = Settings.record(get(body, "set"));
-    const keys = Settings.record(get(body, "keys"));
-    const given = get(body, "profiles");
     let snap: config.Snapshot;
+    let file: Record<string, unknown>;
     try {
       snap = config.config_snapshot();
-    } catch (err) {
-      return refuse(409, err_why(err).replace(/^config: /, "") + ": fix it on the server first.");
-    }
-    if (get(body, "version") !== snap.version) {
-      return refuse(409, "The settings changed since this page read them (another tab, or config.json edited by hand). Reload to see them, then save again.");
-    }
-    let file: Record<string, unknown>;
-    let kept: Record<string, string>;
-    try {
       file = config.config_file_of(snap.file);
-    } catch {
-      return refuse(409, "config.json can't be read: fix it on the server first.");
+    } catch (err) {
+      return refuse(500, "Can't read config.json: " + err_why(err));
     }
-    try {
-      kept = config.keys_of(snap.keys);
-    } catch {
-      return refuse(409, "keys.json can't be read: fix it on the server (or remove it) first.");
+    if (snap.version !== version) {
+      return { status: 409, body: { error: "Settings changed elsewhere; reloaded.", page: Settings.page() }, saved: [], wrote: false };
     }
-    const next = { ...file };
-    for (const [key, value] of Object.entries(set)) {
-      const s = config.SETTINGS.find((s) => s.key === key);
-      const env = "KI_" + key.toUpperCase();
-      if (s === undefined) {
-        return refuse(400, "No setting " + JSON.stringify(key) + ".");
-      }
-      if (s.server_only) {
-        return refuse(403, key + " is changed in config.json on the server only.", key);
-      }
-      if (process.env[env] !== undefined) {
-        return refuse(409, env + " sets " + key + ": unset it on the server to change it here.", key);
-      }
-      if (value === null) {
-        delete next[key];
-        continue;
-      }
-      if (typeof value !== "string" || value.length > VALUE || /[\x00-\x1f\x7f]/.test(value)) {
-        return refuse(400, "That " + key + " isn't one line of text.", key);
-      }
-      next[key] = value.trim();
-    }
+    let next: Record<string, unknown> = { ...file };
+    const saved: string[] = [];
+    const changed = new Set<string>();
+    const web = new Set(config.SETTINGS.filter((s) => !s.server_only).map((s) => s.key));
     const saved_profiles = Settings.shown(file.profiles);
-    const profiles = given === undefined ? undefined : given === null ? null : Settings.profiles(given, saved_profiles);
+    const apis = config.config_api_providers(file);
+    for (const [raw_key, raw] of Object.entries(Settings.record(settings))) {
+      const key = raw_key === "vendors" ? "providers" : raw_key;
+      if (!web.has(key)) {
+        return refuse(400, "Setting " + key + " can't be changed here.", key);
+      }
+      if (config.setting_from(file, key) === "env") {
+        return refuse(400, key + " is set by " + config.setting_env_name(key) + " on the server.", key);
+      }
+      if (raw === null) {
+        delete next[key];
+        if (key === "providers") {
+          delete next.vendors;
+        }
+      } else if (typeof raw === "string" && raw.length <= VALUE && !/[\x00-\x1f\x7f]/.test(raw)) {
+        if (key === "voice_provider" && raw.trim() !== "" && !apis.some((p) => p.id === raw.trim())) {
+          return refuse(400, "Unknown dictation provider.", key);
+        }
+        next[key] = raw;
+        if (key === "providers") {
+          delete next.vendors;
+        }
+      } else {
+        return refuse(400, "Wrong value for " + key + ".", key);
+      }
+      if (key === "models" && file.api_providers === undefined) {
+        next = materialize_api(next, apis);
+      }
+      saved.push(key);
+      changed.add(key);
+    }
     if (profiles !== undefined) {
       if (process.env.KI_PROFILES !== undefined) {
-        return refuse(409, "KI_PROFILES sets the profiles: unset it on the server to change them here.", "profiles");
+        return refuse(400, "profiles is set by KI_PROFILES on the server.", "profiles");
       }
-      if (typeof profiles === "string") {
-        return refuse(400, profiles, "profiles");
+      const checked = Settings.profiles(profiles, saved_profiles);
+      if (typeof checked === "string") {
+        return refuse(400, checked, "profiles");
       }
-      if (profiles === null || profiles.length === 0) {
+      if (checked.length === 0) {
         delete next.profiles;
       } else {
-        next.profiles = profiles;
+        next.profiles = checked;
       }
+      saved.push("profiles");
+      changed.add("profiles");
     }
-    for (const [name, value] of Object.entries(keys)) {
-      if (!Object.hasOwn(config.VARS, name)) {
-        return refuse(400, "No key " + JSON.stringify(name) + ".");
-      }
-      const env = config.VARS[name];
-      if (config.config_key_from(name, kept) === "env") {
-        return refuse(409, env + " sets the " + name + " key: unset it on the server to change it here.", "key." + name);
-      }
-      if (value === null) {
-        delete kept[name];
-        continue;
-      }
-      const key = typeof value === "string" ? value.trim() : "";
-      if (key.length === 0 || key.length > KEY || !/^[\x21-\x7e]+$/.test(key)) {
-        return refuse(400, "That doesn't look like a " + name + " key (one word, no spaces).", "key." + name);
-      }
-      kept[name] = key;
+    if (changed.has("models") || changed.has("profiles")) {
+      next = config.config_repair(next, changed.has("models"), changed.has("models"));
     }
-    // a model removed, or a profile deleted, leaves no compactor or profile naming it
-    const repair_models = Object.hasOwn(set, "models");
-    const repaired = repair_models || profiles !== undefined ? config.config_repair(next, repair_models, repair_models && profiles === undefined) : next;
-    const why = Settings.check(repaired, new Set([...Object.keys(set), ...(profiles === undefined ? [] : ["profiles"])]), saved_profiles);
-    if (why !== null) {
-      return refuse(400, why.error, why.key);
+    const bad = Settings.check(next, changed, saved_profiles);
+    if (bad !== null) {
+      return refuse(400, bad.error, bad.key);
+    }
+    if (saved.length === 0) {
+      return { status: 200, body: Settings.page(), saved: [], wrote: false };
     }
     try {
-      if (Object.keys(keys).length > 0) {
-        write_whole(config.KEYS_PATH, config.keys_text(kept), 0o600);
-      }
-      if (Object.keys(set).length > 0 || profiles !== undefined) {
-        const mode = snap.file === null ? 0o600 : fs.statSync(config.FILE_PATH).mode & 0o777;
-        write_whole(config.FILE_PATH, JSON.stringify(repaired, null, 2) + "\n", mode);
-      }
-      config.config_reload();
+      write_config_and_keys(next, null);
     } catch (err) {
-      const out = refuse(500, "The settings couldn't be saved (" + (err_code(err) ?? err_why(err).replace(/^config: /, "")) + "). Reload to see what is saved.");
-      return { ...out, wrote: true };
+      return refuse(500, "Couldn't write settings: " + (err_code(err) ?? err_why(err)));
     }
-    const saved = [...Object.keys(set), ...(profiles === undefined ? [] : ["profiles"]), ...Object.keys(keys).map((name) => "key." + name)];
-    return { status: 200, body: { ...Settings.page(), saved }, saved, wrote: saved.length > 0 };
+    config.config_reload();
+    return { status: 200, body: Settings.page(), saved, wrote: true };
   }
 
-  export function profiles(x: unknown, existing: config.ProfileEntry[]): config.ProfileEntry[] | string {
-    const bad = "Each profile needs a name (up to " + NAME + " characters, no \":\") and one to " + RANKS + " models.";
+  export async function provider_test(req: Request): Promise<Out> {
+    const refuse = (status: number, error: string): Out => ({ status, body: { ok: false, error }, saved: [], wrote: false });
+    const parsed = await read_json_body(req);
+    if (!parsed.ok) {
+      return refuse(parsed.status, parsed.error);
+    }
+    const id = typeof parsed.body.id === "string" ? parsed.body.id.trim() : "";
+    const raw_url = typeof parsed.body.url === "string" ? parsed.body.url.trim() : "";
+    const raw_key = typeof parsed.body.key === "string" ? parsed.body.key.trim() : "";
+    const url = normalize_provider_url(raw_url);
+    if (url === null) {
+      return refuse(400, "Enter a valid http:// or https:// URL.");
+    }
+    let key = raw_key;
+    if (key === "" && id !== "") {
+      const existing = config.api_provider(id);
+      if (existing !== undefined) {
+        const stored = config.provider_key(id);
+        if (stored !== "") {
+          if (!same_origin(url, existing.url)) {
+            return refuse(400, "Enter the API key to test a different host.");
+          }
+          key = stored;
+        }
+      }
+    }
+    const result = await Catalog.test(url, key);
+    return { status: 200, body: result, saved: [], wrote: false };
+  }
+
+  export async function provider_create(req: Request): Promise<Out> {
+    const refuse = (status: number, error: string): Out => ({ status, body: { error }, saved: [], wrote: false });
+    const parsed = await read_json_body(req);
+    if (!parsed.ok) {
+      return refuse(parsed.status, parsed.error);
+    }
+    const name = typeof parsed.body.name === "string" ? parsed.body.name.trim() : "";
+    const raw_url = typeof parsed.body.url === "string" ? parsed.body.url.trim() : "";
+    const raw_key = typeof parsed.body.key === "string" ? parsed.body.key.trim() : "";
+    if (name === "" || name.length > NAME || /[\x00-\x1f\x7f]/.test(name)) {
+      return refuse(400, "Name must be 1 to 60 characters.");
+    }
+    const url = normalize_provider_url(raw_url);
+    if (url === null) {
+      return refuse(400, "Enter a valid http:// or https:// URL.");
+    }
+    if (raw_key.length > KEY || /[\x00-\x1f\x7f]/.test(raw_key)) {
+      return refuse(400, "Invalid API key.");
+    }
+    let snap: config.Snapshot;
+    let file: Record<string, unknown>;
+    let keys: Record<string, string>;
+    try {
+      snap = config.config_snapshot();
+      file = config.config_file_of(snap.file);
+      keys = config.keys_of(snap.keys);
+    } catch (err) {
+      return refuse(500, "Can't read config: " + err_why(err));
+    }
+    const apis = config.config_api_providers(file);
+    if (apis.length >= API_MAX) {
+      return refuse(400, "Too many API providers.");
+    }
+    const taken = new Set(apis.map((p) => p.id));
+    const id = config.provider_id(taken);
+    const openrouter = is_openrouter_url(url);
+    const entry: ApiProvider = { id, name, url, enabled: true, models: [], ...(openrouter ? { zdr: true } : {}) };
+    const next_apis = [...apis, entry];
+    const next_file = materialize_api(file, next_apis);
+    const next_keys = raw_key === "" ? null : { ...keys, [id]: raw_key };
+    try {
+      write_config_and_keys(next_file, next_keys);
+    } catch (err) {
+      return refuse(500, "Couldn't write settings: " + (err_code(err) ?? err_why(err)));
+    }
+    config.config_reload();
+    const page = Settings.page();
+    const created = page.api_providers.find((p) => p.id === id);
+    return { status: 201, body: { provider: created, page }, saved: ["api_providers"], wrote: true };
+  }
+
+  export async function provider_update(req: Request, id: string): Promise<Out> {
+    const refuse = (status: number, error: string): Out => ({ status, body: { error }, saved: [], wrote: false });
+    const parsed = await read_json_body(req);
+    if (!parsed.ok) {
+      return refuse(parsed.status, parsed.error);
+    }
+    let snap: config.Snapshot;
+    let file: Record<string, unknown>;
+    let keys: Record<string, string>;
+    try {
+      snap = config.config_snapshot();
+      file = config.config_file_of(snap.file);
+      keys = config.keys_of(snap.keys);
+    } catch (err) {
+      return refuse(500, "Can't read config: " + err_why(err));
+    }
+    const apis = config.config_api_providers(file);
+    const idx = apis.findIndex((p) => p.id === id);
+    if (idx === -1) {
+      return refuse(404, "Provider not found.");
+    }
+    const prev = apis[idx];
+    const body = parsed.body;
+    let name = prev.name;
+    let url = prev.url;
+    let enabled = prev.enabled;
+    let models = prev.models;
+    let zdr = prev.zdr;
+    let fast = prev.fast;
+    let key_changed = false;
+    const next_keys = { ...keys };
+
+    if (body.name !== undefined) {
+      if (typeof body.name !== "string") {
+        return refuse(400, "Invalid name.");
+      }
+      name = body.name.trim();
+      if (name === "" || name.length > NAME || /[\x00-\x1f\x7f]/.test(name)) {
+        return refuse(400, "Name must be 1 to 60 characters.");
+      }
+    }
+    if (body.url !== undefined) {
+      if (typeof body.url !== "string") {
+        return refuse(400, "Invalid URL.");
+      }
+      const norm = normalize_provider_url(body.url);
+      if (norm === null) {
+        return refuse(400, "Enter a valid http:// or https:// URL.");
+      }
+      url = norm;
+    }
+    const url_changed = url !== prev.url;
+    const origin_changed = !same_origin(url, prev.url);
+    const has_stored_key = (keys[id] ?? "") !== "" || (id === config.OPENROUTER_ID && (keys.openrouter ?? "") !== "");
+    if (origin_changed && has_stored_key && body.key === undefined && body.clear_key !== true) {
+      return refuse(400, "Re-enter or clear the API key when changing the URL host.");
+    }
+    if (body.clear_key === true) {
+      if (config.provider_key_from(id, keys) === "env") {
+        return refuse(400, "API key is set by OPENROUTER_API_KEY on the server.");
+      }
+      delete next_keys[id];
+      if (id === config.OPENROUTER_ID) {
+        delete next_keys.openrouter;
+      }
+      key_changed = true;
+    } else if (body.key !== undefined) {
+      if (typeof body.key !== "string") {
+        return refuse(400, "Invalid API key.");
+      }
+      const trimmed = body.key.trim();
+      if (trimmed !== "") {
+        if (config.provider_key_from(id, keys) === "env") {
+          return refuse(400, "API key is set by OPENROUTER_API_KEY on the server.");
+        }
+        if (trimmed.length > KEY || /[\x00-\x1f\x7f]/.test(trimmed)) {
+          return refuse(400, "Invalid API key.");
+        }
+        next_keys[id] = trimmed;
+        if (id === config.OPENROUTER_ID) {
+          delete next_keys.openrouter;
+        }
+        key_changed = true;
+      }
+    }
+    if (body.enabled !== undefined) {
+      if (typeof body.enabled !== "boolean") {
+        return refuse(400, "Invalid enabled flag.");
+      }
+      enabled = body.enabled;
+    }
+    let models_changed = false;
+    if (body.models !== undefined) {
+      if (!Array.isArray(body.models) || body.models.length > MODELS_MAX || body.models.some((m) => typeof m !== "string")) {
+        return refuse(400, "Invalid models list.");
+      }
+      const clean: string[] = [];
+      for (const raw of body.models) {
+        const m = String(raw).trim();
+        if (m === "" || m.length > 200 || /[\x00-\x1f\x7f]/.test(m)) {
+          return refuse(400, "Invalid model ID.");
+        }
+        if (!clean.includes(m)) {
+          clean.push(m);
+        }
+      }
+      models = clean;
+      models_changed = true;
+    }
+    const openrouter = is_openrouter_url(url);
+    if (openrouter) {
+      if (body.zdr !== undefined) {
+        if (typeof body.zdr !== "boolean") {
+          return refuse(400, "Invalid ZDR flag.");
+        }
+        zdr = body.zdr;
+      } else if (zdr === undefined) {
+        zdr = true;
+      }
+      if (body.fast !== undefined) {
+        if (typeof body.fast !== "boolean") {
+          return refuse(400, "Invalid fast flag.");
+        }
+        fast = body.fast ? true : undefined;
+      }
+    } else {
+      zdr = undefined;
+      fast = undefined;
+    }
+    const updated: ApiProvider = {
+      id,
+      name,
+      url,
+      enabled,
+      models,
+      ...(zdr === undefined ? {} : { zdr }),
+      ...(fast === undefined ? {} : { fast }),
+    };
+    const next_apis = apis.map((p, k) => (k === idx ? updated : p));
+    let next_file = materialize_api(file, next_apis);
+    if (models_changed) {
+      next_file = config.config_repair(next_file, true, true);
+    }
+    try {
+      write_config_and_keys(next_file, key_changed ? next_keys : null);
+    } catch (err) {
+      return refuse(500, "Couldn't write settings: " + (err_code(err) ?? err_why(err)));
+    }
+    if (url_changed || key_changed) {
+      config.config_clear_provider_lists(id);
+    }
+    config.config_reload();
+    const page = Settings.page();
+    const view = page.api_providers.find((p) => p.id === id);
+    return { status: 200, body: { provider: view, page }, saved: ["api_providers"], wrote: true };
+  }
+
+  export function provider_delete(id: string): Out {
+    const refuse = (status: number, error: string): Out => ({ status, body: { error }, saved: [], wrote: false });
+    let snap: config.Snapshot;
+    let file: Record<string, unknown>;
+    let keys: Record<string, string>;
+    try {
+      snap = config.config_snapshot();
+      file = config.config_file_of(snap.file);
+      keys = config.keys_of(snap.keys);
+    } catch (err) {
+      return refuse(500, "Can't read config: " + err_why(err));
+    }
+    const apis = config.config_api_providers(file);
+    if (!apis.some((p) => p.id === id)) {
+      return refuse(404, "Provider not found.");
+    }
+    const next_apis = apis.filter((p) => p.id !== id);
+    let next_file = materialize_api(file, next_apis);
+    next_file = config.config_repair(next_file, true, true);
+    const next_keys = { ...keys };
+    let key_changed = false;
+    if (id in next_keys) {
+      delete next_keys[id];
+      key_changed = true;
+    }
+    if (id === config.OPENROUTER_ID && "openrouter" in next_keys) {
+      delete next_keys.openrouter;
+      key_changed = true;
+    }
+    try {
+      write_config_and_keys(next_file, key_changed ? next_keys : null);
+    } catch (err) {
+      return refuse(500, "Couldn't write settings: " + (err_code(err) ?? err_why(err)));
+    }
+    config.config_clear_provider_lists(id);
+    config.config_reload();
+    return { status: 200, body: { ok: true, page: Settings.page() }, saved: ["api_providers"], wrote: true };
+  }
+
+  export function profiles(x: unknown, saved: config.ProfileEntry[] = []): config.ProfileEntry[] | string {
+    const bad = "Each profile needs a name (1 to 60 characters, no \":\") and 1 to 20 models.";
     if (!Array.isArray(x) || x.length > PROFILES) {
       return bad;
     }
-    const line = (t: unknown): t is string => typeof t === "string" && t.trim() !== "" && t.length <= VALUE && !/[\x00-\x1f\x7f]/.test(t);
-    const known_ids = new Set<string>(existing.map((p) => p.id));
-    const taken = new Set<string>(known_ids);
+    const line = (s: unknown): s is string => typeof s === "string" && s.trim() !== "" && s.length <= VALUE && !/[\x00-\x1f\x7f]/.test(s);
+    const known_ids = new Set(saved.map((p) => p.id));
+    const taken = new Set(known_ids);
     const seen_ids = new Set<string>();
     const seen_names = new Set<string>();
     const out: config.ProfileEntry[] = [];
@@ -260,17 +613,22 @@ export namespace Settings {
   }
 
   export function check(file: Record<string, unknown>, changed: Set<string>, saved_profiles: config.ProfileEntry[] = []): { error: string; key?: string } | null {
-    // a model no list names can't be added; one the user has stays (#229)
     const models = config.config_value(file, "models").split(",").map((m) => m.trim()).filter((m) => m !== "");
     const lists = config.LISTS;
-    const unknown = models.find((m) => !config.OFFER.models.includes(m) && !Pick.known(lists, Pick.company(m, lists), false).some((x) => x.label === m));
+    const prev_sub_models = new Set(SUB_PROVIDERS.flatMap((v) => config.OFFER.catalog[v]?.map((m) => m.label) ?? []));
+    const unknown = models.find((m) => !prev_sub_models.has(m) && !SUB_PROVIDERS.some((v) => (lists.own[v] ?? []).some((x) => x.label === m)));
     if (changed.has("models") && unknown !== undefined) {
       return { error: "No list of models has " + unknown + ".", key: "models" };
     }
     try {
-      const { offer } = config.config_make(file);
+      const { offer, api_providers } = config.config_make(file);
       if (changed.has("profiles")) {
-        const full = Pick.build(lists, offer.models, VENDORS, false);
+        const all_apis_on = api_providers.map((p) => ({ ...p, enabled: true, zdr: false }));
+        const full = Pick.build(lists, models, [...SUB_PROVIDERS], all_apis_on);
+        const configured = new Map<Provider, string[]>([
+          ...SUB_PROVIDERS.map((v): [Provider, string[]] => [v, models]),
+          ...api_providers.map((p): [Provider, string[]] => [p.id, p.models]),
+        ]);
         const prev_by_id = new Map(saved_profiles.map((p) => [p.id, new Set(p.models)]));
         for (const p of Settings.shown(file.profiles)) {
           const kept_entries = prev_by_id.get(p.id);
@@ -278,19 +636,29 @@ export namespace Settings {
             if (kept_entries?.has(entry)) {
               continue;
             }
-            const parts = entry.split(":");
-            const [vendor = "", label = ""] = parts;
-            if (parts.length < 2 || parts.length > 4 || !(VENDORS as string[]).includes(vendor) || label === "" || !offer.models.includes(label) || Pick.model(full, vendor as Vendor, label) === undefined) {
-              throw new Error("config: profile " + JSON.stringify(p.name) + " has no vendor:model[:effort[:speed]] offered here: " + entry);
+            const first_colon = entry.indexOf(":");
+            const head = first_colon < 0 ? "" : entry.slice(0, first_colon).trim();
+            const known = configured.get(head);
+            const parsed = Pick.parse(entry, known);
+            if (parsed === null || known === undefined || !known.includes(parsed.model) || Pick.model(full, parsed.provider, parsed.model) === undefined) {
+              throw new Error("config: profile " + JSON.stringify(p.name) + " has no provider:model[:effort[:speed]] offered here: " + entry);
             }
           }
         }
       }
       if (changed.has("compactor")) {
         const text = config.config_value(file, "compactor");
-        const [vendor, model, effort, speed] = text.split(":");
-        if (text !== "" && Pick.profile_read(text, offer) === null && Pick.read({ vendor, model, effort, speed }, offer) === null) {
-          throw new Error("config: compactor is not offered as it is");
+        if (text !== "") {
+          const first_colon = text.indexOf(":");
+          const head = first_colon < 0 ? text : text.slice(0, first_colon).trim();
+          const api = api_providers.find((p) => p.id === head);
+          const known = is_sub(head) ? models : api?.models;
+          const parsed = Pick.parse(text, known);
+          const ok = Pick.profile_read(text, offer) !== null
+            || (parsed !== null && Pick.read({ provider: parsed.provider, model: parsed.model, effort: parsed.effort ?? "", speed: parsed.speed ?? "slow" }, offer) !== null);
+          if (!ok) {
+            throw new Error("config: compactor is not offered as it is");
+          }
         }
       }
     } catch (err) {
@@ -298,12 +666,14 @@ export namespace Settings {
       const key = text.startsWith("profile") ? "profiles" : config.SETTINGS.find((s) => text.startsWith(s.key + " "))?.key;
       const comp = key === "compactor";
       const comp_val = config.config_value(file, "compactor");
-      const comp_first = comp_val.split(":")[0];
-      const comp_label = !(VENDORS as string[]).includes(comp_first)
+      const first_colon = comp_val.indexOf(":");
+      const comp_first = first_colon < 0 ? comp_val : comp_val.slice(0, first_colon);
+      const is_known_prov = is_sub(comp_first) || config.API_PROVIDERS.some((p) => p.id === comp_first);
+      const comp_label = !is_known_prov
         ? Settings.shown(config.config_profiles_set(file)).find((p) => p.id === comp_first || p.name === comp_first.trim())?.name ?? config.PROFILE_NAMES.get(comp_first) ?? comp_first
         : comp_val;
       const error = comp && process.env.KI_COMPACTOR !== undefined ? "KI_COMPACTOR names " + comp_label + ", which this leaves out: change KI_COMPACTOR on the server first."
-        : comp ? comp_label + " isn't offered by the vendors and models checked: pick another." : key === "vendors" ? "There is no vendor " + text.replace(/^vendors can't offer /, "") + "." : text + ".";
+        : comp ? comp_label + " isn't offered by the providers and models checked: pick another." : key === "providers" ? "There is no provider " + text.replace(/^providers can't offer /, "") + "." : text + ".";
       return { error, key };
     }
     return null;

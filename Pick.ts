@@ -1,8 +1,8 @@
-import type { Vendor } from "./AskAI.ts";
+import type { Provider, SubProvider } from "./AskAI.ts";
 import { get } from "./Json.ts";
 
 export type Pick = {
-  vendor   : Vendor;
+  provider : Provider;
   model    : string;
   effort   : string;
   speed    : string;
@@ -13,15 +13,14 @@ export type Move = "model" | "effort" | "speed";
 
 export type Modality = "audio" | "video" | "file";
 
-// efforts: its own levels, as its vendor names them, in its order; effort:
-// the one its vendor uses when a request names none; input: the most
+// efforts: its own levels, as its provider names them, in its order; effort:
+// the one its provider uses when a request names none; input: the most
 // tokens a request's input may hold, the room the context meter measures;
-// known: a list has it (else what it offers is UNKNOWN's, till one does)
+// known: a list has it (else what it offers is UNKNOWN's or API_DEFAULT's)
 type Model = { label: string; id: string; speeds: string[]; efforts: string[]; effort: string; input: number; known: boolean; modalities?: Modality[] };
 
-// what each vendor offers of the models the user has on, as its lists say
-// (#229): built by build, in the order of the user's models
-export type Catalog = Partial<Record<Vendor, Model[]>>;
+// what each provider offers of the models the user has on, in configured order
+export type Catalog = Partial<Record<Provider, Model[]>>;
 
 // efforts: the effort last used with each model (#229, #250); a string is a
 // legacy Beta 5 entry of unknown provenance, an object is an explicit choice
@@ -29,40 +28,78 @@ export type Efforts = Record<string, string | { effort: string }>;
 
 export type Profile = { id: string; name: string; falls: Fall[] };
 
-export type Offer = { vendors: Vendor[]; models: string[]; profiles?: Profile[]; catalog: Catalog; efforts?: Efforts };
+export type Offer = {
+  providers       : Provider[];
+  provider_names? : Record<Provider, string>;
+  profiles?       : Profile[];
+  catalog         : Catalog;
+  efforts?        : Efforts;
+};
 
-export type Fall = { vendor: Vendor; model: Model; effort?: string; speed?: string };
+export type Fall = { provider: Provider; model: Model; effort?: string; speed?: string };
 
-// a model as a vendor's list has it (Catalog.ts): label: Ki's name for it;
-// zdr: whether an OpenRouter model has a Zero Data Retention endpoint
 export type Listed = { label: string; id: string; efforts: string[]; effort: string; input: number; zdr?: boolean; modalities?: Modality[] };
 
 export type Stt = { id: string; zdr?: boolean };
 
-// the subscription vendors' static lists and OpenRouter's in-memory lists
-// (null until fetched)
-export type Lists = { own: Partial<Record<Vendor, Listed[]>>; router: Listed[] | null; stt: Stt[] | null };
-
-export type Company = "anthropic" | "openai" | "google" | "openrouter";
-
-export const VENDORS: Vendor[] = ["claude-sub", "openai-sub", "google-sub", "openrouter-api"];
-
-const COMPANY: Record<Vendor, Company> = {
-  "claude-sub"     : "anthropic",
-  "openai-sub"     : "openai",
-  "google-sub"     : "google",
-  "openrouter-api" : "openrouter",
+export type ApiProvider = {
+  id      : string;
+  name    : string;
+  url     : string;
+  enabled : boolean;
+  models  : string[];
+  zdr?    : boolean;
+  fast?   : boolean;
 };
 
-// a plan's route offers only what its static list has
-const PLANS: Vendor[] = ["claude-sub", "openai-sub", "google-sub"];
+// static subscription model lists and in-memory API provider lists (null until fetched)
+export type Lists = {
+  own : Partial<Record<SubProvider, Listed[]>>;
+  api : Record<string, Listed[] | null>;
+  stt : Record<string, Stt[] | null>;
+};
+
+type ParsedPick = { provider: Provider; model: string; effort?: string; speed?: string };
+
+export const SUB_PROVIDERS: readonly SubProvider[] = ["claude-sub", "openai-sub", "google-sub"];
+
+export function is_sub(id: string): id is SubProvider {
+  return (SUB_PROVIDERS as readonly string[]).includes(id);
+}
+
+export function is_openrouter_url(raw: string): boolean {
+  try {
+    const host = new URL(raw).hostname.toLowerCase().replace(/\.$/, "");
+    return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+  } catch {
+    return false;
+  }
+}
+
+export function normalize_provider_url(raw: string): string | null {
+  const s = raw.trim();
+  if (s === "" || /[\s\x00-\x1f\x7f]/.test(s)) {
+    return null;
+  }
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return null;
+  }
+  if ((u.protocol !== "http:" && u.protocol !== "https:") || u.hostname === "" || u.username !== "" || u.password !== "" || u.search !== "" || u.hash !== "") {
+    return null;
+  }
+  const p = u.pathname.replace(/\/+$/, "");
+  return u.origin + (p === "" ? "/v1" : p);
+}
 
 const PLAN_EFFORTS     = ["low", "medium", "high", "xhigh", "max"];
 const GOOGLE_EFFORTS_4 = ["Low", "Medium", "High", "Extra"];
 const GOOGLE_EFFORTS_3 = ["Low", "Medium", "High"];
 const GEMINI_MODS: Modality[] = ["audio", "video", "file"];
 
-export const STATIC_MODELS: Partial<Record<Vendor, Listed[]>> = {
+export const STATIC_MODELS: Partial<Record<SubProvider, Listed[]>> = {
   "claude-sub": [
     { label: "opus-5.6",   id: "claude-opus-5-6",   efforts: PLAN_EFFORTS, effort: "medium", input: 1_000_000 },
     { label: "fable-5.2",  id: "claude-fable-5-2",  efforts: PLAN_EFFORTS, effort: "high",   input: 1_000_000 },
@@ -93,17 +130,68 @@ export const STATIC_MODELS: Partial<Record<Vendor, Listed[]>> = {
 // what an OpenRouter model is taken to offer before OpenRouter's list loads
 const UNKNOWN = { efforts: ["low", "medium", "high", "xhigh", "max"], effort: "medium", input: 272e3 };
 
+// defaults for generic OpenAI-compatible API providers when /models omits metadata
+export const API_DEFAULT = { efforts: ["low", "medium", "high"], effort: "medium", input: 128_000 };
+
 const SPEEDS = ["slow", "fast"];
 
-// every model's efforts, from least to most thought: a profile's fallback
-// without the picked one goes on at its closest (#219)
+// every model's efforts, from least to most thought
 const LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const EFFORT_WORDS = new Set([...LEVELS, "extra"]);
+const SPEED_WORDS = new Set(SPEEDS);
 
 export namespace Pick {
 
-  // exact match ignoring case, else closest on LEVELS (tie to the lesser),
-  // else the model's default; always returns the destination's advertised
-  // spelling (#219, #250)
+  // parse provider:model[:effort[:speed]] safely when model IDs contain colons (e.g. qwen3.5:35b)
+  export function parse(text: string, known?: readonly string[]): ParsedPick | null {
+    const first = text.indexOf(":");
+    if (first <= 0) {
+      return null;
+    }
+    const provider = text.slice(0, first).trim();
+    let rest = text.slice(first + 1).trim();
+    if (provider === "" || rest === "") {
+      return null;
+    }
+    if (known?.includes(rest)) {
+      return { provider, model: rest };
+    }
+    let speed: string | undefined;
+    let effort: string | undefined;
+    const last_sp = rest.lastIndexOf(":");
+    if (last_sp > 0) {
+      const tail = rest.slice(last_sp + 1);
+      if (SPEED_WORDS.has(tail)) {
+        const before = rest.slice(0, last_sp);
+        if (known?.includes(before)) {
+          return { provider, model: before, speed: tail };
+        }
+        speed = tail;
+        rest = before;
+      }
+    }
+    const last_ef = rest.lastIndexOf(":");
+    if (last_ef > 0) {
+      const tail = rest.slice(last_ef + 1);
+      if (tail === "" || EFFORT_WORDS.has(tail.toLowerCase())) {
+        const before = rest.slice(0, last_ef);
+        if (before !== "") {
+          effort = tail;
+          rest = before;
+        }
+      }
+    }
+    return { provider, model: rest, ...(effort === undefined ? {} : { effort }), ...(speed === undefined ? {} : { speed }) };
+  }
+
+  export function parse_profile(text: string): { id: string; effort?: string; speed?: string } | null {
+    const parts = text.split(":");
+    if (parts.length === 0 || parts.length > 3 || parts[0] === "") {
+      return null;
+    }
+    return { id: parts[0], ...(parts[1] === undefined ? {} : { effort: parts[1] }), ...(parts[2] === undefined ? {} : { speed: parts[2] }) };
+  }
+
   export function closest(model: Model, effort: string): string {
     if (model.efforts.length === 0) {
       return "";
@@ -125,27 +213,21 @@ export namespace Pick {
     });
   }
 
-  // its efforts in LEVELS's order
   export function levels(efforts: string[]): string[] {
     return LEVELS.filter((e) => efforts.includes(e));
   }
 
-  // the company whose block a model the user has on is in: an OpenRouter
-  // id has a /; else the one whose static list has it; else by its name
-  export function company(label: string, lists: Lists): Company {
-    if (label.includes("/")) {
-      return "openrouter";
-    }
-    const has = (c: Company) => VENDORS.some((v) => COMPANY[v] === c && lists.own[v]?.some((m) => m.label === label));
-    return has("anthropic") ? "anthropic" : has("openai") ? "openai" : has("google") ? "google" : /^(gpt|o\d|codex|chatgpt)/.test(label) ? "openai" : /^(gemini|claude-)/.test(label) ? "google" : "anthropic";
+  // subscription provider that owns a subscription model label
+  export function sub_of(label: string, lists: Lists): SubProvider {
+    const has = (v: SubProvider) => lists.own[v]?.some((m) => m.label === label) === true;
+    return has("claude-sub") ? "claude-sub" : has("openai-sub") ? "openai-sub" : has("google-sub") ? "google-sub"
+      : /^(gpt|o\d|codex|chatgpt)/.test(label) ? "openai-sub" : /^(gemini|claude-)/.test(label) ? "google-sub" : "claude-sub";
   }
 
-  // what each vendor offers of models, as lists say: plans offer only their
-  // static list; OpenRouter offers configured models with UNKNOWN defaults
-  // while router === null, and filters by presence (and ZDR when on) once loaded
-  export function build(lists: Lists, models: string[], vendors: Vendor[], zdr: boolean): Catalog {
-    return Object.fromEntries(vendors.map((v) => [v, models.flatMap((label): Model[] => {
-      if (PLANS.includes(v)) {
+  export function build(lists: Lists, sub_models: string[], sub_providers: SubProvider[], api_providers: ApiProvider[]): Catalog {
+    const out: Catalog = {};
+    for (const v of sub_providers) {
+      out[v] = sub_models.flatMap((label): Model[] => {
         const mine = lists.own[v]?.find((m) => m.label === label);
         if (mine === undefined) {
           return [];
@@ -153,47 +235,61 @@ export namespace Pick {
         const speeds = v === "openai-sub" ? SPEEDS : ["slow"];
         const modalities = (mine.modalities?.length ?? 0) > 0 ? mine.modalities : undefined;
         return [{ label, id: mine.id, speeds, efforts: mine.efforts, effort: mine.effort, input: mine.input, known: true, ...(modalities === undefined ? {} : { modalities }) }];
-      }
-      if (!label.includes("/")) {
-        return [];
-      }
-      if (lists.router === null) {
-        return [{ label, id: label, speeds: ["slow"], efforts: UNKNOWN.efforts, effort: UNKNOWN.effort, input: UNKNOWN.input, known: false }];
-      }
-      const listed = lists.router.find((m) => m.label === label);
-      if (listed === undefined || (zdr && listed.zdr !== true)) {
-        return [];
-      }
-      const modalities = (listed.modalities?.length ?? 0) > 0 ? listed.modalities : undefined;
-      return [{ label, id: listed.id, speeds: ["slow"], efforts: listed.efforts, effort: listed.effort, input: listed.input || UNKNOWN.input, known: true, ...(modalities === undefined ? {} : { modalities }) }];
-    })]));
-  }
-
-  // the models a company's picker offers: subscription vendors only their
-  // static list; OpenRouter its fetched list (filtered by ZDR when on)
-  export function known(lists: Lists, company: Company, zdr: boolean): Listed[] {
-    if (company === "openrouter") {
-      return (lists.router ?? []).filter((m) => !zdr || m.zdr === true);
+      });
     }
-    return VENDORS.filter((v) => COMPANY[v] === company).flatMap((v) => lists.own[v] ?? []);
+    for (const p of api_providers) {
+      if (!p.enabled) {
+        continue;
+      }
+      const or = is_openrouter_url(p.url);
+      const list = lists.api[p.id] ?? null;
+      const zdr = or && p.zdr !== false;
+      out[p.id] = p.models.flatMap((label): Model[] => {
+        if (or) {
+          if (list === null) {
+            return [{ label, id: label, speeds: ["slow"], efforts: UNKNOWN.efforts, effort: UNKNOWN.effort, input: UNKNOWN.input, known: false }];
+          }
+          const listed = list.find((m) => m.label === label || m.id === label);
+          if (listed === undefined || (zdr && listed.zdr !== true)) {
+            return [];
+          }
+          const modalities = (listed.modalities?.length ?? 0) > 0 ? listed.modalities : undefined;
+          return [{ label, id: listed.id, speeds: ["slow"], efforts: listed.efforts, effort: listed.effort, input: listed.input || UNKNOWN.input, known: true, ...(modalities === undefined ? {} : { modalities }) }];
+        }
+        const listed = list?.find((m) => m.label === label || m.id === label);
+        if (listed !== undefined) {
+          return [{ label, id: listed.id, speeds: ["slow"], efforts: listed.efforts, effort: listed.effort, input: listed.input || API_DEFAULT.input, known: true }];
+        }
+        return [{ label, id: label, speeds: ["slow"], efforts: API_DEFAULT.efforts, effort: API_DEFAULT.effort, input: API_DEFAULT.input, known: false }];
+      });
+    }
+    return out;
   }
 
-  export function model(catalog: Catalog, vendor: Vendor, label: string): Model | undefined {
-    return catalog[vendor]?.find((m) => m.label === label);
+  export function known(lists: Lists, provider: Provider, openrouter: boolean, zdr: boolean): Listed[] {
+    if (is_sub(provider)) {
+      return lists.own[provider] ?? [];
+    }
+    const list = lists.api[provider] ?? [];
+    return openrouter && zdr ? list.filter((m) => m.zdr === true) : list;
+  }
+
+  export function model(catalog: Catalog, provider: Provider, label: string): Model | undefined {
+    return catalog[provider]?.find((m) => m.label === label);
   }
 
   export function modalities(run: Pick, catalog: Catalog): Modality[] {
-    return catalog[run.vendor]?.find((m) => m.id === run.model || m.label === run.model)?.modalities ?? [];
+    return catalog[run.provider]?.find((m) => m.id === run.model || m.label === run.model)?.modalities ?? [];
   }
 
-  // remembered effort for model: explicit choices always win when supported;
-  // legacy Beta 5 string entries equal to any known vendor default for this
-  // model (or on an unlisted model) are ignored so autosaves don't trump carry (#250)
-  export function saved(model: Model, efforts: Efforts, catalog?: Catalog): string | undefined {
-    if (!Object.hasOwn(efforts, model.label)) {
+  export function saved(model: Model, efforts: Efforts, catalog?: Catalog, provider?: Provider): string | undefined {
+    const key = provider !== undefined && Object.hasOwn(efforts, provider + ":" + model.label)
+      ? provider + ":" + model.label
+      : Object.hasOwn(efforts, model.label) ? model.label : null;
+    if (key === null) {
       return undefined;
     }
-    const raw = efforts[model.label];
+    const raw = efforts[key];
     const explicit = typeof raw !== "string";
     const value = explicit ? raw.effort : raw;
     const hit = model.efforts.find((e) => e.toLowerCase() === value.toLowerCase());
@@ -211,8 +307,6 @@ export namespace Pick {
     return defaults.some((d) => d.toLowerCase() === low) ? undefined : hit;
   }
 
-  // case-insensitive resolution of a configured effort pin to the model's
-  // advertised wire spelling (or as-is for an unlisted model)
   export function take(model: Model, effort: string): string | null {
     if (model.efforts.length === 0) {
       return effort === "" ? "" : null;
@@ -225,42 +319,34 @@ export namespace Pick {
     return !model.known && (effort === "" || LEVELS.includes(low)) ? (effort === "" ? "" : low) : null;
   }
 
-  // on another model: keep an explicit remembered effort for it, else carry
-  // the current effort to its exact or closest supported level, else its
-  // vendor default (#229, #250)
-  export function on(pick: Pick, vendor: Vendor, model: Model, efforts: Efforts = {}, catalog?: Catalog): Pick {
+  export function on(pick: Pick, provider: Provider, model: Model, efforts: Efforts = {}, catalog?: Catalog): Pick {
     const below = SPEEDS.slice(0, SPEEDS.indexOf(pick.speed) + 1);
     const speed = below.filter((s) => model.speeds.includes(s)).pop() ?? "slow";
-    const saved = Pick.saved(model, efforts, catalog);
+    const saved = Pick.saved(model, efforts, catalog, provider);
     const effort = model.efforts.length === 0 ? ""
-      : pick.vendor === vendor && pick.model === model.label && pick.effort !== "" ? Pick.closest(model, pick.effort)
+      : pick.provider === provider && pick.model === model.label && pick.effort !== "" ? Pick.closest(model, pick.effort)
       : saved !== undefined ? saved
       : pick.effort !== "" ? Pick.closest(model, pick.effort)
       : model.effort;
-    return { ...pick, vendor, model: model.label, effort, speed };
+    return { ...pick, provider, model: model.label, effort, speed };
   }
 
-  // a model without effort control has none: its effort is ""
   export function offers(model: Model, effort: string): boolean {
     return model.efforts.length === 0 ? effort === "" : model.efforts.includes(effort);
   }
 
   export function no_effort(model: Model, effort: string): string {
-    return model.label + " has no effort " + effort + (model.efforts.length === 0 ? ", nor any other" : "; one of " + model.efforts.join(", "));
+    return model.efforts.length === 0 ? model.label + " takes no effort" : model.label + " has no effort " + effort + "; one of " + model.efforts.join(", ");
   }
 
-  // in the order of labels, the user's
-  export function models(catalog: Catalog, vendors: Vendor[], labels: string[]): Array<[Vendor, Model]> {
-    return vendors.flatMap((v) => labels.flatMap((l): Array<[Vendor, Model]> => {
-      const m = Pick.model(catalog, v, l);
-      return m === undefined ? [] : [[v, m]];
-    }));
+  export function models(catalog: Catalog, providers: Provider[]): [Provider, Model][] {
+    return providers.flatMap((p) => (catalog[p] ?? []).map((m): [Provider, Model] => [p, m]));
   }
 
-  export function options(pick: Pick, move: Move, offer: Offer): Array<[string, Pick]> {
-    const model = Pick.model(offer.catalog, pick.vendor, pick.model);
+  export function options(pick: Pick, move: Move, offer: Offer): [string, Pick][] {
+    const model = Pick.model(offer.catalog, pick.provider, pick.model);
     const { profile: _, ...plain } = pick;
-    const all = Pick.models(offer.catalog, offer.vendors, offer.models).map(([v, m]): [string, Pick] => [m.label, Pick.on(plain, v, m, offer.efforts, offer.catalog)]);
+    const all = Pick.models(offer.catalog, offer.providers).map(([p, m]): [string, Pick] => [m.label, Pick.on(plain, p, m, offer.efforts, offer.catalog)]);
     const profiles = (offer.profiles ?? []).flatMap((p): [string, Pick][] => {
       const on = Pick.to_profile(plain, p.id, offer);
       return on === null ? [] : [[p.id, on]];
@@ -280,10 +366,10 @@ export namespace Pick {
 
   export function move(pick: Pick, move: Move, offer: Offer, to: string): Pick | null {
     const list = Pick.options(pick, move, offer);
-    const mine = ([, p]: [string, Pick]) => p.profile === undefined && p.vendor === pick.vendor;
+    const mine = ([, p]: [string, Pick]) => p.profile === undefined && p.provider === pick.provider;
     const low = to.toLowerCase();
-    const same = list.filter(([part, p]) => part === to || (p.profile === undefined && p.vendor + ":" + part === to));
-    const exact = list.filter(([part, p]) => part.toLowerCase() === low || (p.profile === undefined && (p.vendor + ":" + part).toLowerCase() === low));
+    const same = list.filter(([part, p]) => part === to || (p.profile === undefined && p.provider + ":" + part === to));
+    const exact = list.filter(([part, p]) => part.toLowerCase() === low || (p.profile === undefined && (p.provider + ":" + part).toLowerCase() === low));
     const like = list.filter(([part]) => part.toLowerCase().includes(low));
     const one  = like.length === 1 ? like[0] : like.filter(mine).length === 1 ? like.find(mine) : undefined;
     const hit  = same.find(mine) ?? same[0] ?? exact.find(mine) ?? exact[0] ?? one;
@@ -291,28 +377,27 @@ export namespace Pick {
   }
 
   export function label(pick: Pick): string {
-    return [pick.vendor, pick.model, pick.effort, pick.speed].join(":");
+    return [pick.provider, pick.model, pick.effort, pick.speed].join(":");
   }
 
-  // as the vendor names its model
   export function ask(pick: Pick, catalog: Catalog): Pick {
-    const model = Pick.model(catalog, pick.vendor, pick.model);
+    const model = Pick.model(catalog, pick.provider, pick.model);
     return { ...pick, model: model?.id ?? pick.model };
   }
 
   export function named(run: Pick, catalog: Catalog): Pick {
-    const model = catalog[run.vendor]?.find((m) => m.id === run.model);
+    const model = catalog[run.provider]?.find((m) => m.id === run.model);
     return { ...run, model: model?.label ?? run.model };
   }
 
   export function falls(run: Pick, falls: Fall[], catalog: Catalog, efforts: Efforts = {}): Pick[] {
-    const own = { vendor: run.vendor, model: run.model, effort: run.effort, speed: run.speed };
+    const own = { provider: run.provider, model: run.model, effort: run.effort, speed: run.speed };
     const named = Pick.named(own, catalog);
     const list = falls.map((f) => {
-      const on = Pick.on(named, f.vendor, f.model, efforts, catalog);
+      const on = Pick.on(named, f.provider, f.model, efforts, catalog);
       return Pick.ask({ ...on, effort: f.effort ?? on.effort, speed: f.speed ?? on.speed }, catalog);
     });
-    return [own, ...list].filter((p, k, all) => all.findIndex((q) => q.vendor === p.vendor && q.model === p.model) === k);
+    return [own, ...list].filter((p, k, all) => all.findIndex((q) => q.provider === p.provider && q.model === p.model) === k);
   }
 
   export function profile_of(id: string, offer: Offer): Profile | undefined {
@@ -328,7 +413,7 @@ export namespace Pick {
     if (first === undefined) {
       return null;
     }
-    const on = Pick.on(pick, first.vendor, first.model, offer.efforts, offer.catalog);
+    const on = Pick.on(pick, first.provider, first.model, offer.efforts, offer.catalog);
     return { ...on, effort: first.effort ?? on.effort, speed: first.speed ?? on.speed, profile: id };
   }
 
@@ -337,7 +422,7 @@ export namespace Pick {
     if (first === undefined) {
       return null;
     }
-    const on = Pick.on({ vendor: first.vendor, model: first.model.label, effort, speed }, first.vendor, first.model);
+    const on = Pick.on({ provider: first.provider, model: first.model.label, effort, speed }, first.provider, first.model);
     return { ...on, effort: first.effort ?? on.effort, speed: first.speed ?? on.speed, profile: id };
   }
 
@@ -347,19 +432,19 @@ export namespace Pick {
       const first = typeof profile === "string" ? Pick.first(profile, offer) : undefined;
       return typeof profile === "string" && first !== undefined && typeof effort === "string" && Pick.takes(first.model, effort) ? Pick.profile(profile, offer, effort, String(speed)) : null;
     }
-    const vendor = offer.vendors.find((v) => v === get(x, "vendor"));
-    if (vendor === undefined || typeof label !== "string" || !offer.models.includes(label)) {
+    const raw_p = get(x, "provider") ?? get(x, "vendor");
+    const provider = offer.providers.find((v) => v === raw_p);
+    if (provider === undefined || typeof label !== "string") {
       return null;
     }
-    const model = Pick.model(offer.catalog, vendor, label);
-    if (model === undefined || typeof effort !== "string" || !Pick.takes(model, effort) || typeof speed !== "string" || !Pick.takes_speed(model, speed)) {
+    const model = Pick.model(offer.catalog, provider, label);
+    if (model === undefined) {
       return null;
     }
-    return { vendor, model: label, effort, speed };
+    const ok = typeof effort === "string" && Pick.takes(model, effort) && typeof speed === "string" && Pick.takes_speed(model, speed);
+    return ok ? { provider, model: label, effort, speed } : null;
   }
 
-  // an effort a pick of it keeps: one it offers; for one no list has yet,
-  // any effort, kept as it was picked till a list says (#229)
   export function takes(model: Model, effort: string): boolean {
     return Pick.offers(model, effort) || (!model.known && (effort === "" || LEVELS.includes(effort)));
   }
@@ -369,57 +454,50 @@ export namespace Pick {
   }
 
   export function profile_read(text: string, offer: Offer): Pick | null {
-    const parts = text.split(":");
-    if (parts.length > 3) {
+    const parsed = Pick.parse_profile(text);
+    if (parsed === null) {
       return null;
     }
-    const [id, effort, speed] = parts;
-    const first = Pick.first(id, offer);
+    const first = Pick.first(parsed.id, offer);
     if (first === undefined) {
       return null;
     }
-    if (effort === undefined) {
-      return Pick.profile(id, offer, "medium", "slow");
+    if (parsed.effort === undefined) {
+      return Pick.profile(parsed.id, offer, "medium", "slow");
     }
-    const effort_ok = first.effort !== undefined ? effort === first.effort : Pick.takes(first.model, effort);
-    const speed_ok = speed === undefined || (first.speed !== undefined ? speed === first.speed : Pick.takes_speed(first.model, speed));
-    return effort_ok && speed_ok ? Pick.profile(id, offer, effort, speed ?? "slow") : null;
+    const effort_ok = first.effort !== undefined ? parsed.effort === first.effort : Pick.takes(first.model, parsed.effort);
+    const speed_ok = parsed.speed === undefined || (first.speed !== undefined ? parsed.speed === first.speed : Pick.takes_speed(first.model, parsed.speed));
+    return effort_ok && speed_ok ? Pick.profile(parsed.id, offer, parsed.effort, parsed.speed ?? "slow") : null;
   }
 
-  // a pick its model no longer takes as it is, at the closest effort and
-  // the fastest speed up to its own that the model offers
-  export function mend(x: { vendor: string; model: string; effort: string; speed: string }, offer: Offer): Pick | null {
-    const vendor = offer.vendors.find((v) => v === x.vendor);
-    const model = vendor === undefined || !offer.models.includes(x.model) ? undefined : Pick.model(offer.catalog, vendor, x.model);
-    if (vendor === undefined || model === undefined) {
+  export function mend(x: { provider: string; model: string; effort: string; speed: string }, offer: Offer): Pick | null {
+    const provider = offer.providers.find((v) => v === x.provider);
+    const model = provider === undefined ? undefined : Pick.model(offer.catalog, provider, x.model);
+    if (provider === undefined || model === undefined) {
       return null;
     }
-    const on = Pick.on({ vendor, model: model.label, effort: x.effort, speed: SPEEDS.includes(x.speed) ? x.speed : "slow" }, vendor, model);
+    const on = Pick.on({ provider, model: model.label, effort: x.effort, speed: SPEEDS.includes(x.speed) ? x.speed : "slow" }, provider, model);
     return { ...on, effort: Pick.closest(model, x.effort) };
   }
 
-  // a profile's is its first model's, which its pick names, as if that
-  // were picked alone: a fallback that refuses a turn as too long says so
-  // then (#213); a model no list has, UNKNOWN's
   export function input(pick: Pick, catalog: Catalog): number {
-    return Pick.model(catalog, pick.vendor, pick.model)?.input ?? UNKNOWN.input;
+    return Pick.model(catalog, pick.provider, pick.model)?.input ?? UNKNOWN.input;
   }
 
   export function first(id: string, offer: Offer): Fall | undefined {
     return Pick.profile_of(id, offer)?.falls[0];
   }
 
-  // the offered model a pick names
   export function named_model(x: unknown, offer: Offer): Model | undefined {
     const [profile, label] = [get(x, "profile"), get(x, "model")];
-    const vendor = offer.vendors.find((v) => v === get(x, "vendor"));
+    const raw_p = get(x, "provider") ?? get(x, "vendor");
+    const provider = offer.providers.find((v) => v === raw_p);
     if (profile !== undefined) {
       return typeof profile === "string" ? Pick.first(profile, offer)?.model : undefined;
     }
-    return vendor === undefined || typeof label !== "string" || !offer.models.includes(label) ? undefined : Pick.model(offer.catalog, vendor, label);
+    return provider === undefined || typeof label !== "string" ? undefined : Pick.model(offer.catalog, provider, label);
   }
 
-  // why read refuses a pick, when for its effort
   export function refused(x: unknown, offer: Offer): string | null {
     const model = Pick.named_model(x, offer);
     const effort = get(x, "effort");
@@ -427,16 +505,14 @@ export namespace Pick {
   }
 
   export function default_pick(offer: Offer): Pick {
-    const vendor = offer.vendors.find((v) => (offer.catalog[v] ?? []).length > 0);
-    const model = vendor === undefined ? undefined : offer.catalog[vendor]?.[0];
-    if (vendor === undefined || model === undefined) {
-      return { vendor: offer.vendors[0] ?? VENDORS[0], model: "", effort: "", speed: "slow" };
+    const provider = offer.providers.find((v) => (offer.catalog[v] ?? []).length > 0);
+    const model = provider === undefined ? undefined : offer.catalog[provider]?.[0];
+    if (provider === undefined || model === undefined) {
+      return { provider: offer.providers[0] ?? SUB_PROVIDERS[0], model: "", effort: "", speed: "slow" };
     }
-    return { vendor, model: model.label, effort: model.effort, speed: "slow" };
+    return { provider, model: model.label, effort: model.effort, speed: "slow" };
   }
 
-  // one saved by an older Ki at an effort its model doesn't have loads at
-  // the closest supported effort, else the model's default
   export function load(saved: object | null, offer: Offer, def: Pick): Pick {
     const x = saved ?? def;
     const model = Pick.named_model(x, offer);
@@ -445,21 +521,21 @@ export namespace Pick {
     return Pick.read(x, offer) ?? (model === undefined ? null : Pick.read({ ...x, effort }, offer)) ?? def;
   }
 
-  export function alone({ vendor, model, effort, speed }: Pick): Pick {
-    return { vendor, model, effort, speed };
+  export function alone({ provider, model, effort, speed }: Pick): Pick {
+    return { provider, model, effort, speed };
   }
 
-  export function offered_vendors(offer: Offer): Vendor[] {
-    const offered = new Set(Pick.models(offer.catalog, offer.vendors, offer.models).map(([v]) => v));
-    return VENDORS.filter((v) => offered.has(v));
+  export function offered_providers(offer: Offer): Provider[] {
+    const offered = new Set(Pick.models(offer.catalog, offer.providers).map(([v]) => v));
+    return offer.providers.filter((v) => offered.has(v));
   }
 
   export function catalog_text(offer: Offer): string {
-    const by_vendor = new Map<Vendor, Map<string, string[]>>();
-    for (const [v, m] of Pick.models(offer.catalog, offer.vendors, offer.models)) {
+    const by_provider = new Map<Provider, Map<string, string[]>>();
+    for (const [v, m] of Pick.models(offer.catalog, offer.providers)) {
       const levels = m.efforts.length === 0 ? "none" : m.efforts.join(", ");
-      const groups = by_vendor.get(v) ?? new Map<string, string[]>();
-      by_vendor.set(v, groups);
+      const groups = by_provider.get(v) ?? new Map<string, string[]>();
+      by_provider.set(v, groups);
       const list = groups.get(levels) ?? [];
       if (!list.includes(m.label)) {
         list.push(m.label);
@@ -467,8 +543,8 @@ export namespace Pick {
       groups.set(levels, list);
     }
     const lines: string[] = [];
-    for (const v of VENDORS) {
-      const groups = by_vendor.get(v);
+    for (const v of offer.providers) {
+      const groups = by_provider.get(v);
       if (groups === undefined || groups.size === 0) {
         continue;
       }
@@ -484,41 +560,41 @@ export namespace Pick {
     return lines.length === 0 ? "" : "\n\nConfigured models:\n" + lines.join("\n");
   }
 
-  export function resolve(base: Pick, spec: { vendor: string | null; model: string | null; effort: string | null }, offer: Offer): Pick | string {
-    if (spec.vendor !== null && spec.model === null) {
-      return "vendor requires model";
+  export function resolve(base: Pick, spec: { provider: string | null; model: string | null; effort: string | null }, offer: Offer): Pick | string {
+    if (spec.provider !== null && spec.model === null) {
+      return "provider requires model";
     }
-    if (spec.vendor === null && spec.model === null && spec.effort === null) {
+    if (spec.provider === null && spec.model === null && spec.effort === null) {
       return base;
     }
-    const offered = Pick.models(offer.catalog, offer.vendors, offer.models);
-    const valid_vendors = Pick.offered_vendors(offer);
+    const offered = Pick.models(offer.catalog, offer.providers);
+    const valid_providers = Pick.offered_providers(offer);
     let given: Pick = base;
-    let target = Pick.model(offer.catalog, base.vendor, base.model);
-    if (spec.vendor !== null && spec.model !== null) {
-      const vendor = valid_vendors.find((v) => v === spec.vendor);
-      if (vendor === undefined) {
-        return "no configured vendor " + spec.vendor + (valid_vendors.length > 0 ? "; one of " + valid_vendors.join(", ") : " (no models configured)");
+    let target = Pick.model(offer.catalog, base.provider, base.model);
+    if (spec.provider !== null && spec.model !== null) {
+      const provider = valid_providers.find((v) => v === spec.provider);
+      if (provider === undefined) {
+        return "no configured provider " + spec.provider + (valid_providers.length > 0 ? "; one of " + valid_providers.join(", ") : " (no models configured)");
       }
-      const hit = offered.find(([v, m]) => v === vendor && m.label === spec.model);
+      const hit = offered.find(([v, m]) => v === provider && m.label === spec.model);
       if (hit === undefined) {
-        const theirs = [...new Set(offered.filter(([v]) => v === vendor).map(([, m]) => m.label))].sort();
-        return "vendor " + vendor + " does not offer model " + spec.model + "; offered: " + theirs.join(", ");
+        const theirs = [...new Set(offered.filter(([v]) => v === provider).map(([, m]) => m.label))].sort();
+        return "provider " + provider + " does not offer model " + spec.model + "; offered: " + theirs.join(", ");
       }
       target = hit[1];
       given = Pick.on(Pick.alone(base), hit[0], hit[1], offer.efforts, offer.catalog);
     } else if (spec.model !== null) {
-      const matches = valid_vendors.flatMap((v) => {
+      const matches = valid_providers.flatMap((v) => {
         const hit = offered.find(([ov, m]) => ov === v && m.label === spec.model);
         return hit === undefined ? [] : [hit];
       });
       if (matches.length === 0) {
-        const all = valid_vendors.map((v) => v + ": " + [...new Set(offered.filter(([ov]) => ov === v).map(([, m]) => m.label))].sort().join(", ")).join("; ");
+        const all = valid_providers.map((v) => v + ": " + [...new Set(offered.filter(([ov]) => ov === v).map(([, m]) => m.label))].sort().join(", ")).join("; ");
         return "no configured model " + spec.model + (all === "" ? " (no models configured)" : "; configured: " + all);
       }
-      const hit = matches.length === 1 ? matches[0] : matches.find(([v]) => v === base.vendor);
+      const hit = matches.length === 1 ? matches[0] : matches.find(([v]) => v === base.provider);
       if (hit === undefined) {
-        return "model " + spec.model + " is offered by multiple vendors (" + matches.map(([v]) => v).join(", ") + "); specify vendor";
+        return "model " + spec.model + " is offered by multiple providers (" + matches.map(([v]) => v).join(", ") + "); specify provider";
       }
       target = hit[1];
       given = Pick.on(Pick.alone(base), hit[0], hit[1], offer.efforts, offer.catalog);
@@ -527,7 +603,7 @@ export namespace Pick {
       if (target === undefined || !Pick.offers(target, spec.effort)) {
         return target === undefined ? "unknown model for effort " + spec.effort : Pick.no_effort(target, spec.effort);
       }
-      return Pick.on({ ...given, effort: spec.effort }, given.vendor, target);
+      return Pick.on({ ...given, effort: spec.effort }, given.provider, target);
     }
     return given;
   }

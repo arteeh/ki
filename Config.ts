@@ -2,10 +2,10 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Vendor } from "./AskAI.ts";
+import type { Provider, SubProvider } from "./AskAI.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
-import { VENDORS, Pick, STATIC_MODELS, type Efforts, type Fall, type Listed, type Lists, type Offer, type Pick as Picked, type Profile, type Stt } from "./Pick.ts";
+import { is_openrouter_url, is_sub, normalize_provider_url, Pick, STATIC_MODELS, SUB_PROVIDERS, type ApiProvider, type Efforts, type Fall, type Listed, type Lists, type Offer, type Pick as Picked, type Profile, type Stt } from "./Pick.ts";
 import { install_cmd } from "./Update.ts";
 import { write_whole } from "./Write.ts";
 
@@ -18,7 +18,8 @@ export type From = "env" | "file" | "default";
 type Made = {
   offer             : Offer;
   known             : Map<string, string>;
-  zdr               : boolean;
+  api_providers     : ApiProvider[];
+  voice_provider    : string;
   voice             : string;
   voice_zdr         : boolean;
   compactor         : Pick;
@@ -49,35 +50,33 @@ export const DIR = config_path(process.env.KI_DIR ?? "~/.ki");
 
 export const FILE_PATH = DIR + "/config.json";
 
-// the data's layout, as release/upgrade.js writes it
 export const LAYOUT     = DIR + "/layout";
 export const LAYOUT_NOW = 53;
 
-// the fixed prompts' files, which the installer writes
 export const SHARE = process.platform === "win32" ? (process.env.LOCALAPPDATA ?? os.homedir() + "\\AppData\\Local") + "\\ki" : (process.env.XDG_DATA_HOME || os.homedir() + "/.local/share") + "/ki";
 export const KEYS_PATH = DIR + "/keys.json";
 
+export const OPENROUTER_ID = "openrouter-api";
+const OPENROUTER_URL = "https://openrouter.ai/api/v1";
+const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
 export const SETTINGS: Setting[] = [
-  { key: "vendors",   def: "openrouter-api",                    server_only: false },
-  { key: "models",    def: "",                                  server_only: false },
-  { key: "zdr",       def: "on",                                server_only: false },
-  { key: "voice",     def: "microsoft/mai-transcribe-2.5",      server_only: false },
-  { key: "voice_zdr", def: "on",                                server_only: false },
-  { key: "compactor",         def: "",                          server_only: false },
-  { key: "compactor_context", def: "4",                         server_only: true },
-  { key: "summary_bytes",     def: "512",                       server_only: true },
-  { key: "summary_max_bytes", def: "768",                       server_only: true },
-  { key: "memory_context",    def: "128",                       server_only: true },
-  { key: "hops",              def: "4",                         server_only: true },
-  { key: "thinking",  def: "off",                               server_only: false },
-  { key: "after",     def: "",                                  server_only: true },
+  { key: "providers",         def: "",                             server_only: false },
+  { key: "models",            def: "",                             server_only: false },
+  { key: "voice_provider",    def: "",                             server_only: false },
+  { key: "voice",             def: "microsoft/mai-transcribe-2.5", server_only: false },
+  { key: "voice_zdr",         def: "on",                           server_only: false },
+  { key: "compactor",         def: "",                             server_only: false },
+  { key: "compactor_context", def: "4",                            server_only: true },
+  { key: "summary_bytes",     def: "512",                          server_only: true },
+  { key: "summary_max_bytes", def: "768",                          server_only: true },
+  { key: "memory_context",    def: "128",                          server_only: true },
+  { key: "hops",              def: "4",                            server_only: true },
+  { key: "thinking",          def: "off",                          server_only: false },
+  { key: "after",             def: "",                             server_only: true },
 ];
 
-const NONE = "Not signed in and no API key: sign in with `ki serve claude login` (or `ki serve chatgpt login`, `ki serve google login`) on the server, or set an OpenRouter key in Settings";
-
-export const VARS: Record<string, string> = {
-  openrouter : "OPENROUTER_API_KEY",
-};
+const NONE = "Not signed in and no API provider ready: sign in with `ki serve claude login` (or `ki serve chatgpt login`, `ki serve google login`) on the server, or configure an API provider in Settings";
 
 // stripped from process.env so Codex and agy never inherit them
 for (const name of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) {
@@ -318,21 +317,32 @@ function config_migrate_profiles(file: Record<string, unknown>): Record<string, 
   });
 }
 
+export function provider_id(taken: Set<string>): string {
+  for (;;) {
+    let id = "api-";
+    while (id.length < 12) {
+      for (const b of crypto.randomBytes(8)) {
+        if (b < 252 && id.length < 12) {
+          id += PROFILE_ALPHA[b % PROFILE_ALPHA.length];
+        }
+      }
+    }
+    if (!taken.has(id) && !is_sub(id)) {
+      return id;
+    }
+  }
+}
+
 const FILE: Record<string, unknown> = config_migrate_profiles(config_file());
 
-// the plan vendors' programs and their sign-ins (Harness.ts); claude: a
-// Claude Code of the user's own to run instead of the one there
 export const HARNESSES  = DIR + "/harnesses";
 export const CLAUDE     = config_path(config_get("claude", ""));
 
-const ENV_KEYS: Record<string, string> = Object.fromEntries(Object.entries(VARS).map(([name, v]) => [name, config_key(v)]));
-export const KEYS: Record<string, string> = config_keys(keys_read());
+const ENV_OPENROUTER_KEY = config_key("OPENROUTER_API_KEY");
+const KEYS: Record<string, string> = config_keys(keys_read());
 
-let FOLLOWED = config_usable().join();
-
-// static subscription model lists + in-memory OpenRouter lists (null until
-// fetched), and the effort last used with each model (#229)
-export const LISTS: Lists = { own: STATIC_MODELS, router: null, stt: null };
+// static subscription model lists + in-memory API provider lists
+export const LISTS: Lists = { own: STATIC_MODELS, api: Object.create(null) as Record<string, Listed[] | null>, stt: Object.create(null) as Record<string, Stt[] | null> };
 const EFFORTS_PATH = DIR + "/efforts.json";
 const EFFORTS: Efforts = config_efforts_read();
 
@@ -341,7 +351,6 @@ let KEPT: string[] = [];
 export const RELOADED = new Set<() => void>();
 export let RELOAD = 0;
 
-// what config_said told already
 const SAID = new Set<string>();
 
 export const PROFILE_NAMES = new Map<string, string>();
@@ -352,13 +361,16 @@ for (const [id, name] of MADE.known) {
 }
 
 export const OFFER: Offer = MADE.offer;
+export let API_PROVIDERS: ApiProvider[] = MADE.api_providers;
 
-export let   ZDR        = MADE.zdr;
-export let   VOICE      = MADE.voice;
-export let   VOICE_ZDR  = MADE.voice_zdr;
-export let   AFTER      = MADE.after;
-export let   HOPS       = MADE.hops;
-export let   THINKING   = MADE.thinking;
+let FOLLOWED = config_usable().join();
+
+let   VOICE_PROVIDER = MADE.voice_provider;
+export let   VOICE          = MADE.voice;
+export let   VOICE_ZDR      = MADE.voice_zdr;
+export let   AFTER          = MADE.after;
+export let   HOPS           = MADE.hops;
+export let   THINKING       = MADE.thinking;
 
 export let   COMPACTOR         = MADE.compactor;
 export let   COMPACTOR_WHY     = MADE.compactor_why;
@@ -366,9 +378,7 @@ export let   COMPACTOR_CONTEXT = MADE.context;
 export let   SUMMARY_BYTES     = MADE.summary_bytes;
 export let   SUMMARY_MAX_BYTES = MADE.summary_max_bytes;
 export let   MEMORY_CONTEXT    = MADE.memory_context;
-// the MCP servers switched off in Settings, for every agent (config.json's mcp_off)
-export let   MCP_OFF    = MADE.off;
-
+export let   MCP_OFF           = MADE.off;
 
 export const MEDIA_MAX  = (Number(config_get("media_mb", "")) || 1024) * 2 ** 20;
 
@@ -386,7 +396,121 @@ function config_env_taken(name: string): string | undefined {
   return value;
 }
 
+export function api_provider(id: Provider): ApiProvider | undefined {
+  return API_PROVIDERS.find((p) => p.id === id);
+}
+
+export function is_openrouter_provider(id: Provider): boolean {
+  const p = api_provider(id);
+  return p !== undefined && is_openrouter_url(p.url);
+}
+
+export function provider_key(id: Provider): string {
+  return KEYS[id] ?? "";
+}
+
+export function provider_key_from(id: Provider, kept: Record<string, string>): From {
+  if (id === OPENROUTER_ID && ENV_OPENROUTER_KEY !== "") {
+    return "env";
+  }
+  if ((kept[id] ?? "") !== "" || (id === OPENROUTER_ID && (kept.openrouter ?? "") !== "")) {
+    return "file";
+  }
+  return "default";
+}
+
+export function provider_name(id: Provider): string {
+  return api_provider(id)?.name ?? id;
+}
+
+function raw_providers_env(): string | undefined {
+  return config_env_value("providers") ?? config_env_value("vendors");
+}
+
+function raw_providers_file(file: Record<string, unknown>): string | undefined {
+  return config_str(file.providers) ?? config_str(file.vendors);
+}
+
+export function setting_from(file: Record<string, unknown>, key: string): From {
+  if (key === "providers") {
+    return raw_providers_env() !== undefined ? "env" : raw_providers_file(file) !== undefined ? "file" : "default";
+  }
+  return config_env_value(key) !== undefined ? "env" : file[key] !== undefined && file[key] !== null ? "file" : "default";
+}
+
+export function setting_env_name(key: string): string {
+  if (key === "providers" && config_env_value("providers") === undefined && config_env_value("vendors") !== undefined) {
+    return "KI_VENDORS";
+  }
+  return "KI_" + key.toUpperCase();
+}
+
+export function config_api_providers(file: Record<string, unknown>): ApiProvider[] {
+  if (file.api_providers === undefined) {
+    const raw_p = raw_providers_env() ?? raw_providers_file(file);
+    const enabled = raw_p === undefined ? true : raw_p.split(",").map((s) => s.trim()).includes(OPENROUTER_ID);
+    const zdr = (config_env_value("zdr") ?? config_str(file.zdr)) !== "off";
+    const raw_m = config_env_value("models") ?? config_str(file.models);
+    const models = raw_m === undefined ? [] : [...new Set(config_models(raw_m).filter((m) => m.includes("/")))];
+    return [{ id: OPENROUTER_ID, name: "OpenRouter", url: OPENROUTER_URL, enabled, models, zdr }];
+  }
+  if (!Array.isArray(file.api_providers)) {
+    throw new Error("config: api_providers must be an array");
+  }
+  const seen = new Set<string>();
+  const out: ApiProvider[] = [];
+  for (const raw of file.api_providers) {
+    if (!rec(raw)) {
+      throw new Error("config: each api_provider must be an object");
+    }
+    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+    if (!PROVIDER_ID_RE.test(id) || is_sub(id) || PROFILE_ID.test(id)) {
+      throw new Error("config: api_provider has invalid id " + JSON.stringify(raw.id));
+    }
+    if (seen.has(id)) {
+      throw new Error("config: duplicate api_provider id " + JSON.stringify(id));
+    }
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    if (name === "" || name.length > 60 || /[\x00-\x1f\x7f]/.test(name)) {
+      throw new Error("config: api_provider " + JSON.stringify(id) + " needs a name of 1 to 60 characters");
+    }
+    const url = typeof raw.url === "string" ? normalize_provider_url(raw.url) : null;
+    if (url === null) {
+      throw new Error("config: api_provider " + JSON.stringify(name) + " has invalid url " + JSON.stringify(raw.url));
+    }
+    const enabled = raw.enabled === undefined ? true : Boolean(raw.enabled);
+    if (raw.models !== undefined && (!Array.isArray(raw.models) || raw.models.some((m) => typeof m !== "string"))) {
+      throw new Error("config: api_provider " + JSON.stringify(name) + " models must be strings");
+    }
+    const models = [...new Set(items(raw.models).map((m) => String(m).trim()).filter((m) => m !== ""))];
+    const openrouter = is_openrouter_url(url);
+    const zdr = openrouter ? (raw.zdr === undefined ? true : Boolean(raw.zdr)) : undefined;
+    const fast = openrouter && raw.fast === true ? true : undefined;
+    seen.add(id);
+    out.push({ id, name, url, enabled, models, ...(zdr === undefined ? {} : { zdr }), ...(fast === undefined ? {} : { fast }) });
+  }
+  return out;
+}
+
+export function config_voice_provider(providers: ApiProvider[] = API_PROVIDERS, raw: string = VOICE_PROVIDER): ApiProvider | null {
+  const id = raw.trim();
+  if (id !== "") {
+    return providers.find((p) => p.id === id) ?? null;
+  }
+  return providers.find((p) => p.id === OPENROUTER_ID) ?? providers.find((p) => is_openrouter_url(p.url)) ?? providers[0] ?? null;
+}
+
 export function config_value(file: Record<string, unknown>, key: string): string {
+  if (key === "providers") {
+    return raw_providers_env() ?? raw_providers_file(file) ?? config_default(file, "providers");
+  }
+  if (key === "models") {
+    const raw = config_env_value("models") ?? config_str(file.models);
+    if (raw !== undefined) {
+      return file.api_providers === undefined ? config_models(raw).filter((m) => !m.includes("/")).join(",") : raw;
+    }
+    return config_default(file, "models");
+  }
   return config_env_value(key) ?? config_str(file[key]) ?? config_default(file, key);
 }
 
@@ -395,58 +519,70 @@ export function config_default(file: Record<string, unknown>, key: string): stri
   if (key === "models") {
     return config_default_models(file);
   }
-  if (key !== "vendors" && key !== "compactor") {
+  if (key === "providers") {
+    return config_default_providers(file, config_usable(file));
+  }
+  if (key === "voice_provider") {
+    return config_voice_provider(config_api_providers(file), "")?.id ?? "";
+  }
+  if (key === "voice") {
+    const vp = config_voice_provider(config_api_providers(file), config_env_value("voice_provider") ?? config_str(file.voice_provider) ?? "");
+    return vp !== null && is_openrouter_url(vp.url) ? def : "";
+  }
+  if (key === "compactor") {
+    return config_default_compactor(file, def, config_usable(file));
+  }
+  return def;
+}
+
+function config_default_providers(file: Record<string, unknown>, usable: Provider[]): string {
+  const sub_usable = usable.filter(is_sub);
+  const named = config_named_subs(file).filter((v) => !sub_usable.includes(v));
+  return [...sub_usable, ...named].join();
+}
+
+function config_default_compactor(file: Record<string, unknown>, def: string, usable: Provider[]): string {
+  const apis = config_api_providers(file);
+  const sub_on = config_sub_providers(config_value(file, "providers"), apis);
+  const sub_models = config_models(config_value(file, "models"));
+  const catalog = Pick.build(LISTS, sub_models, sub_on, apis);
+  const offered: Provider[] = [...sub_on, ...apis.filter((p) => p.enabled).map((p) => p.id)];
+  const order = [...usable, ...offered.filter((v) => !usable.includes(v))].filter((v) => offered.includes(v));
+  const provider = order.find((v) => (catalog[v] ?? []).length > 0);
+  const model = provider === undefined ? undefined : catalog[provider]?.[0];
+  if (provider === undefined || model === undefined) {
     return def;
   }
-  return key === "vendors" ? config_default_vendors(file, def, config_usable()) : config_default_compactor(file, def, config_usable());
+  return [provider, model.label, model.effort, "slow"].join(":");
 }
 
-function config_default_vendors(file: Record<string, unknown>, def: string, usable: Vendor[]): string {
-  const named = config_named(file).filter((v) => !usable.includes(v));
-  return usable.length + named.length === 0 ? def : [...usable, ...named].join();
-}
-
-// the first model the first vendor that can be asked here offers, at
-// its default effort
-function config_default_compactor(file: Record<string, unknown>, def: string, usable: Vendor[]): string {
-  const offered = config_vendors(config_value(file, "vendors"));
-  const models = config_models(config_value(file, "models"));
-  const catalog = Pick.build(LISTS, models, offered, config_value(file, "zdr") !== "off");
-  const order = [...usable, ...VENDORS.filter((v) => !usable.includes(v))].filter((v) => offered.includes(v));
-  const vendor = order.find((v) => (catalog[v] ?? []).length > 0);
-  const model = vendor === undefined ? undefined : catalog[vendor]?.[0];
-  if (vendor === undefined || model === undefined) {
-    return def;
-  }
-  return [vendor, model.label, model.effort, "slow"].join(":");
-}
-
-// the models of the lists of the plans signed in to here, the APIs with a
-// key set, and any vendor already named, till the user picks their own
 function config_default_models(file: Record<string, unknown>): string {
-  const usable = config_usable();
-  const named = config_named(file);
-  return [...new Set(VENDORS.filter((v) => usable.includes(v) || named.includes(v)).flatMap((v) => LISTS.own[v] ?? []).map((m) => m.label))].join();
+  const usable = config_usable(file).filter(is_sub);
+  const named = config_named_subs(file);
+  return [...new Set(SUB_PROVIDERS.filter((v) => usable.includes(v) || named.includes(v)).flatMap((v) => LISTS.own[v] ?? []).map((m) => m.label))].join();
 }
 
 function config_models(text: string): string[] {
   return text.split(",").map((m) => m.trim()).filter((m) => m !== "");
 }
 
-function config_named(file: Record<string, unknown>): Vendor[] {
+function config_named_subs(file: Record<string, unknown>): SubProvider[] {
   const set = [config_env_value("compactor") ?? config_str(file.compactor) ?? ""];
   const profiles = config_profiles_set(file);
   const lists = Array.isArray(profiles) ? profiles.map((p) => (rec(p) ? p.models : [])) : [];
   const falls = lists.flatMap((list: unknown) => (Array.isArray(list) ? list.map(String) : []));
-  const named = [...set, ...falls].map((text) => text.split(":")[0].trim());
-  return VENDORS.filter((v) => named.includes(v) || KEPT.includes(v));
+  const named = [...set, ...falls].map((text) => {
+    const i = text.indexOf(":");
+    return (i < 0 ? text : text.slice(0, i)).trim();
+  });
+  return SUB_PROVIDERS.filter((v) => named.includes(v) || KEPT.includes(v));
 }
 
-export function config_keep(vendors: string[]): void {
-  if (vendors.join() === KEPT.join()) {
+export function config_keep(providers: string[]): void {
+  if (providers.join() === KEPT.join()) {
     return;
   }
-  KEPT = vendors;
+  KEPT = providers;
   try {
     config_reload();
   } catch (err) {
@@ -454,17 +590,11 @@ export function config_keep(vendors: string[]): void {
   }
 }
 
-// the vendors that can be asked here, in the order a default takes
-// them: claude-sub signed in, openai-sub signed in, google-sub signed in,
-// openrouter-api with a key. Claude Code keeps its sign-in in its config dir:
-// .credentials.json, or (macOS, in the keychain) only its account in
-// .claude.json; Codex in its home's auth.json; Antigravity CLI where Ki
-// can't tell, so Ki marks it signed in as it last saw (Agy.signed)
-export function config_usable(): Vendor[] {
-  const field = (file: string, ...keys: string[]): unknown => {
+export function config_usable(file?: Record<string, unknown>): Provider[] {
+  const field = (p: string, ...keys: string[]): unknown => {
     let at: unknown;
     try {
-      at = JSON.parse(fs.readFileSync(file, "utf8"));
+      at = JSON.parse(fs.readFileSync(p, "utf8"));
     } catch {
       return undefined;
     }
@@ -477,8 +607,17 @@ export function config_usable(): Vendor[] {
   const claude = config_claude_usable(home, field);
   const chatgpt = field(HARNESSES + "/codex/home/auth.json", "tokens") != null;
   const google = fs.existsSync(HARNESSES + "/agy/home/.ki-signed-in");
-  const has: Record<Vendor, boolean> = { "claude-sub": claude, "openai-sub": chatgpt, "google-sub": google, "openrouter-api": KEYS.openrouter !== "" };
-  return (Object.keys(has) as Vendor[]).filter((v) => has[v]);
+  const out: Provider[] = [];
+  if (claude) out.push("claude-sub");
+  if (chatgpt) out.push("openai-sub");
+  if (google) out.push("google-sub");
+  const apis = file === undefined ? API_PROVIDERS : config_api_providers(file);
+  for (const p of apis) {
+    if (p.enabled && (!is_openrouter_url(p.url) || provider_key(p.id) !== "")) {
+      out.push(p.id);
+    }
+  }
+  return out;
 }
 
 function config_claude_usable(home: string, field: (file: string, ...keys: string[]) => unknown): boolean {
@@ -523,12 +662,8 @@ function config_str(x: unknown): string | undefined {
   return x === undefined || x === null ? undefined : text_of(x);
 }
 
-export function config_key_from(name: string, kept: Record<string, string>): From {
-  return ENV_KEYS[name] ? "env" : kept[name] ? "file" : "default";
-}
-
-function config_path(path: string): string {
-  return path.startsWith("~/") ? os.homedir() + path.slice(1) : path;
+function config_path(p: string): string {
+  return p.startsWith("~/") ? os.homedir() + p.slice(1) : p;
 }
 
 function config_get(key: string, def: string): string {
@@ -561,8 +696,6 @@ function config_text(file: string): string | null {
   }
 }
 
-// a file's JSON, of its text; an Error names the file (keys.json's,
-// nothing more: a parser's message may quote what it read)
 function config_json(file: string, text: string): unknown {
   if (file === KEYS_PATH) {
     try {
@@ -578,8 +711,6 @@ function config_json(file: string, text: string): unknown {
   }
 }
 
-// a config an older ki wrote fails here, before ki serve can tell that the
-// installer hasn't brought DIR to this version: the failure says so
 function config_start(): Made {
   try {
     return config_make(FILE);
@@ -589,7 +720,6 @@ function config_start(): Made {
   }
 }
 
-// why ki can't use the data in DIR before the installer runs, if so
 export function config_older(): string | null {
   const old = fs.existsSync(DIR + "/users") || fs.existsSync(DIR + "/chat");
   const agents = fs.existsSync(DIR + "/agents");
@@ -598,26 +728,45 @@ export function config_older(): string | null {
   return due ? DIR + " holds an older ki's data, not yet (or not all) moved to this version's layout: run the installer (" + install_cmd(process.platform === "win32") + ") with no ki server running, then start again" : null;
 }
 
+function known_models_map(sub_models: string[], apis: ApiProvider[]): Map<Provider, string[]> {
+  const m = new Map<Provider, string[]>();
+  for (const v of SUB_PROVIDERS) {
+    m.set(v, sub_models);
+  }
+  for (const p of apis) {
+    m.set(p.id, p.models);
+  }
+  return m;
+}
+
 export function config_make(file: Record<string, unknown>): Made {
-  const vendors = config_vendors(config_value(file, "vendors"));
-  const models = config_models(config_value(file, "models"));
-  const zdr = config_value(file, "zdr") !== "off";
-  const offer: Offer = { vendors, models, catalog: Pick.build(LISTS, models, vendors, zdr), efforts: EFFORTS };
-  const full = Pick.build(LISTS, models, VENDORS, false);
-  const { active, known } = config_profiles(file, offer, full);
+  const api_providers = config_api_providers(file);
+  const sub_providers = config_sub_providers(config_value(file, "providers"), api_providers);
+  const sub_models = config_models(config_value(file, "models"));
+  const providers: Provider[] = [...sub_providers, ...api_providers.filter((p) => p.enabled).map((p) => p.id)];
+  const provider_names: Record<Provider, string> = Object.fromEntries(api_providers.map((p) => [p.id, p.name]));
+  const catalog = Pick.build(LISTS, sub_models, sub_providers, api_providers);
+  const offer: Offer = { providers, provider_names, catalog, efforts: EFFORTS };
+  const all_apis_on = api_providers.map((p) => ({ ...p, enabled: true, zdr: false }));
+  const full = Pick.build(LISTS, sub_models, [...SUB_PROVIDERS], all_apis_on);
+  const configured = known_models_map(sub_models, api_providers);
+  const { active, known } = config_profiles(file, offer, full, configured);
   offer.profiles = active;
   const comp_env = config_env_value("compactor");
-  const comp = config_compactor(comp_env ?? config_str(file.compactor) ?? config_default(file, "compactor"), offer, full, known, comp_env !== undefined);
+  const comp = config_compactor(comp_env ?? config_str(file.compactor) ?? config_default(file, "compactor"), offer, known, configured, api_providers, comp_env !== undefined);
   const summary_bytes = config_int("summary_bytes", config_value(file, "summary_bytes"), 128, 4096);
   const summary_max_bytes = config_int("summary_max_bytes", config_value(file, "summary_max_bytes"), 128, 8192);
   if (summary_max_bytes < summary_bytes) {
     throw new Error("config: summary_max_bytes must be at least summary_bytes (" + summary_bytes + "), not " + summary_max_bytes);
   }
+  const voice_provider = config_value(file, "voice_provider").trim();
+  const voice = config_value(file, "voice").trim();
   return {
     offer,
     known,
-    zdr,
-    voice             : config_value(file, "voice").trim(),
+    api_providers,
+    voice_provider,
+    voice,
     voice_zdr         : config_value(file, "voice_zdr") !== "off",
     compactor         : comp.pick,
     compactor_why     : comp.why,
@@ -669,64 +818,64 @@ function config_int(key: string, text: string, min: number, max: number): number
   return n;
 }
 
-// none, with no model offered anywhere or its configured model/profile
-// unavailable (provider disabled or filtered by ZDR): AskAI reports why
-function config_compactor(text: string, offer: Offer, full: Offer["catalog"], known: Map<string, string>, from_env = false): { pick: Pick; why: string | null } {
-  const empty: Pick = { vendor: offer.vendors[0] ?? VENDORS[0], model: "", effort: "", speed: "slow" };
+function config_compactor(text: string, offer: Offer, known: Map<string, string>, configured: Map<Provider, string[]>, apis: ApiProvider[], from_env = false): { pick: Pick; why: string | null } {
+  const empty: Pick = { provider: offer.providers[0] ?? SUB_PROVIDERS[0], model: "", effort: "", speed: "slow" };
   if (text === "") {
     return { pick: empty, why: null };
   }
-  const parts = text.split(":");
-  const is_vendor = (VENDORS as string[]).includes(parts[0]);
-  const maybe_profile = !is_vendor || parts.length === 1 || (parts.length <= 3 && Pick.model(full, parts[0] as Vendor, parts[1] ?? "") === undefined);
-  if (maybe_profile && parts.length <= 3) {
-    const [raw_id, raw_effort, raw_speed] = parts;
-    const by_id = known.get(raw_id);
-    const hit: [string, string] | undefined = by_id !== undefined ? [raw_id, by_id]
-      : from_env ? [...known].find(([, name]) => name === raw_id || name === raw_id.trim()) : undefined;
-    if (hit !== undefined) {
-      const [id, name] = hit;
-      const norm = [id, ...parts.slice(1)].join(":");
-      const exact = Pick.profile_read(norm, offer);
-      if (exact !== null) {
-        return { pick: exact, why: null };
+  const first_colon = text.indexOf(":");
+  const head = first_colon < 0 ? text : text.slice(0, first_colon);
+  const is_provider = configured.has(head);
+  if (!is_provider) {
+    const pp = Pick.parse_profile(text);
+    if (pp !== null) {
+      const by_id = known.get(pp.id);
+      const hit: [string, string] | undefined = by_id !== undefined ? [pp.id, by_id]
+        : from_env ? [...known].find(([, name]) => name === pp.id || name === pp.id.trim()) : undefined;
+      if (hit !== undefined) {
+        const [id, name] = hit;
+        const norm = [id, ...(pp.effort === undefined ? [] : [pp.effort]), ...(pp.speed === undefined ? [] : [pp.speed])].join(":");
+        const exact = Pick.profile_read(norm, offer);
+        if (exact !== null) {
+          return { pick: exact, why: null };
+        }
+        const mended = Pick.profile(id, offer, pp.effort ?? "medium", pp.speed ?? "slow");
+        if (mended !== null) {
+          config_said("ki: config compactor " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
+          return { pick: mended, why: null };
+        }
+        return { pick: { ...empty, profile: id }, why: "Compactor profile " + JSON.stringify(name) + " has no available models: re-enable a provider or pick another in Settings" };
       }
-      const mended = Pick.profile(id, offer, raw_effort ?? "medium", raw_speed ?? "slow");
-      if (mended !== null) {
-        config_said("ki: config compactor " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
-        return { pick: mended, why: null };
-      }
-      return { pick: { ...empty, profile: id }, why: "Compactor profile " + JSON.stringify(name) + " has no available models: re-enable a provider or pick another in Settings" };
     }
+    throw new Error("config: compactor is no provider:model[:effort[:speed]] or profile" + (from_env ? " (ID or name)" : "") + " offered here: " + text);
   }
-  if (!is_vendor) {
-    throw new Error("config: compactor is no vendor:model:effort:speed or profile" + (from_env ? " (ID or name)" : "") + " offered here: " + text);
+  const parsed = Pick.parse(text, configured.get(head));
+  if (parsed === null) {
+    throw new Error("config: compactor is no provider:model[:effort[:speed]] or profile offered here: " + text);
   }
-  const [vendor, model, effort, speed] = parts;
-  const pick = Pick.read({ vendor, model, effort, speed }, offer);
+  const { provider, model, effort = "", speed = "slow" } = parsed;
+  const pick = Pick.read({ provider, model, effort, speed }, offer);
   if (pick !== null) {
     return { pick, why: null };
   }
-  // one an older Ki or a list since made, at an effort or speed its model
-  // no longer has (#229): at the closest it has
-  const mended = Pick.mend({ vendor, model, effort: effort ?? "", speed: speed ?? "" }, offer);
+  const mended = Pick.mend({ provider, model, effort, speed }, offer);
   if (mended !== null) {
     config_said("ki: config compactor " + text + " isn't offered as it is: it runs as " + Pick.label(mended));
     return { pick: mended, why: null };
   }
-  const v = parts.length >= 2 && parts.length <= 4 && model !== undefined && model !== "" ? VENDORS.find((x) => x === vendor) : undefined;
-  if (v !== undefined) {
-    const offered = Pick.model(Pick.build(LISTS, [model], [v], false), v, model) !== undefined;
-    const why = !offer.vendors.includes(v)
-      ? v + " is disabled"
-      : !offered
-        ? "not offered by " + v
-        : !offer.models.includes(model)
-          ? "not in configured models"
-          : "no Zero Data Retention";
-    return { pick: { vendor: v, model: "", effort: "", speed: "slow" }, why: "Compactor model " + v + ":" + model + " is unavailable (" + why + "): re-enable it or pick another in Settings" };
-  }
-  throw new Error("config: compactor is no vendor:model:effort:speed or profile offered here: " + text);
+  const api = apis.find((p) => p.id === provider);
+  const offered = is_sub(provider)
+    ? Pick.model(Pick.build(LISTS, [model], [provider], []), provider, model) !== undefined
+    : api !== undefined && Pick.model(Pick.build(LISTS, [], [], [{ ...api, enabled: true, models: [model], zdr: false }]), provider, model) !== undefined;
+  const in_configured = (configured.get(provider) ?? []).includes(model);
+  const why = !offer.providers.includes(provider)
+    ? (api?.name ?? provider) + " is disabled"
+    : !offered
+      ? "not offered by " + (api?.name ?? provider)
+      : !in_configured
+        ? "not in configured models"
+        : "no Zero Data Retention";
+  return { pick: { provider, model: "", effort: "", speed: "slow" }, why: "Compactor model " + (api?.name ?? provider) + ":" + model + " is unavailable (" + why + "): re-enable it or pick another in Settings" };
 }
 
 function config_said(text: string): void {
@@ -736,8 +885,6 @@ function config_said(text: string): void {
   }
 }
 
-// the profiles as given: KI_PROFILES's, if set, else config.json's; null:
-// KI_PROFILES is no JSON
 export function config_profiles_set(file: Record<string, unknown>): unknown {
   const env = process.env.KI_PROFILES;
   if (env === undefined) {
@@ -750,7 +897,7 @@ export function config_profiles_set(file: Record<string, unknown>): unknown {
   }
 }
 
-function config_profiles(file: Record<string, unknown>, offer: Offer, full: Offer["catalog"]): { active: Profile[]; known: Map<string, string> } {
+function config_profiles(file: Record<string, unknown>, offer: Offer, full: Offer["catalog"], configured: Map<Provider, string[]>): { active: Profile[]; known: Map<string, string> } {
   const env = process.env.KI_PROFILES;
   let all: unknown;
   if (env === undefined) {
@@ -796,7 +943,7 @@ function config_profiles(file: Record<string, unknown>, offer: Offer, full: Offe
       if (typeof f !== "string") {
         throw new Error("config: profile " + JSON.stringify(name) + " models must be strings");
       }
-      const fall = config_fall(name, f.trim(), offer, full);
+      const fall = config_fall(name, f.trim(), offer, full, configured);
       return fall === null ? [] : [fall];
     });
     if (falls.length > 0) {
@@ -806,24 +953,25 @@ function config_profiles(file: Record<string, unknown>, offer: Offer, full: Offe
   return { active, known };
 }
 
-function config_fall(name: string, f: string, offer: Offer, full: Offer["catalog"]): Fall | null {
-  const parts = f.split(":");
-  const [vendor, label, effort, speed] = parts as [Vendor, string, string?, string?];
-  if (parts.length < 2 || parts.length > 4 || !VENDORS.includes(vendor) || label === "") {
-    throw new Error("config: profile " + JSON.stringify(name) + " has no vendor:model[:effort[:speed]] offered here: " + f);
+function config_fall(name: string, f: string, offer: Offer, full: Offer["catalog"], configured: Map<Provider, string[]>): Fall | null {
+  const first_colon = f.indexOf(":");
+  const head = first_colon < 0 ? "" : f.slice(0, first_colon).trim();
+  const known = configured.get(head);
+  const parsed = Pick.parse(f, known);
+  if (parsed === null || known === undefined) {
+    throw new Error("config: profile " + JSON.stringify(name) + " has no provider:model[:effort[:speed]] offered here: " + f);
   }
-  const in_models = offer.models.includes(label);
-  const model = in_models && offer.vendors.includes(vendor) ? Pick.model(offer.catalog, vendor, label) : undefined;
+  const { provider, model: label, effort, speed } = parsed;
+  const in_models = known.includes(label);
+  const model = in_models && offer.providers.includes(provider) ? Pick.model(offer.catalog, provider, label) : undefined;
   if (model === undefined) {
     if (!in_models) {
-      const offered = Pick.model(Pick.build(LISTS, [label], [vendor], false), vendor, label) !== undefined;
-      config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + (offered ? " isn't in configured models: skipped" : " isn't offered by " + vendor + ": skipped"));
-    } else if (Pick.model(full, vendor, label) === undefined) {
-      config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + " isn't offered by " + vendor + ": skipped");
+      config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + " isn't in configured models: skipped");
+    } else if (Pick.model(full, provider, label) === undefined) {
+      config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + " isn't offered by " + provider + ": skipped");
     }
     return null;
   }
-  // an effort or speed its model no longer has: its own (#229, #250)
   const pin_effort = effort === undefined ? undefined : Pick.take(model, effort);
   const bad_effort = effort !== undefined && pin_effort === null;
   const bad_speed = speed !== undefined && !(model.speeds.includes(speed) || !model.known);
@@ -831,20 +979,21 @@ function config_fall(name: string, f: string, offer: Offer, full: Offer["catalog
     config_said("ki: config profile " + JSON.stringify(name) + "'s " + f + " isn't offered as it is: it runs at " + label + "'s own " + (bad_effort && bad_speed ? "effort and speed" : bad_effort ? "effort" : "speed"));
   }
   return {
-    vendor,
+    provider,
     model,
     ...(pin_effort !== null && pin_effort !== undefined ? { effort: pin_effort } : {}),
     ...(!bad_speed && speed !== undefined ? { speed } : {}),
   };
 }
 
-function config_vendors(text: string): Vendor[] {
-  const list = text.split(",").map((v) => v.trim()).filter((v) => v !== "") as Vendor[];
-  const bad = list.find((v) => !VENDORS.includes(v));
+function config_sub_providers(text: string, apis: ApiProvider[]): SubProvider[] {
+  const api_ids = new Set([OPENROUTER_ID, ...apis.map((p) => p.id)]);
+  const list = text.split(",").map((v) => v.trim()).filter((v) => v !== "");
+  const bad = list.find((v) => !is_sub(v) && !api_ids.has(v));
   if (bad !== undefined) {
-    throw new Error("config: vendors can't offer " + bad);
+    throw new Error("config: providers can't offer " + bad);
   }
-  return list;
+  return [...new Set(list.filter(is_sub))];
 }
 
 export function config_mcp_prefix(device: string): string {
@@ -929,34 +1078,52 @@ function config_key(name: string): string {
 }
 
 function config_keys(kept: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.keys(VARS).map((name) => [name, ENV_KEYS[name] || kept[name] || ""]));
+  const out: Record<string, string> = { ...kept };
+  if ((out[OPENROUTER_ID] ?? "") === "" && (kept.openrouter ?? "") !== "") {
+    out[OPENROUTER_ID] = kept.openrouter;
+  }
+  if (ENV_OPENROUTER_KEY !== "") {
+    out[OPENROUTER_ID] = ENV_OPENROUTER_KEY;
+  }
+  return out;
 }
 
-// dictation can run: a key, and once OpenRouter's STT list has loaded, the
-// configured model must be present (and have ZDR when VOICE_ZDR is on)
 export function voice_ready(): boolean {
-  if (KEYS.openrouter === "" || VOICE === "") {
+  const prov = config_voice_provider();
+  if (prov === null || VOICE === "") {
     return false;
   }
-  if (LISTS.stt === null) {
-    return true;
+  if (is_openrouter_url(prov.url)) {
+    if (provider_key(prov.id) === "") {
+      return false;
+    }
+    const stt = LISTS.stt[prov.id] ?? null;
+    if (stt === null) {
+      return true;
+    }
+    const hit = stt.find((m) => m.id === VOICE);
+    return hit !== undefined && (!VOICE_ZDR || hit.zdr === true);
   }
-  const hit = LISTS.stt.find((m) => m.id === VOICE);
-  return hit !== undefined && (!VOICE_ZDR || hit.zdr === true);
+  return true;
 }
 
 export function config_reload(): void {
   const file = config_file();
-  const made = config_make(file);
   const keys = config_keys(keys_read());
-  OFFER.vendors = made.offer.vendors;
-  OFFER.models = made.offer.models;
+  for (const k of Object.keys(KEYS)) {
+    delete KEYS[k];
+  }
+  Object.assign(KEYS, keys);
+  const made = config_make(file);
+  OFFER.providers = made.offer.providers;
+  OFFER.provider_names = made.offer.provider_names;
   OFFER.profiles = made.offer.profiles;
   for (const [id, name] of made.known) {
     PROFILE_NAMES.set(id, name);
   }
   OFFER.catalog = made.offer.catalog;
-  ZDR = made.zdr;
+  API_PROVIDERS = made.api_providers;
+  VOICE_PROVIDER = made.voice_provider;
   VOICE = made.voice;
   VOICE_ZDR = made.voice_zdr;
   COMPACTOR = made.compactor;
@@ -969,40 +1136,52 @@ export function config_reload(): void {
   HOPS = made.hops;
   THINKING = made.thinking;
   MCP_OFF = made.off;
-  Object.assign(KEYS, keys);
+  FOLLOWED = config_usable().join();
   RELOAD++;
   RELOADED.forEach((f) => f());
 }
 
-// update in-memory OpenRouter chat + STT lists and rebuild OFFER
-export function config_openrouter(got: { router: Listed[]; stt: Stt[] }): void {
-  LISTS.router = got.router;
-  LISTS.stt = got.stt;
+export function config_provider_models(id: Provider, got: { models: Listed[]; stt?: Stt[] }): void {
+  LISTS.api[id] = got.models;
+  if (got.stt !== undefined) {
+    LISTS.stt[id] = got.stt;
+  }
   try {
     config_reload();
   } catch (err) {
-    console.error("ki: OpenRouter lists changed, but " + err_why(err));
+    console.error("ki: provider models changed, but " + err_why(err));
   }
 }
 
-// the effort explicitly picked for a model, kept for its next pick (#229, #250)
+export function config_clear_provider_lists(id: Provider): void {
+  delete LISTS.api[id];
+  delete LISTS.stt[id];
+}
+
 export function config_effort_used(pick: Picked): void {
-  const prev = EFFORTS[pick.model];
+  const key = pick.provider + ":" + pick.model;
+  const prev = EFFORTS[key];
   if (pick.profile !== undefined || pick.effort === "" || (typeof prev === "object" && prev !== null && prev.effort === pick.effort)) {
     return;
   }
-  EFFORTS[pick.model] = { effort: pick.effort };
+  EFFORTS[key] = { effort: pick.effort };
   write_whole(EFFORTS_PATH, JSON.stringify(EFFORTS, null, 2) + "\n");
 }
 
-// what names a model the user no longer has, or a profile no longer there,
-// goes: from each profile and the compactor, which then falls back to its
-// default (#229). While KI_PROFILES sets the profiles, config.json's,
-// hidden by it, stay as they are, and compactor may name one of theirs
 export function config_repair(file: Record<string, unknown>, repair_models = true, repair_profiles = repair_models): Record<string, unknown> {
   const next = { ...file };
-  const models = config_models(config_value(next, "models"));
-  const has = (text: string) => models.includes(text.split(":")[1]?.trim() ?? "");
+  const apis = config_api_providers(next);
+  const sub_models = config_models(config_value(next, "models"));
+  const configured = known_models_map(sub_models, apis);
+  const has = (text: string): boolean => {
+    const i = text.indexOf(":");
+    if (i <= 0) return false;
+    const p = text.slice(0, i).trim();
+    const list = configured.get(p);
+    if (list === undefined) return false;
+    const parsed = Pick.parse(text, list);
+    return parsed !== null && list.includes(parsed.model);
+  };
   if (repair_profiles && process.env.KI_PROFILES === undefined) {
     if (Array.isArray(next.profiles)) {
       const kept = next.profiles.flatMap((p): ProfileEntry[] => {
@@ -1024,11 +1203,18 @@ export function config_repair(file: Record<string, unknown>, repair_models = tru
   const set = config_profiles_set(next);
   const ids = new Set(Array.isArray(set) ? set.flatMap((p) => (rec(p) && typeof p.id === "string" && PROFILE_ID.test(p.id) ? [p.id] : [])) : []);
   const text = (config_str(next.compactor) ?? "").trim();
-  const first = text.split(":")[0];
-  const is_vendor = (VENDORS as string[]).includes(first);
-  const ok = is_vendor ? (!repair_models || has(text)) : ids.has(first);
-  if (text !== "" && !ok) {
-    delete next.compactor;
+  if (text !== "") {
+    const i = text.indexOf(":");
+    const head = i < 0 ? text : text.slice(0, i);
+    const is_prov = configured.has(head);
+    const ok = is_prov ? (!repair_models || has(text)) : ids.has(head);
+    if (!ok) {
+      delete next.compactor;
+    }
+  }
+  const vp = (config_str(next.voice_provider) ?? "").trim();
+  if (vp !== "" && !apis.some((p) => p.id === vp)) {
+    delete next.voice_provider;
   }
   return next;
 }

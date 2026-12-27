@@ -286,7 +286,7 @@ export namespace Mcp {
     }
     const top = ["anyOf", "oneOf", "allOf"].find((k) => k in obj);
     if (top !== undefined) {
-      return "its input schema has " + top + " at its top, which the vendors refuse";
+      return "its input schema has " + top + " at its top, which the providers refuse";
     }
     return { ...obj, type: "object", properties: rec(obj.properties) ? obj.properties : {} };
   }

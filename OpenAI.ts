@@ -1,8 +1,8 @@
 import { is_compactor, type Ask, type Img, type Media } from "./AskAI.ts";
-import { Agent, type Emit, type Entry, type Item, type Step, type Tool, type Use, type Wire } from "./Agent.ts";
+import { Agent, type Emit, type Entry, type Item, type Step, type Tool, type Use, type Wire, type WireTarget } from "./Agent.ts";
 import * as config from "./Config.ts";
 import { get, str, text_of } from "./Json.ts";
-import { Pick, type Modality } from "./Pick.ts";
+import { is_openrouter_url, Pick, type Modality } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import { read_media_file } from "./Media.ts";
 import { media_resolve, openrouter_media } from "./View.ts";
@@ -28,37 +28,45 @@ type State = { res: Res | null; error: Fail };
 // Ki's tools whose optional arguments stay optional: OpenAI's Responses
 // schema makes a tool with no strict strict, every argument required, and a
 // model then fills one it would leave out (#207)
-const LOOSE = ["zoom", "search_memory", "spawn", "schedule", "view_media", "download"];
+const LOOSE = ["zoom", "search_memory", "agent", "schedule", "view_media", "download"];
 
 export namespace OpenAI {
 
-  // OpenRouter's Responses API (#229): no speeds, no search; the most it
-  // writes is its provider's own; its cache 5m for compactor/import and 1h
-  // for chat turns where the model's provider keeps one that long; one
-  // session for a conversation and role, which OpenRouter routes to the
-  // provider that has its cache, unless that one fails; with Zero Data
-  // Retention on, only endpoints that keep nothing
   export async function body(ask: Ask, items: Item[], tools: Tool[], cache: MediaCache) {
+    const prov = config.api_provider(ask.provider);
+    const openrouter = prov !== undefined && is_openrouter_url(prov.url);
     const defs: object[] = tools.map((t) => ({ type: "function", name: t.name, description: t.info, parameters: t.schema, ...(LOOSE.includes(t.name) ? { strict: false } : {}) }));
-    const system = { role: "developer", content: [{ type: "input_text", text: OpenAI.system(ask) }] };
-    const reasoning = ask.effort === "" && ask.minds !== true ? undefined : { effort: ask.effort === "" ? undefined : ask.effort, summary: ask.minds === true ? "auto" : undefined };
-    const sid = OpenAI.session(ask);
-    const modalities = ask.vendor === "openrouter-api" ? Pick.modalities(ask, config.OFFER.catalog) : [];
+    const system = { role: openrouter ? "developer" : "system", content: [{ type: "input_text", text: OpenAI.system(ask) }] };
+    const reasoning = ask.effort === "" && ask.minds !== true
+      ? undefined
+      : { ...(ask.effort === "" ? {} : { effort: ask.effort }), ...(ask.minds === true ? { summary: "auto" } : {}) };
+    const modalities = openrouter ? Pick.modalities(ask, config.OFFER.catalog) : [];
     const state: MediaState = { paths: new Set(), cache };
     const input: unknown[] = [system];
     for (const item of items) {
       input.push(...await OpenAI.input(item, modalities, state));
     }
+    if (openrouter) {
+      const sid = OpenAI.session(ask);
+      return {
+        model            : ask.model,
+        stream           : true,
+        store            : false,
+        tools            : defs,
+        ...(reasoning === undefined ? {} : { reasoning }),
+        session_id       : sid,
+        prompt_cache_key : sid,
+        cache_control    : { type: "ephemeral", ttl: is_compactor(ask.who) ? "5m" : "1h" },
+        ...(prov.zdr !== false ? { provider: { zdr: true } } : {}),
+        input,
+      };
+    }
     return {
-      model            : ask.model,
-      stream           : true,
-      store            : false,
-      tools            : defs,
-      reasoning,
-      session_id       : sid,
-      prompt_cache_key : sid,
-      cache_control    : { type: "ephemeral", ttl: is_compactor(ask.who) ? "5m" : "1h" },
-      provider         : config.ZDR ? { zdr: true } : undefined,
+      model  : ask.model,
+      stream : true,
+      store  : false,
+      tools  : defs,
+      ...(reasoning === undefined ? {} : { reasoning }),
       input,
     };
   }
@@ -173,7 +181,8 @@ export namespace OpenAI {
         on("tool", ev.delta ?? "");
         return false;
       }
-      case "response.reasoning_summary_text.delta": {
+      case "response.reasoning_summary_text.delta":
+      case "response.reasoning_text.delta": {
         on("mind", ev.delta ?? "");
         return false;
       }
@@ -236,7 +245,10 @@ export namespace OpenAI {
   export function entries(o: Output): Entry[] {
     switch (o.type) {
       case "reasoning": {
-        const text = (o.summary ?? []).map((s) => s.text).join("\n\n").trim();
+        const summary = (o.summary ?? []).map((s) => s.text).join("\n\n").trim();
+        const text = summary !== ""
+          ? summary
+          : (o.content ?? []).filter((c) => c.type === "reasoning_text").map((c) => c.text ?? "").join("\n\n").trim();
         return text ? [{ kind: "mind", text }] : [];
       }
       case "message": {
@@ -253,25 +265,51 @@ export namespace OpenAI {
 
   export async function transcribe(audio: Blob): Promise<{ text: string | undefined }> {
     const fail = (message: string, retry: boolean): Error => Object.assign(new Error(message), { retry });
-    if (!config.KEYS.openrouter) {
-      throw fail("Voice needs an OpenRouter key", false);
+    const prov = config.config_voice_provider();
+    if (prov === null) {
+      throw fail("Dictation needs a configured API provider", false);
     }
     if (config.VOICE === "") {
-      throw fail("Voice needs a dictation model", false);
+      throw fail("Dictation needs a model", false);
     }
+    const key = config.provider_key(prov.id);
+    const openrouter = is_openrouter_url(prov.url);
     const raw = (audio.type.split(/[/;]/)[1] ?? "wav").replace(/^x-/, "").toLowerCase();
     const format = raw === "mp4" ? "m4a" : raw === "mpeg" ? "mp3" : raw === "wave" ? "wav" : raw;
-    const data = Buffer.from(await audio.arrayBuffer()).toString("base64");
-    const body = {
-      model       : config.VOICE,
-      input_audio : { data, format },
-      ...(config.VOICE_ZDR ? { provider: { zdr: true } } : {}),
-    };
-    const res = await fetch("https://openrouter.ai/api/v1/audio/transcriptions", {
-      method  : "POST",
-      headers : { authorization: "Bearer " + config.KEYS.openrouter, "content-type": "application/json", "x-title": "Ki" },
-      body    : JSON.stringify(body),
-    });
+    let res: Response;
+    if (openrouter) {
+      if (key === "") {
+        throw fail("Dictation needs an API key for " + prov.name, false);
+      }
+      const data = Buffer.from(await audio.arrayBuffer()).toString("base64");
+      const body = {
+        model       : config.VOICE,
+        input_audio : { data, format },
+        ...(config.VOICE_ZDR ? { provider: { zdr: true } } : {}),
+      };
+      res = await fetch(prov.url + "/audio/transcriptions", {
+        method  : "POST",
+        headers : { authorization: "Bearer " + key, "content-type": "application/json", "x-title": "Ki" },
+        body    : JSON.stringify(body),
+      });
+    } else {
+      const form = new FormData();
+      form.append("file", audio, "audio." + format);
+      form.append("model", config.VOICE);
+      const headers: Record<string, string> = {};
+      if (key !== "") {
+        headers.authorization = "Bearer " + key;
+      }
+      res = await fetch(prov.url + "/audio/transcriptions", {
+        method : "POST",
+        headers,
+        body   : form,
+      });
+    }
+    const ct = res.headers.get("content-type") ?? "";
+    if (res.ok && ct.startsWith("text/plain")) {
+      return { text: (await res.text()).trim() };
+    }
     const out: unknown = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw fail("Transcription failed: " + text_of(get(get(out, "error"), "message"), "HTTP " + res.status), res.status >= 500 || res.status === 429);
@@ -279,11 +317,27 @@ export namespace OpenAI {
     return { text: str(get(out, "text")) };
   }
 
+  export function resolve_wire(ask: Ask): WireTarget {
+    const prov = config.api_provider(ask.provider);
+    if (prov === undefined) {
+      throw new Error("Provider " + ask.provider + " is not configured");
+    }
+    const openrouter = is_openrouter_url(prov.url);
+    const key = config.provider_key(prov.id);
+    if (openrouter && key === "") {
+      throw new Error("No API key set for " + prov.name);
+    }
+    return { url: prov.url + "/responses", key, openrouter };
+  }
+
   export const router: Wire<State, Event> = {
-    key     : "openrouter",
     idle    : 1200e3,
-    url     : "https://openrouter.ai/api/v1/responses",
-    headers : (key) => ({ authorization: "Bearer " + key, "content-type": "application/json", "x-title": "Ki" }),
+    resolve : OpenAI.resolve_wire,
+    headers : (key, _ask, openrouter) => ({
+      "content-type": "application/json",
+      ...(key === "" ? {} : { authorization: "Bearer " + key }),
+      ...(openrouter ? { "x-title": "Ki" } : {}),
+    }),
     body    : OpenAI.body,
     start   : () => ({ res: null, error: null }),
     read    : OpenAI.read,

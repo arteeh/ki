@@ -201,7 +201,7 @@ export namespace ClaudeSub {
   }
 
   export function url(server: string, input: number, model: string, key = ""): string {
-    return server + "?prefix=mcp__" + MCP + "__&vendor=claude-sub&model=" + encodeURIComponent(model) + "&input=" + input + (key === "" ? "" : "&claude=" + encodeURIComponent(key));
+    return server + "?prefix=mcp__" + MCP + "__&provider=claude-sub&model=" + encodeURIComponent(model) + "&input=" + input + (key === "" ? "" : "&claude=" + encodeURIComponent(key));
   }
 
   export function budget(key: string, route: string): { imgs: number; bytes: number } {

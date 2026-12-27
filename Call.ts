@@ -132,17 +132,17 @@ function said_show(name: unknown, message: unknown): Shown {
 
 function tasks_show(tasks: unknown): string {
   const all = list(tasks);
-  const knobs = [...new Set(all.map((t) => knobs_show(get(t, "vendor"), get(t, "model"), get(t, "effort"), get(t, "memory"))))].filter((k) => k !== "").map((k) => " · " + k).join("");
+  const knobs = [...new Set(all.map((t) => knobs_show(get(t, "provider") ?? get(t, "vendor"), get(t, "model"), get(t, "effort"), get(t, "memory"))))].filter((k) => k !== "").map((k) => " · " + k).join("");
   return all.length + (all.length === 1 ? " subagent" : " subagents") + knobs;
 }
 
-function knobs_show(vendor: unknown, model: unknown, effort: unknown, memory: unknown): string {
-  const chosen = typeof model === "string" ? (typeof vendor === "string" ? vendor + ":" + model : model) : typeof vendor === "string" ? vendor : null;
+function knobs_show(provider: unknown, model: unknown, effort: unknown, memory: unknown): string {
+  const chosen = typeof model === "string" ? (typeof provider === "string" ? provider + ":" + model : model) : typeof provider === "string" ? provider : null;
   return [chosen, effort, memory === false ? "memory: false" : null].filter((k) => typeof k === "string").join(" ");
 }
 
 function task_block(t: unknown): Md.Code[] {
-  return typeof t === "string" ? text_block(t) : text_block(get(t, "task")).map((b) => ({ ...b, k: knobs_show(get(t, "vendor"), get(t, "model"), get(t, "effort"), get(t, "memory")) }));
+  return typeof t === "string" ? text_block(t) : text_block(get(t, "task")).map((b) => ({ ...b, k: knobs_show(get(t, "provider") ?? get(t, "vendor"), get(t, "model"), get(t, "effort"), get(t, "memory")) }));
 }
 
 function agent_shown(x: Input): Shown {
@@ -152,7 +152,7 @@ function agent_shown(x: Input): Shown {
       "create",
       text_of(x.name),
       x.temp === true ? "(temp)" : "",
-      knobs_show(x.vendor, x.model, x.effort, undefined),
+      knobs_show(x.provider ?? x.vendor, x.model, x.effort, undefined),
       x.clone_memory === true ? "clone" : "",
     ].filter((s) => s !== "");
     const blocks: Md.Code[] = [

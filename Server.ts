@@ -6,7 +6,7 @@ import * as path from "node:path";
 import type { ServerWebSocket } from "bun";
 import type { Out as Done } from "./Agent.ts";
 import { Agy } from "./Agy.ts";
-import { AskAI, type Asked, type Block, type End, type Event, type Img, type Kind, type Media, type Parked, type Said, type Vendor, type Warm } from "./AskAI.ts";
+import { AskAI, type Asked, type Block, type End, type Event, type Img, type Kind, type Media, type Parked, type Provider, type Said, type Warm } from "./AskAI.ts";
 import { Audio } from "./Audio.ts";
 import { call_parse, call_text, report_read, tool_name } from "./Call.ts";
 import { Disk } from "./Disk.ts";
@@ -118,7 +118,7 @@ type Turn = {
   asked : boolean;
   sums  : { from: number; total: number } | null;
   resume: AbortController | null;
-  limits: { vendor: Vendor; n: number } | null;
+  limits: { provider: Provider; n: number } | null;
   fresh : boolean;
   told  : boolean;
   gist  : number;
@@ -336,10 +336,11 @@ namespace Chat {
     };
     tools.seats.set(id, seat);
     Main.chats.set(id, chat);
-    const was = mem.pick === null ? null : mem.pick as Pick;
+    const was = mem.pick === null ? null : mem.pick as Pick & { vendor?: string };
     const saved = was === null ? null : Chat.pick_key(was);
     const moved = saved !== null && saved !== Chat.pick_key(pick);
-    if (pick.model !== "" && (saved === null || moved)) {
+    const upgraded = was !== null && was.provider === undefined && typeof was.vendor === "string";
+    if (pick.model !== "" && (saved === null || moved || upgraded)) {
       mem.pick = pick;
       Memory.save(mem);
     }
@@ -367,13 +368,15 @@ namespace Chat {
     return chat;
   }
 
-  export function pick_key(pick: Pick): string {
-    return pick.profile ?? Pick.label(pick);
+  export function pick_key(pick: Pick & { vendor?: string }): string {
+    const norm = pick.provider !== undefined ? pick : { ...pick, provider: pick.vendor ?? "" };
+    return norm.profile ?? Pick.label(norm);
   }
 
-  export function pick_name(pick: Pick): string {
+  export function pick_name(pick: Pick & { vendor?: string }): string {
     if (pick.profile === undefined) {
-      return Pick.label(pick);
+      const norm = pick.provider !== undefined ? pick : { ...pick, provider: pick.vendor ?? "" };
+      return Pick.label(norm);
     }
     return Pick.profile_of(pick.profile, config.OFFER)?.name ?? config.PROFILE_NAMES.get(pick.profile) ?? "The previous profile";
   }
@@ -691,13 +694,18 @@ namespace Chat {
   }
 
   export async function voice(chat: Chat, id: string, type: string, body: Body, msg: Record<string, unknown>): Promise<Answer> {
-    if (!config.KEYS.openrouter) {
+    const vp = config.config_voice_provider();
+    if (vp === null) {
       await body.fh.close().catch(() => {});
-      return { error: "Voice needs an OpenRouter key" };
+      return { error: "Dictation needs a configured API provider" };
+    }
+    if (config.is_openrouter_provider(vp.id) && config.provider_key(vp.id) === "") {
+      await body.fh.close().catch(() => {});
+      return { error: "Dictation needs an API key for " + vp.name };
     }
     if (config.VOICE === "") {
       await body.fh.close().catch(() => {});
-      return { error: "Voice needs a dictation model" };
+      return { error: "Dictation needs a model" };
     }
     if (body.size === 0) {
       await body.fh.close().catch(() => {});
@@ -1458,20 +1466,20 @@ namespace Chat {
   }
 
   export function limits(chat: Chat): number {
-    return chat.limits?.vendor === chat.pick.vendor ? chat.limits.n : 0;
+    return chat.limits?.provider === chat.pick.provider ? chat.limits.n : 0;
   }
 
   export function park(chat: Chat, end: End): void {
     const n = end.limits ?? 0;
-    const vendor = end.vendor ?? chat.pick.vendor;
+    const provider = end.provider ?? chat.pick.provider;
     const { ms, known } = Limit.wait_for(end.until ?? null, n, LIMIT);
     const until = Date.now() + ms;
-    const first = chat.limits?.vendor !== vendor;
+    const first = chat.limits?.provider !== provider;
     Chat.unpark(chat);
     const wake = new AbortController();
     chat.resume = wake;
-    chat.limits = { vendor, n };
-    chat.main.limit = { until, known, vendor, why: Limit.reason(end.why) };
+    chat.limits = { provider, n };
+    chat.main.limit = { until, known, provider, why: Limit.reason(end.why) };
     void Machine.nap(ms, wake.signal).then(() => Chat.go_on(chat, wake));
     Chat.change(chat);
     if (first) {
@@ -1669,8 +1677,8 @@ namespace Chat {
     Chat.note(chat, why.replace("{id}", String(from)).replace("{model}", Chat.model_name(chat)));
   }
 
-  export function used_key(pick: { vendor: Vendor; model: string }): string {
-    return pick.vendor + ":" + pick.model;
+  export function used_key(pick: { provider: Provider; model: string }): string {
+    return pick.provider + ":" + pick.model;
   }
 
   export function used(chat: Chat, tokens: number, session: number, by: Pick, at = chat.mem.count): void {
@@ -1896,7 +1904,7 @@ namespace Chat {
     if (ev.from === null) {
       return;
     }
-    const name = ev.from.model === ev.run.model ? ev.run.vendor + ":" + ev.run.model : ev.run.model;
+    const name = ev.from.model === ev.run.model ? config.provider_name(ev.run.provider) + ":" + ev.run.model : ev.run.model;
     Chat.hold(chat, () => Chat.noted(chat, run, "Continuing with " + name + "."));
   }
 
@@ -2070,7 +2078,7 @@ namespace Chat {
         }
         const resolved = Pick.resolve(
           chat.pick,
-          { vendor: opt_model_field("vendor"), model: opt_model_field("model"), effort: opt_model_field("effort") },
+          { provider: opt_model_field("provider") ?? opt_model_field("vendor"), model: opt_model_field("model"), effort: opt_model_field("effort") },
           config.OFFER,
         );
         if (typeof resolved === "string") {
@@ -2181,7 +2189,7 @@ namespace Chat {
         let model_line = "unavailable";
         if (hit.archived === 0 && target_chat !== undefined && target_chat.pick.model !== "") {
           const p = target_chat.pick;
-          const base = [p.vendor, p.model, p.effort].filter((x) => x !== "").join(" / ");
+          const base = [p.provider, p.model, p.effort].filter((x) => x !== "").join(" / ");
           const prof = p.profile === undefined ? undefined : (Pick.profile_of(p.profile, config.OFFER)?.name ?? config.PROFILE_NAMES.get(p.profile) ?? p.profile);
           model_line = prof !== undefined ? base + " (profile: " + prof + ")" : base;
         }
@@ -2232,12 +2240,12 @@ namespace Chat {
           }
           next_parent = p.id;
         }
-        const v_in = opt_model_field("vendor");
+        const p_in = opt_model_field("provider") ?? opt_model_field("vendor");
         const m_in = opt_model_field("model");
         const e_in = opt_model_field("effort");
         let next_pick: Pick | null = null;
-        if (v_in !== null || m_in !== null || e_in !== null) {
-          const resolved = Pick.resolve(there.pick, { vendor: v_in, model: m_in, effort: e_in }, config.OFFER);
+        if (p_in !== null || m_in !== null || e_in !== null) {
+          const resolved = Pick.resolve(there.pick, { provider: p_in, model: m_in, effort: e_in }, config.OFFER);
           if (typeof resolved === "string") {
             return { text: resolved, fail: true };
           }
@@ -3998,11 +4006,12 @@ namespace Main {
   }
 
   export function keep_picks(): void {
-    const vendors = [...Main.chats.values()].flatMap((chat) => {
-      const vendor = chat.mem.pick === null ? undefined : (chat.mem.pick as Partial<Pick>).vendor;
-      return typeof vendor === "string" ? [vendor] : [];
+    const providers = [...Main.chats.values()].flatMap((chat) => {
+      const raw = chat.mem.pick === null ? undefined : (chat.mem.pick as Partial<Pick> & { vendor?: string });
+      const provider = raw?.provider ?? raw?.vendor;
+      return typeof provider === "string" ? [provider] : [];
     });
-    config.config_keep([...new Set(vendors)]);
+    config.config_keep([...new Set(providers)]);
   }
 
   export function focused(): boolean {
@@ -4538,12 +4547,23 @@ namespace Main {
     if (peer_one !== null) {
       return await Main.peers(req, peer_one[1]);
     }
+    if (p === "/api/providers/test") {
+      return await Main.provider_test(req);
+    }
+    if (p === "/api/providers") {
+      return await Main.providers(req, null);
+    }
+    const prov_models = /^\/api\/providers\/([a-z0-9][a-z0-9_-]{0,39})\/models$/.exec(p);
+    if (prov_models !== null) {
+      return await Main.provider_models(req, prov_models[1]);
+    }
+    const prov_one = /^\/api\/providers\/([a-z0-9][a-z0-9_-]{0,39})$/.exec(p);
+    if (prov_one !== null) {
+      return await Main.providers(req, prov_one[1]);
+    }
     switch (p) {
       case "/api/settings": {
         return await Main.settings(req);
-      }
-      case "/api/openrouter": {
-        return await Main.openrouter(req);
       }
       case "/api/media": {
         if (req.method === "GET") {
@@ -4765,10 +4785,14 @@ namespace Main {
     setInterval(() => void Main.scratch_sweep(null), SCRATCH_SWEEP).unref();
     void Peers.refresh_all().catch(() => {});
     setInterval(() => void Peers.refresh_all().catch(() => {}), PEERS_REFRESH).unref();
-    void Catalog.openrouter().then((got) => {
-      config.config_openrouter(got);
-      Main.offer();
-    }, (err: unknown) => console.error("ki: openrouter models: " + err_why(err)));
+    for (const ap of config.API_PROVIDERS) {
+      if (ap.enabled && config.is_openrouter_provider(ap.id)) {
+        void Catalog.provider(ap.url, config.provider_key(ap.id)).then((got) => {
+          config.config_provider_models(ap.id, got);
+          Main.offer();
+        }, (err: unknown) => console.error("ki: " + ap.name + " models: " + err_why(err)));
+      }
+    }
     process.on("unhandledRejection", Main.unowned);
     Main.server = Bun.serve<Sock["data"]>({
       port               : port,
@@ -5189,18 +5213,60 @@ namespace Main {
     return Response.json({ peer: out }, { headers: fresh });
   }
 
-  export async function openrouter(req: Request): Promise<Response> {
+  export async function provider_test(req: Request): Promise<Response> {
+    const fresh = { "cache-control": "no-store" };
+    if (req.method !== "POST") {
+      return new Response("provider test requires POST", { status: 405 });
+    }
+    const out = await Settings.provider_test(req);
+    return Response.json(out.body, { status: out.status, headers: fresh });
+  }
+
+  export async function providers(req: Request, id: string | null): Promise<Response> {
+    const fresh = { "cache-control": "no-store" };
+    if (id === null) {
+      if (req.method !== "POST") {
+        return new Response("providers are created with POST", { status: 405 });
+      }
+      const out = await Settings.provider_create(req);
+      if (out.wrote) {
+        Main.offer();
+      }
+      return Response.json(out.body, { status: out.status, headers: fresh });
+    }
+    if (req.method === "PUT") {
+      const out = await Settings.provider_update(req, id);
+      if (out.wrote) {
+        Main.offer();
+      }
+      return Response.json(out.body, { status: out.status, headers: fresh });
+    }
+    if (req.method === "DELETE") {
+      const out = Settings.provider_delete(id);
+      if (out.wrote) {
+        Main.offer();
+      }
+      return Response.json(out.body, { status: out.status, headers: fresh });
+    }
+    return new Response("provider supports PUT or DELETE", { status: 405 });
+  }
+
+  export async function provider_models(req: Request, id: string): Promise<Response> {
     const fresh = { "cache-control": "no-store" };
     if (req.method !== "GET") {
-      return new Response("openrouter models are read with GET", { status: 405 });
+      return new Response("provider models are read with GET", { status: 405 });
+    }
+    const ap = config.api_provider(id);
+    if (ap === undefined) {
+      return Response.json({ error: "Provider not found." }, { status: 404, headers: fresh });
     }
     try {
-      const got = await Catalog.openrouter();
-      config.config_openrouter(got);
+      const got = await Catalog.provider(ap.url, config.provider_key(ap.id));
+      config.config_provider_models(ap.id, got);
       Main.offer();
       return Response.json(got, { headers: fresh });
     } catch (err) {
-      return Response.json({ error: "Could not reach OpenRouter (" + err_why(err) + ")." }, { status: 502, headers: fresh });
+      return Response.json({ error: "Could not reach " + ap.name + " (" + err_why(err) + ")." }, { status: 502, headers: fresh });
     }
   }
 

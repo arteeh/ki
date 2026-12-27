@@ -14,7 +14,9 @@ import type { At } from "./View.ts";
 
 export type Kind = "user" | "work" | "mind" | "reply" | "tool" | "echo" | "note" | "team";
 
-export type Vendor = "claude-sub" | "openai-sub" | "google-sub" | "openrouter-api";
+export type SubProvider = "claude-sub" | "openai-sub" | "google-sub";
+
+export type Provider = string;
 
 export type Img = { type: string; data: string };
 
@@ -91,7 +93,7 @@ export type Staged = { says: Said[]; commit: () => Promise<void>; release: () =>
 export type Steer = { pending: () => boolean; take: () => Promise<Said[]>; stage?: () => Staged | null };
 
 // why: the reason the vendor or Claude Code gave, if any (#201)
-export type Parked = { until: number; known: boolean; vendor: Vendor; why?: string };
+export type Parked = { until: number; known: boolean; provider: Provider; why?: string };
 
 export type Again = { why: string; until: number; limit: boolean };
 
@@ -121,7 +123,7 @@ export type End = {
   long?  : boolean;
   cut?   : boolean;
   limits?: number;
-  vendor?: Vendor;
+  provider?: Provider;
   picked?: Picked;
 };
 
@@ -144,9 +146,7 @@ const WEEK = 7 * 86400e3;
 // counts it (the plans' harnesses cache on their own): an hour for
 // Anthropic's models on chat calls (5m for compactor/import,
 // OpenAI.ts body), five minutes at least for others
-const TTL: Partial<Record<Vendor, number>> = {
-  "openrouter-api" : 300e3,
-};
+const OPENROUTER_TTL = 300e3;
 const ROUTED_HOUR = /^anthropic\//;
 
 const PREFIXES = new Map<string, Prefix>();
@@ -193,10 +193,10 @@ export namespace AskAI {
       seen_steers = 0;
     };
     // the refusal of this round whose limit lifts first
-    let held: (Reset & { pick: Pick; vendor: Vendor }) | undefined;
+    let held: (Reset & { pick: Pick; provider: Provider }) | undefined;
     const hold = (pick: Pick, reset: Reset) => {
       if (held === undefined || (reset.until ?? Infinity) < (held.until ?? Infinity)) {
-        held = { ...reset, pick, vendor: pick.vendor };
+        held = { ...reset, pick, provider: pick.provider };
       }
     };
     const order_of = (len: number, offset = 0): number[] => Array.from({ length: len }, (_, i) => (offset + i) % len);
@@ -263,7 +263,7 @@ export namespace AskAI {
           const ms = Math.min(WEEK, Math.max(AGAIN, limited ? (held?.until ?? 0) - Date.now() : 0));
           const by = limited ? held?.pick ?? left : left;
           const label = Pick.named(by, config.OFFER.catalog).model;
-          const why = (label === "" ? "" : by.vendor + ":" + label + ": ") + (limited ? "usage limit" : end.why ?? end.text);
+          const why = (label === "" ? "" : by.provider + ":" + label + ": ") + (limited ? "usage limit" : end.why ?? end.text);
           on({ $: "Again", again: { why, until: Date.now() + ms, limit: limited } });
           await AskAI.nap_till_woken(ask, picks, ms, halt.signal);
           const now = ask.repick === undefined || halt.signal.aborted ? picks : AskAI.falls(ask.repick(), ask.who);
@@ -276,8 +276,8 @@ export namespace AskAI {
           }
         }
         if (halt.signal.aborted || (!repicked && !next && !wait)) {
-          const all = whys.flatMap((why, i) => (why === null ? [] : [picks[i].vendor + ":" + Pick.named(picks[i], config.OFFER.catalog).model + ": " + why]));
-          const limit = failed && limited && held !== undefined ? { until: held.until, vendor: held.vendor, why: held.why, limits: held.limits } : {};
+          const all = whys.flatMap((why, i) => (why === null ? [] : [picks[i].provider + ":" + Pick.named(picks[i], config.OFFER.catalog).model + ": " + why]));
+          const limit = failed && limited && held !== undefined ? { until: held.until, provider: held.provider, why: held.why, limits: held.limits } : {};
           const picked = end.ok ? { sig: AskAI.sig(picks), k } : undefined;
           return failed && all.length > 1
             ? { ...end, ...limit, text: "no model answered; " + all.join("; ") }
@@ -419,14 +419,14 @@ export namespace AskAI {
 
   export function start(ask: Ask, on: (ev: Event) => void): Try {
     try {
-      if (ask.vendor !== "google-sub" && ask.who !== undefined) {
+      if (ask.provider !== "google-sub" && ask.who !== undefined) {
         Agy.drop(ask.chat, ask.who);
       }
       if (ask.model === "") {
         const why = is_compactor(ask.who) && config.COMPACTOR_WHY !== null ? config.COMPACTOR_WHY : "No model is offered here: add one in Settings, under Models";
         throw new Error(why);
       }
-      return ask.vendor === "claude-sub" ? ClaudeSub.ask(ask, on) : ask.vendor === "openai-sub" ? Codex.ask(ask, on) : ask.vendor === "google-sub" ? Agy.ask(ask, on) : Agent.ask(ask, on);
+      return ask.provider === "claude-sub" ? ClaudeSub.ask(ask, on) : ask.provider === "openai-sub" ? Codex.ask(ask, on) : ask.provider === "google-sub" ? Agy.ask(ask, on) : Agent.ask(ask, on);
     } catch (err) {
       return { wake: () => {}, stop: () => {}, done: Promise.resolve(AskAI.end(err_why(err))) };
     }
@@ -438,14 +438,15 @@ export namespace AskAI {
 
   export function prefix_keys(ask: Ask): string[] {
     const last = ask.blocks.slice(0, -1).findLastIndex((b) => b.mark);
-    const head = [ask.vendor, ask.model, ask.effort, ask.speed, OpenAI.system(ask), ask.searches, ask.vendor === "openrouter-api" ? OpenAI.session(ask) : null];
+    const head = [ask.provider, ask.model, ask.effort, ask.speed, OpenAI.system(ask), ask.searches, config.is_openrouter_provider(ask.provider) ? OpenAI.session(ask) : null];
     let key = Bun.hash(JSON.stringify(head));
     return ask.blocks.slice(0, last + 1).map((b) => String((key = Bun.hash(b.text, key))));
   }
 
   export async function single_flight(ask: Ask): Promise<Flight> {
     const keys = AskAI.prefix_keys(ask);
-    const ttl = ask.vendor === "openrouter-api" && ROUTED_HOUR.test(ask.model) && !is_compactor(ask.who) ? 3600e3 : TTL[ask.vendor] ?? 0;
+    const openrouter = config.is_openrouter_provider(ask.provider);
+    const ttl = openrouter && ROUTED_HOUR.test(ask.model) && !is_compactor(ask.who) ? 3600e3 : openrouter ? OPENROUTER_TTL : 0;
     for (;;) {
       const now = Date.now();
       const k = keys.findLastIndex((key) => AskAI.warm_or_writing(key, now));

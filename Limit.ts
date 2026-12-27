@@ -1,4 +1,4 @@
-import { AGAIN, type Ask, type Event, type Img, type Vendor } from "./AskAI.ts";
+import { AGAIN, type Ask, type Event, type Img, type Provider } from "./AskAI.ts";
 import { TRIES } from "./Agent.ts";
 import { Machine } from "./Machine.ts";
 import { limit_note } from "./View.ts";
@@ -62,8 +62,8 @@ export namespace Limit {
     return text === "" || text === "usage limit" ? undefined : text.length > REASON ? text.slice(0, REASON) + "…" : text;
   }
 
-  export function off(why: string, until: number | null, ask: { vendor: Vendor }, n: number): Off {
-    const say = limit_note({ vendor: ask.vendor, until, why: Limit.reason(why) }, "resets");
+  export function off(why: string, until: number | null, ask: { provider: Provider }, n: number): Off {
+    const say = limit_note({ provider: ask.provider, until, why: Limit.reason(why) }, "resets");
     return { why, say, until: until ?? undefined, limits: n };
   }
 
@@ -71,9 +71,9 @@ export namespace Limit {
     const wake = new AbortController();
     l.poke = () => wake.abort();
     const parked = ms >= LONG;
-    const vendor = l.ask.vendor;
+    const provider = l.ask.provider;
     if (parked) {
-      l.on({ $: "Limit", limit: { until: Date.now() + ms, known, vendor, why } });
+      l.on({ $: "Limit", limit: { until: Date.now() + ms, known, provider, why } });
     }
     if (!parked) {
       Limit.busy(l.on, ms);
@@ -93,8 +93,8 @@ export namespace Limit {
     on({ $: "Entry", kind: "mind", text: "The AI service is busy: asking again in " + Math.ceil(ms / 1e3) + " s." });
   }
 
-  export function media_max_bytes(vendor: string): number | null {
-    return vendor === "google-sub" ? AGY_ITEM_MAX : vendor === "openai-sub" ? CODEX_AUDIO_MAX : null;
+  export function media_max_bytes(provider: string): number | null {
+    return provider === "google-sub" ? AGY_ITEM_MAX : provider === "openai-sub" ? CODEX_AUDIO_MAX : null;
   }
 
   export function claude_max_images(input_tokens: number): number {
@@ -214,8 +214,8 @@ export namespace Limit {
     return bad ?? out;
   }
 
-  export async function check_media(vendor: string, input_tokens: number, imgs: Img[], text_bytes: number, prior_imgs = 0): Promise<string | null> {
-    if (vendor !== "claude-sub") {
+  export async function check_media(provider: string, input_tokens: number, imgs: Img[], text_bytes: number, prior_imgs = 0): Promise<string | null> {
+    if (provider !== "claude-sub") {
       return null;
     }
     const c = CLAUDE_MEDIA;
@@ -242,8 +242,8 @@ export namespace Limit {
     return null;
   }
 
-  export function check_tool_images(vendor: string, input_tokens: number, imgs: Img[], prior_imgs = 0, prior_bytes = 0): Promise<string | null> {
-    return Limit.check_media(vendor, input_tokens, imgs, prior_bytes, prior_imgs);
+  export function check_tool_images(provider: string, input_tokens: number, imgs: Img[], prior_imgs = 0, prior_bytes = 0): Promise<string | null> {
+    return Limit.check_media(provider, input_tokens, imgs, prior_bytes, prior_imgs);
   }
 
 }

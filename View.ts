@@ -1,4 +1,4 @@
-import type { Again, Kind, Parked, Vendor } from "./AskAI.ts";
+import type { Again, Kind, Parked, Provider } from "./AskAI.ts";
 import * as Call from "./Call.ts";
 import * as Md from "./Md.ts";
 import { type Catalog, type Efforts, type Modality, type Move, Pick, type Profile } from "./Pick.ts";
@@ -62,12 +62,12 @@ type ByRun = {
 };
 
 type Offered = {
-  pick      : Pick | null;
-  vendors   : Vendor[];
-  models    : string[];
-  profiles? : Profile[];
-  catalog   : Catalog;
-  efforts?  : Efforts;
+  pick            : Pick | null;
+  providers       : Provider[];
+  provider_names? : Record<Provider, string>;
+  profiles?       : Profile[];
+  catalog         : Catalog;
+  efforts?        : Efforts;
 };
 
 type ChatSet = {
@@ -238,11 +238,11 @@ type Phase = "typing" | "running";
 
 export type Knob = { text: string; move: Move; hint: string; choices: Choice[] };
 
-export type Choice = { text: string; to: string; move: Move; here: boolean; vendor: string | null };
+export type Choice = { text: string; to: string; move: Move; here: boolean; provider: string | null };
 
 export const TURN = "the main turn";
 
-export const WIRE = 17;
+export const WIRE = 18;
 
 export const PING  = 10000;
 export const RETRY = 1000;
@@ -812,8 +812,7 @@ export function view_new(agent: string): View {
     busy      : false,
     wait      : "",
     pick      : null,
-    vendors   : [],
-    models    : [],
+    providers : [],
     catalog   : {},
     importing : null,
     limit     : null,
@@ -1076,8 +1075,8 @@ export function view_copy(v: View, from: number, agent = v.agent): Server[] {
   }));
   const dims = copy_dims(v.dims, agent, Object.values(whole), c.live);
   const { busy, wait, sums, again, importing, limit, queue, sent, pick, timers, mcp, talk, bg, draft, draft_rev } = c;
-  const { vendors, models, profiles, catalog, efforts, thinking, voice, skills } = v;
-  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, vendors, models, profiles, catalog, efforts, timers, mcp, talk, bg, draft, draft_rev, recording: [], transcribing: false, thinking, voice, skills };
+  const { providers, provider_names, profiles, catalog, efforts, thinking, voice, skills } = v;
+  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, providers, provider_names, profiles, catalog, efforts, timers, mcp, talk, bg, draft, draft_rev, recording: [], transcribing: false, thinking, voice, skills };
   return [{ $: "state", agent, ...state }, { $: "know", nodes, whole, notes, ...(Object.keys(dims).length > 0 ? { dims } : {}) }, { $: "view", parts, turn: c.turn }, { $: "live", live: copy_live(c.live, thinking !== false) }];
 }
 
@@ -1136,7 +1135,7 @@ export function view_adopt(v: View, copy: Server[]): void {
   if (v.held !== "" || made.held !== v.agent) {
     return;
   }
-  for (const k of [...CHAT, "vendors", "models", "profiles", "catalog", "efforts", "thinking", "voice", "skills"] as const) {
+  for (const k of [...CHAT, "providers", "provider_names", "profiles", "catalog", "efforts", "thinking", "voice", "skills"] as const) {
     Object.assign(v, { [k]: made[k] });
   }
   v.held = v.agent;
@@ -1408,9 +1407,9 @@ function limit_rows(limit: Parked): Row[] {
 // the one usage-limit note: the parked wait's row, a call ended by one
 // (Limit.off); with the reason
 // its vendor gave (#201)
-export function limit_note(limit: { vendor: Vendor; until: number | null; why?: string }, does: string, now = Date.now()): string {
-  const { vendor, until, why } = limit;
-  return "Usage limit on " + vendor + ", " + (until === null ? "reset time unknown" : does + " at " + clock(until, now)) + (why === undefined ? "" : " (" + why + ")");
+export function limit_note(limit: { provider: Provider; until: number | null; why?: string }, does: string, now = Date.now()): string {
+  const { provider, until, why } = limit;
+  return "Usage limit on " + provider + ", " + (until === null ? "reset time unknown" : does + " at " + clock(until, now)) + (why === undefined ? "" : " (" + why + ")");
 }
 
 function clock(at: number, now = Date.now()): string {
@@ -1452,11 +1451,11 @@ function view_knobs(v: View, pick: Pick): Knob[] {
 
 function view_choices(pick: Pick, move: Move, v: View): Choice[] {
   return Pick.options(pick, move, v).map(([text, to], i, all) => {
-    const head = (p: Pick) => p.profile !== undefined ? "profiles" : p.vendor;
-    const vendor = move === "model" && (i === 0 || head(all[i - 1][1]) !== head(to)) ? head(to) : null;
+    const head = (p: Pick) => p.profile !== undefined ? "profiles" : (v.provider_names?.[p.provider] ?? p.provider);
+    const provider = move === "model" && (i === 0 || head(all[i - 1][1]) !== head(to)) ? head(to) : null;
     const here = move !== "model" ? Pick.label(to) === Pick.label(pick) : to.profile !== undefined ? to.profile === pick.profile : pick.profile === undefined && Pick.label(to) === Pick.label(pick);
-    const by = move === "model" && to.profile === undefined ? to.vendor + ":" + text : text;
-    return { text: move === "model" ? (to.profile === undefined ? to.model : Pick.profile_name(to.profile, v)) : text, to: by, move, here, vendor };
+    const by = move === "model" && to.profile === undefined ? to.provider + ":" + text : text;
+    return { text: move === "model" ? (to.profile === undefined ? to.model : Pick.profile_name(to.profile, v)) : text, to: by, move, here, provider };
   });
 }
 

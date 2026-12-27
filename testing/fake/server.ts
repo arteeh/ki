@@ -27,6 +27,8 @@ type Used = { input: number; read: number; write: number };
 type Sent = { blocks: Array<{ text: string } | { id: string; name: string; json: string } | { think: string } | { search: Record<string, unknown> } | { code: { id: string; js: string } }>; stall: number; cut: boolean; pace: number; minds: boolean; sources: boolean };
 
 export const CONTROL = 9999;
+const GENERIC = 9998;
+const GENERIC_MODELS = ["qwen3.5:35b", "google/gemma-4-26b-a4b-qat", "llama3.3:latest"];
 
 const MIRROR = "/mirror";
 
@@ -97,7 +99,7 @@ function said(vendor: Vendor, body: unknown): { system: string; said: Said[]; se
     const role = str(get(i, "role")) ?? str(get(i, "type")) ?? "item";
     out.push({ role, text: text_of(get(i, "content")) || str(get(i, "arguments")) || text_of(get(i, "output")), marked: false });
   }
-  const system = str(get(body, "instructions")) ?? (out[0]?.role === "developer" ? out.shift()?.text ?? "" : "");
+  const system = str(get(body, "instructions")) ?? (out[0]?.role === "developer" || out[0]?.role === "system" ? out.shift()?.text ?? "" : "");
   return { system, said: out, segs, marks };
 }
 
@@ -266,7 +268,7 @@ function response(model: string, status: string, output: object[], usage: object
   return { id: hex("resp_"), object: "response", created_at: secs(), status, background: false, error: null, incomplete_details: null, model, output, parallel_tool_calls: true, service_tier: "default", store: false, usage };
 }
 
-function openai(vendor: Vendor, model: string, sent: Sent, used: Used): Response {
+function openai(vendor: Vendor, model: string, sent: Sent, used: Used, raw_reasoning = false): Response {
   const events: Array<[string, object]> = [];
   const ev = (type: string, data: object) => events.push([type, { type, sequence_number: events.length, ...data }]);
   ev("response.created", { response: response(model, "in_progress", [], null) });
@@ -283,14 +285,20 @@ function openai(vendor: Vendor, model: string, sent: Sent, used: Used): Response
         events.push(["pause", { ms: 5000 }]);
       }
       if (think !== "") {
-        const part = { type: "summary_text", text: "" };
-        ev("response.reasoning_summary_part.added", { item_id: item.id, output_index, summary_index: 0, part });
-        chunks(think).forEach((delta) => ev("response.reasoning_summary_text.delta", { item_id: item.id, output_index, summary_index: 0, delta }));
+        if (raw_reasoning) {
+          chunks(think).forEach((delta) => ev("response.reasoning_text.delta", { item_id: item.id, output_index, content_index: 0, delta }));
+        } else {
+          const part = { type: "summary_text", text: "" };
+          ev("response.reasoning_summary_part.added", { item_id: item.id, output_index, summary_index: 0, part });
+          chunks(think).forEach((delta) => ev("response.reasoning_summary_text.delta", { item_id: item.id, output_index, summary_index: 0, delta }));
+        }
       }
       if (sent.pace > 0) {
         events.push(["pause", { ms: sent.pace }]);
       }
-      const whole = { ...item, summary: think === "" ? [] : [{ type: "summary_text", text: think }] };
+      const whole = raw_reasoning
+        ? { ...item, summary: [], content: think === "" ? [] : [{ type: "reasoning_text", text: think }] }
+        : { ...item, summary: think === "" ? [] : [{ type: "summary_text", text: think }] };
       ev("response.output_item.done", { output_index, item: whole });
       done.push(whole);
       return;
@@ -650,6 +658,56 @@ if (import.meta.main) {
       return answer ?? json(200, {});
     },
   });
+  Bun.serve({
+    port: GENERIC, hostname: "127.0.0.1", idleTimeout: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (req.method === "GET" && url.pathname === "/v1/models") {
+        return json(200, { object: "list", data: GENERIC_MODELS.map((id) => ({ id, object: "model", context_length: 131072 })) });
+      }
+      if (req.method === "POST" && url.pathname === "/v1/audio/transcriptions") {
+        const fd = await req.formData().catch(() => null);
+        const raw_m = fd?.get("model");
+        const model = typeof raw_m === "string" ? raw_m : "";
+        const file = fd?.get("file");
+        const fname = file instanceof File ? file.name : "";
+        const size = file instanceof File ? file.size : 0;
+        const latest = "generic-stt " + model + " " + fname;
+        const k = QUEUE.findIndex((o) => o.match === "" || latest.includes(o.match));
+        const picked = k >= 0 ? QUEUE.splice(k, 1)[0] : null;
+        const text = picked?.what === "reply" ? picked.text : "multipart " + model + " " + fname;
+        LOG.push({ n: LOG.length + 1, at: new Date().toISOString(), vendor: "generic-api", path: url.pathname, model, answer: text, system: "", tools: [], said: [], latest, headers: Object.fromEntries(req.headers), body: { model, file: fname, size } });
+        LOG.splice(0, LOG.length - 200);
+        if (picked?.what === "error") {
+          return json(400, { error: { message: "fake generic stt error: " + picked.kind } });
+        }
+        return json(200, { text });
+      }
+      if (req.method === "POST" && url.pathname === "/v1/responses") {
+        const body: unknown = await req.json();
+        const name = str(get(body, "model")) ?? "";
+        const got = said("openrouter-api", body);
+        const latest = [...got.said].reverse().find((m) => m.text !== "")?.text ?? "";
+        const first = got.said[0]?.text ?? "";
+        const order = pick(latest, TASK.test(first.replace(/<chat>[\s\S]*<\/chat>/, "")));
+        const tools = list(get(body, "tools")).map((t) => str(get(t, "name")) ?? str(get(t, "type")) ?? "");
+        LOG.push({ n: LOG.length + 1, at: new Date().toISOString(), vendor: "generic-api", path: url.pathname, model: name, answer: JSON.stringify(order), system: got.system, tools, said: got.said, latest, headers: Object.fromEntries(req.headers), body });
+        LOG.splice(0, LOG.length - 200);
+        if (order.what === "error") {
+          return failure("openrouter-api", name, order.kind, order.reset, order.text);
+        }
+        const named = (n: string) => tools.find((t) => t === n || t.endsWith("__" + n) || t.endsWith("_" + n)) ?? n;
+        const think = order.what === "reply" && order.think !== undefined ? [{ think: order.think }] : [];
+        const calls: Sent["blocks"] = order.what === "tool" ? order.calls.map(([n, input]) => ({ id: id("call_"), name: named(n), json: JSON.stringify(input) })) : [];
+        const blocks: Sent["blocks"] = order.what === "tool" ? calls : [...think, { text: order.what === "reply" ? order.text : "ok" }];
+        const minds = get(get(body, "reasoning"), "summary") !== undefined;
+        const sent: Sent = { blocks, stall: order.what === "stall" ? order.ms : 0, cut: order.what === "cut", pace: order.what === "tool" || order.what === "reply" ? order.pace ?? 0 : 0, minds, sources: false };
+        const used = cache(got.segs, got.marks);
+        return openai("openrouter-api", name, sent, used, true);
+      }
+      return json(404, { error: { message: "not found" } });
+    },
+  });
   Bun.serve({ port: CONTROL, hostname: "127.0.0.1", fetch: control });
-  console.log("fake up: https :443, control http://127.0.0.1:" + CONTROL);
+  console.log("fake up: https :443, generic http://127.0.0.1:" + GENERIC + ", control http://127.0.0.1:" + CONTROL);
 }

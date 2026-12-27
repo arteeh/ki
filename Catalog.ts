@@ -1,43 +1,52 @@
+import { err_why } from "./Err.ts";
 import { get, list, str } from "./Json.ts";
-import { Pick, type Listed, type Modality, type Stt } from "./Pick.ts";
+import { API_DEFAULT, is_openrouter_url, normalize_provider_url, Pick, type Listed, type Modality, type Stt } from "./Pick.ts";
 
-const WAIT       = 20e3;
-const ROUTER     = "https://openrouter.ai/api/v1";
+const WAIT_OR  = 20e3;
+const WAIT_API = 8e3;
 const MODALITIES: readonly Modality[] = ["audio", "video", "file"];
 
-type OpenRouterLists = { router: Listed[]; stt: Stt[] };
+type ProviderCatalog = { models: Listed[]; stt?: Stt[]; openrouter: boolean };
+type TestResult = { ok: true; count: number; models: string[]; openrouter: boolean } | { ok: false; error: string };
 
-let IN_FLIGHT: Promise<OpenRouterLists> | null = null;
+const IN_FLIGHT = new Map<string, Promise<ProviderCatalog>>();
 
-async function json(url: string): Promise<unknown> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(WAIT) });
+function redact(text: string, key: string): string {
+  return key === "" ? text : text.replaceAll(key, "[redacted]");
+}
+
+async function fetch_json(url: string, key: string, wait: number): Promise<unknown> {
+  const headers: Record<string, string> = {};
+  if (key !== "") {
+    headers.authorization = "Bearer " + key;
+  }
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(wait) });
   if (!res.ok) {
     throw new Error("HTTP " + res.status);
   }
   return res.json();
 }
 
-// OpenRouter's public lists: chat models that take tools (no :free or :batch
-// variants) and Speech-to-Text models, each tagged with ZDR support
-async function fetch_openrouter(): Promise<OpenRouterLists> {
+function array_data(raw: unknown, name: string, non_empty: boolean): unknown[] {
+  const data = Array.isArray(raw) ? raw : get(raw, "data");
+  if (!Array.isArray(data)) {
+    throw new Error(name + " response missing data array");
+  }
+  if (non_empty && data.length === 0) {
+    throw new Error(name + " response returned an empty list");
+  }
+  return data;
+}
+
+async function fetch_openrouter(base: string, key: string): Promise<ProviderCatalog> {
   const [models, zdr, audio] = await Promise.all([
-    json(ROUTER + "/models?sort=top-weekly"),
-    json(ROUTER + "/endpoints/zdr"),
-    json(ROUTER + "/audio/transcriptions/models"),
+    fetch_json(base + "/models?sort=top-weekly", key, WAIT_OR),
+    fetch_json(base + "/endpoints/zdr", key, WAIT_OR),
+    fetch_json(base + "/audio/transcriptions/models", key, WAIT_OR),
   ]);
-  const array_data = (raw: unknown, name: string, non_empty: boolean): unknown[] => {
-    const data = get(raw, "data");
-    if (!Array.isArray(data)) {
-      throw new Error("OpenRouter " + name + " response missing data array");
-    }
-    if (non_empty && data.length === 0) {
-      throw new Error("OpenRouter " + name + " response returned an empty list");
-    }
-    return data;
-  };
-  const zdr_data = array_data(zdr, "ZDR", true);
-  const models_data = array_data(models, "models", true);
-  const audio_data = array_data(audio, "audio", false);
+  const zdr_data = array_data(zdr, "OpenRouter ZDR", true);
+  const models_data = array_data(models, "OpenRouter models", true);
+  const audio_data = array_data(audio, "OpenRouter audio", false);
   const kept = new Set(zdr_data.map((e) => str(get(e, "model_id")) ?? ""));
   const router = models_data.flatMap((m): Listed[] => {
     const id = str(get(m, "id")) ?? "";
@@ -55,17 +64,80 @@ async function fetch_openrouter(): Promise<OpenRouterLists> {
     const id = str(get(m, "id")) ?? "";
     return id === "" ? [] : [{ id, zdr: kept.has(id) }];
   });
-  return { router, stt };
+  return { models: router, stt, openrouter: true };
+}
+
+function pos_int(x: unknown): number {
+  const n = Number(x);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+async function fetch_generic(base: string, key: string): Promise<ProviderCatalog> {
+  const raw = await fetch_json(base + "/models", key, WAIT_API);
+  const rows = array_data(raw, "Models", false);
+  const seen = new Set<string>();
+  const models: Listed[] = [];
+  for (const m of rows) {
+    const id = (str(get(m, "id")) ?? "").trim();
+    if (id === "" || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    const input = pos_int(get(m, "context_length")) || pos_int(get(m, "max_context_length")) || pos_int(get(m, "loaded_context_length")) || API_DEFAULT.input;
+    models.push({ label: id, id, efforts: API_DEFAULT.efforts, effort: API_DEFAULT.effort, input });
+  }
+  return { models, openrouter: false };
 }
 
 export namespace Catalog {
 
-  // fetch fresh OpenRouter chat + STT lists, coalescing concurrent requests
-  export function openrouter(): Promise<OpenRouterLists> {
-    if (IN_FLIGHT === null) {
-      IN_FLIGHT = fetch_openrouter().finally(() => (IN_FLIGHT = null));
+  export function provider(raw_url: string, key = ""): Promise<ProviderCatalog> {
+    const url = normalize_provider_url(raw_url) ?? raw_url.replace(/\/+$/, "");
+    const flight_key = url + "\0" + (key === "" ? "" : String(Bun.hash(key)));
+    const existing = IN_FLIGHT.get(flight_key);
+    if (existing !== undefined) {
+      return existing;
     }
-    return IN_FLIGHT;
+    const run = (is_openrouter_url(url) ? fetch_openrouter(url, key) : fetch_generic(url, key))
+      .catch((err: unknown) => {
+        throw new Error(redact(err_why(err), key));
+      })
+      .finally(() => {
+        IN_FLIGHT.delete(flight_key);
+      });
+    IN_FLIGHT.set(flight_key, run);
+    return run;
+  }
+
+  export async function test(raw_url: string, key = ""): Promise<TestResult> {
+    const url = normalize_provider_url(raw_url);
+    if (url === null) {
+      return { ok: false, error: "Enter a valid http:// or https:// URL." };
+    }
+    const openrouter = is_openrouter_url(url);
+    try {
+      const raw = await fetch_json(url + "/models", key, WAIT_API);
+      const rows = array_data(raw, "Models", false);
+      const seen = new Set<string>();
+      const models: string[] = [];
+      for (const m of rows) {
+        const id = (str(get(m, "id")) ?? "").trim();
+        if (id !== "" && !seen.has(id)) {
+          seen.add(id);
+          models.push(id);
+        }
+      }
+      return { ok: true, count: models.length, models, openrouter };
+    } catch (err) {
+      const why = redact(err_why(err), key);
+      if (why === "HTTP 401") {
+        return { ok: false, error: "Unauthorized (HTTP 401): check the API key." };
+      }
+      if (why === "HTTP 403") {
+        return { ok: false, error: "Forbidden (HTTP 403): check the API key." };
+      }
+      return { ok: false, error: "Could not reach provider (" + why + ")." };
+    }
   }
 
 }

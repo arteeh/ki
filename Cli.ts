@@ -209,9 +209,9 @@ function not_by_sudo(cmd: string): void {
 }
 
 // a plan vendor's sign-in, by its program (its harness, Harness.ts)
-function plan(name: string, about: string, vendor: () => Promise<{ cli: (args: string[]) => Promise<void> }>): Cmd {
+function plan(name: string, about: string, provider: () => Promise<{ cli: (args: string[]) => Promise<void> }>): Cmd {
   const cli = async (word: string) => {
-    await (await vendor()).cli([word]).catch((err: unknown) => fail(err_why(err)));
+    await (await provider()).cli([word]).catch((err: unknown) => fail(err_why(err)));
   };
   return { use: name, about, kids: [
     { use: "login", about: "sign in", run: () => cli("login") },

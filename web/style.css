@@ -690,16 +690,16 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .set label { display: block; font-weight: 400; }
 .set label small { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: var(--mid); }
 .set .field { margin-top: 6px; }
-.set .field :where(input:not([type=checkbox]), textarea) { box-sizing: border-box; width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 8px; background: var(--paper); color: var(--ink); font: 14.5px var(--sans); }
+.set .field :where(input:not([type=checkbox]), textarea, select) { box-sizing: border-box; width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--frame); border-radius: 8px; background: var(--paper); color: var(--ink); font: 14.5px var(--sans); }
 .set .field textarea { display: block; height: auto; padding: 9px 10px; line-height: 20px; resize: vertical; }
-.set .field :where(input:not([type=checkbox]), textarea):focus { outline: 2px solid var(--ink); outline-offset: -1px; }
+.set .field :where(input:not([type=checkbox]), textarea, select):focus { outline: 2px solid var(--ink); outline-offset: -1px; }
 .set .field .prompt-box { border: 1px solid var(--frame); border-radius: 8px; background: var(--paper); overflow: hidden; }
 .set .field .prompt-box:focus-within { outline: 2px solid var(--ink); outline-offset: -1px; }
 .set .field .prompt-head { padding: 8px 10px 6px; border-bottom: 1px solid var(--hair); color: var(--mid); font: 14.5px/20px var(--sans); user-select: none; cursor: text; }
 .set .field .prompt-head.empty { color: var(--soft); }
 .set .field .prompt-box textarea { border: 0; border-radius: 0; background: transparent; }
 .set .field .prompt-box textarea:focus { outline: none; }
-@media (hover: none) { .set .field :where(input:not([type=checkbox]), textarea) { font-size: 16px; } .set .field .prompt-head { font-size: 16px; } }
+@media (hover: none) { .set .field :where(input:not([type=checkbox]), textarea, select) { font-size: 16px; } .set .field .prompt-head { font-size: 16px; } }
 .set .row { display: flex; gap: 16px; align-items: center; justify-content: space-between; min-height: 36px; }
 .set .row label { flex: 1; min-width: 0; cursor: pointer; }
 .set .row:has(.switch:disabled) label { cursor: default; }
@@ -725,6 +725,17 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 @media (width < 640px) { .cards { grid-template-columns: minmax(0, 1fr); } }
 .card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--hair); border-radius: 10px; background: var(--paper); }
 .card-head { font-weight: 500; color: var(--ink); }
+.card-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.card-head-row .card-head { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.card-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.card-actions .chip { height: 28px; padding: 0 9px; font-size: 12.5px; }
+.card-actions .out { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--mid); }
+.card-actions .out svg { width: 14px; height: 14px; stroke-width: 2; }
+@media (hover: hover) { .card-actions .out:is(:hover, :focus-visible) { background: var(--hover); color: var(--ink); } } @media (hover: none) { .card-actions .out:is(:active, :focus-visible) { background: var(--hover); color: var(--ink); } }
+.card-url { overflow-wrap: anywhere; }
+.prov-add { margin-top: 12px; }
+.models-dialog .clear-key { margin-top: 8px; }
+.models-dialog .manual-add { font-weight: 500; border-top: 1px solid var(--hair); }
 .card .set.key .field { margin-top: 0; }
 .card .set.key .from { margin-top: 6px; }
 .card .zdr .opt { font-size: 14px; color: var(--ink); }
@@ -813,7 +824,9 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   .mlist :is(.grip, .out) { width: 44px; height: 44px; }
   .mlist .edit-row { min-height: 44px; }
   .mlist li { min-height: 44px; }
-  .madd, .one-pick, .set .field input:not([type=checkbox]), #account .profiles .pdel, .chip { height: 44px; }
+  .madd, .one-pick, .set .field :where(input:not([type=checkbox]), select), #account .profiles .pdel, .chip { height: 44px; }
+  .card-actions .out { width: 44px; height: 44px; }
+  .card-actions .chip { height: 44px; }
   .seg span { height: 36px; }
   .item, .set .row, .set .opt { min-height: 44px; }
   .models-dialog .check { min-height: 44px; min-width: 44px; padding: 0 8px; }

@@ -8,11 +8,11 @@ Features
 - **One chat, forever.** Forget about sessions or context engineering. Just talk to your agent, from any device.
 - **A memory system that keeps everything.** Messages are summarized into a tree that the agent sees every turn: recent messages in detail, older ones more broadly. It can zoom into any line, down to the original message.
 - **All your computers.** Run `ki device` on a machine and the agent can run commands and edit files there.
-- **Claude, ChatGPT and Google AI plans** as vendors (`claude-sub`, `openai-sub`, `google-sub`), and **OpenRouter** (`openrouter-api`) for pay-per-token models and voice dictation; profiles that fall back to the next model when one is out; auto-resume after hitting usage limits.
+- **Claude, ChatGPT and Google AI plans** (`claude-sub`, `openai-sub`, `google-sub`), plus **OpenRouter** and any **OpenAI-compatible API provider** (LM Studio, Ollama, Hugging Face, OpenAI API, etc.) for Responses API chat and voice dictation; profiles that fall back to the next model when one is out; auto-resume after hitting usage limits.
 - **Agent hierarchy** so agents can specialize, organize into a drag-and-drop tree, create permanent or temporary descendants (`agent` tool; temporary agents auto-report back and archive when done), and inspect any agent's memory (`zoom(agent)`).
 - **Scheduling** (the `schedule` tool) to give your agent future or repeating tasks.
 - **Memory tree viewer** to browse what your agent knows.
-- **Web search** by the subscription vendors' own hosted tools (`claude-sub`, `openai-sub`, `google-sub`; on `openai-sub`, page reading too).
+- **Web search** by the subscription providers' own hosted tools (`claude-sub`, `openai-sub`, `google-sub`; on `openai-sub`, page reading too).
 - **Media viewing and native attachments:** `view_media` lets the agent inspect images (and video, audio, and PDF on supported models), and models with the required modalities natively receive audio, video, and PDF attachments.
 - **Images, video, audio, HTML pages and 3D models inline** for the agent to show you things, or for you to show the agent.
 - **Conversation mode** for when you want a short continuous back-and-forth without the agent forgetting anything you said (shout out to /grill-me!).
@@ -43,7 +43,7 @@ Set up
 
 1. **Start the server** on the computer (preferably one that's reachable and on 24/7) that keeps your chat: `ki serve -d`. It runs in the background from then on, at http://127.0.0.1:8788, with its data in `~/.ki` (or `$KI_DIR`). See the Q&A if you want to set up a client on another device right away.
 2. **Sign in.** Open the server's address in your browser and type the code that `ki serve login` prints on that computer. Devices sign in with a link and a code you confirm in that browser.
-3. **Pick a model.** In the web app, Settings (the cogwheel): add your OpenRouter key and models, or use your Claude, ChatGPT or Google AI plan by running `ki serve claude login`, `ki serve chatgpt login` or `ki serve google login` on the server's computer, then enabling `claude-sub`, `openai-sub` or `google-sub`. A plan runs its vendor's own program, which Ki downloads into `~/.ki/harnesses` the first time.
+3. **Pick a model.** In the web app, Settings (the cogwheel): configure OpenRouter or add any OpenAI-compatible API provider, or use your Claude, ChatGPT or Google AI plan by running `ki serve claude login`, `ki serve chatgpt login` or `ki serve google login` on the server's computer, then enabling `claude-sub`, `openai-sub` or `google-sub`. A plan runs its provider's own program, which Ki downloads into `~/.ki/harnesses` the first time.
 4. **Add your computers.** On each one Ki may work on: `ki device -d https://your-server`. Agents run in per-agent scratch folders under `~/.ki/scratch` there. Want it working on the server's computer too? Run a device there as well.
 
 **In the background**, `-d` runs the server or a device as a service as your user (systemd on Linux, a Scheduled Task on Windows, a LaunchAgent on macOS): it starts at login and restarts if it crashes. `ki serve stop` / `ki device stop` removes it, `logs -f` follows its output. On Linux, `loginctl enable-linger` keeps it running while you're logged out. On Windows, `sudo ki device -d` offers to run it as administrator, so Ki can control apps that run as admin; then `sudo ki device stop` removes it.

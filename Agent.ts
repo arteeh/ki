@@ -3,7 +3,6 @@ import { OpenAI, type MediaCache } from "./OpenAI.ts";
 import { Limit } from "./Limit.ts";
 import { live_push, type At, type Live } from "./View.ts";
 import { Machine, type Spec } from "./Machine.ts";
-import * as config from "./Config.ts";
 import { err_why } from "./Err.ts";
 import { get } from "./Json.ts";
 
@@ -58,11 +57,12 @@ type Called = { content: Part[]; isError?: boolean; _meta?: { media?: Media[] } 
 
 type Rpc = { "tools/list": Listed; "tools/call": Called };
 
+export type WireTarget = { url: string; key: string; openrouter: boolean };
+
 export type Wire<S, E> = {
-  key     : string;
   idle    : number;
-  url     : string;
-  headers : (key: string, ask: Ask) => Record<string, string>;
+  resolve : (ask: Ask) => WireTarget;
+  headers : (key: string, ask: Ask, openrouter: boolean) => Record<string, string>;
   body    : (ask: Ask, items: Item[], tools: Tool[], cache: MediaCache) => Promise<unknown>;
   start   : (ask: Ask, items: Item[]) => S;
   read    : (st: S, ev: E, on: Emit) => boolean;
@@ -86,7 +86,7 @@ const ROOMS = new Map<string, Room>();
 export namespace Agent {
 
   export function log_cache(ask: Ask, read: number, write: number | null, input: number): void {
-    console.error("cache " + ask.vendor + " " + ask.model + " " + (ask.who ?? "main") + ": read " + read + (write === null ? "" : ", write " + write) + ", uncached " + input);
+    console.error("cache " + ask.provider + " " + ask.model + " " + (ask.who ?? "main") + ": read " + read + (write === null ? "" : ", write " + write) + ", uncached " + input);
   }
 
   export function cached(ask: Ask, read: number, write: number | null, input: number): void {
@@ -121,17 +121,14 @@ export namespace Agent {
   export async function loop<S, E>(wire: Wire<S, E>, run: Doing): Promise<void> {
     const { ask, on, end } = run;
     const signal = run.abort.signal;
-    const key = config.KEYS[wire.key];
-    if (!key) {
-      throw new Error("no API key: set " + wire.key.toUpperCase() + "_API_KEY");
-    }
+    const target = wire.resolve(ask);
     const tools = await Agent.server(run);
     const parts = [...ask.blocks, ...(ask.handoff ?? [])].filter((b) => b.text !== "" || (b.imgs?.length ?? 0) > 0 || (b.media?.length ?? 0) > 0);
     const items: Item[] = [{ $: "User", parts }];
     const media: MediaCache = new Map();
     try {
       while (!signal.aborted) {
-        const step = await Agent.step(wire, run, key, () => wire.body(ask, items, tools, media), items);
+        const step = await Agent.step(wire, run, target, () => wire.body(ask, items, tools, media), items);
         Agent.entries_queued_till_started(step).forEach(on);
         if (step.stop === "down" || step.stop === "lost" || step.stop === "fail") {
           end.text ||= step.refusal?.say ?? Agent.said(step.why);
@@ -176,7 +173,7 @@ export namespace Agent {
     }
   }
 
-  export async function step<S, E>(wire: Wire<S, E>, run: Doing, key: string, make: () => Promise<unknown>, items: Item[]): Promise<Step> {
+  export async function step<S, E>(wire: Wire<S, E>, run: Doing, target: WireTarget, make: () => Promise<unknown>, items: Item[]): Promise<Step> {
     const signal = run.abort.signal;
     const model = run.ask.model;
     const seat = Agent.seat(run.ask);
@@ -190,7 +187,7 @@ export namespace Agent {
         if (body === null) {
           return Agent.fail("stopped", seen);
         }
-        const got = await Agent.unless_stopped(Agent.request(wire, run, key, body, items, seen), signal);
+        const got = await Agent.unless_stopped(Agent.request(wire, run, target, body, items, seen), signal);
         if (got === null) {
           return Agent.fail("stopped", seen);
         }
@@ -270,7 +267,7 @@ export namespace Agent {
   }
 
   export function seat(ask: Ask): Seat {
-    return { model: ask.model, yields: ask.yields === true, held: false };
+    return { model: ask.provider + ":" + ask.model, yields: ask.yields === true, held: false };
   }
 
   export function take_seat(seat: Seat, why: string): void {
@@ -317,16 +314,16 @@ export namespace Agent {
     }
   }
 
-  export async function request<S, E>(wire: Wire<S, E>, run: Doing, key: string, body: unknown, items: Item[], seen: Live[]): Promise<{ res: Response | null; step: Step }> {
+  export async function request<S, E>(wire: Wire<S, E>, run: Doing, target: WireTarget, body: unknown, items: Item[], seen: Live[]): Promise<{ res: Response | null; step: Step }> {
     const flight = await AskAI.single_flight(run.ask);
     if (run.abort.signal.aborted) {
       flight.end();
       return { res: null, step: Agent.fail("stopped", []) };
     }
-    return Agent.send(wire, run, key, body, items, flight, seen);
+    return Agent.send(wire, run, target, body, items, flight, seen);
   }
 
-  export async function send<S, E>(wire: Wire<S, E>, run: Doing, key: string, body: unknown, items: Item[], flight: Flight, seen: Live[]): Promise<{ res: Response | null; step: Step }> {
+  export async function send<S, E>(wire: Wire<S, E>, run: Doing, target: WireTarget, body: unknown, items: Item[], flight: Flight, seen: Live[]): Promise<{ res: Response | null; step: Step }> {
     const idle = new AbortController();
     const timer = setTimeout(() => idle.abort(new Error("no word from the API in " + wire.idle / 1e3 + " s")), wire.idle);
     const st = wire.start(run.ask, items);
@@ -334,9 +331,9 @@ export namespace Agent {
     let res: Response | null = null;
     let step: Step;
     try {
-      res = await fetch(wire.url, {
+      res = await fetch(target.url, {
         method  : "POST",
-        headers : wire.headers(key, run.ask),
+        headers : wire.headers(target.key, run.ask, target.openrouter),
         body    : json,
         signal  : AbortSignal.any([run.abort.signal, idle.signal]),
         timeout : false,
@@ -445,7 +442,7 @@ export namespace Agent {
       return { text: "The input is not a JSON object.", fail: true };
     }
     try {
-      const out = await Agent.call(run.ask.server + "?vendor=" + run.ask.vendor + "&model=" + encodeURIComponent(run.ask.model), run.abort.signal, use.name, use.input);
+      const out = await Agent.call(run.ask.server + "?provider=" + encodeURIComponent(run.ask.provider) + "&model=" + encodeURIComponent(run.ask.model), run.abort.signal, use.name, use.input);
       return { ...out, text: out.text || "(no output)" };
     } catch (err) {
       const why = run.abort.signal.aborted ? "(stopped)" : err_why(err);
@@ -457,7 +454,7 @@ export namespace Agent {
     if (run.ask.server === "") {
       return [];
     }
-    const list = await Agent.rpc(run.ask.server + "?vendor=" + run.ask.vendor + "&model=" + encodeURIComponent(run.ask.model), run.abort.signal, "tools/list", {});
+    const list = await Agent.rpc(run.ask.server + "?provider=" + encodeURIComponent(run.ask.provider) + "&model=" + encodeURIComponent(run.ask.model), run.abort.signal, "tools/list", {});
     return list.tools.map((t) => ({ name: t.name, info: t.description, schema: t.inputSchema }));
   }
 

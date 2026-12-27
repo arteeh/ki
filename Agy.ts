@@ -1017,7 +1017,7 @@ export namespace Agy {
 
   // agy 1.5.27 omits application/pdf resource blocks on Claude models as unsupported
   export function modalities(model: string): Modality[] {
-    const mods = Pick.modalities({ vendor: "google-sub", model, effort: "", speed: "" }, config.OFFER.catalog);
+    const mods = Pick.modalities({ provider: "google-sub", model, effort: "", speed: "" }, config.OFFER.catalog);
     return /^claude-/i.test(model) ? mods.filter((m) => m !== "file") : mods;
   }
 
@@ -1065,7 +1065,7 @@ export namespace Agy {
         if (spec === undefined) {
           continue;
         }
-        const got = await read_media_file(m, { max_bytes: AGY_ITEM_MAX, vendor: "google-sub", signal });
+        const got = await read_media_file(m, { max_bytes: AGY_ITEM_MAX, provider: "google-sub", signal });
         if (!got.ok) {
           if (mode === "strict") {
             return fail(got.error);
@@ -1161,7 +1161,7 @@ export namespace Agy {
   // Ki's MCP server for a call: its tools named as agy names them, agy's
   // toolSummary left out, their images handed to the call (Hand)
   export function mcp(server: string, hand: string, model: string): string {
-    return server + "?" + new URLSearchParams({ prefix: "mcp_" + MCP + "_", drop: SUMMARY, hand, vendor: "google-sub", model }).toString();
+    return server + "?" + new URLSearchParams({ prefix: "mcp_" + MCP + "_", drop: SUMMARY, hand, provider: "google-sub", model }).toString();
   }
 
   export function hook(key: string, route: string): Hook | undefined {

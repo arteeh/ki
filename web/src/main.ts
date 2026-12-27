@@ -1,11 +1,11 @@
 import { err_why } from "../../Err.ts";
 import * as Import from "../../Import.ts";
 import { get, text_of } from "../../Json.ts";
-import type { Vendor } from "../../AskAI.ts";
-import { Pick, VENDORS, type Company, type Listed, type Stt } from "../../Pick.ts";
+import type { Provider, SubProvider } from "../../AskAI.ts";
+import { is_sub, Pick, SUB_PROVIDERS, type Listed, type Stt } from "../../Pick.ts";
 import type { Peer } from "../../Peers.ts";
 import type { Sender } from "../../Senders.ts";
-import type { Page } from "../../Settings.ts";
+import type { ApiProviderView, Page } from "../../Settings.ts";
 import { theme_css } from "../../Theme.ts";
 import * as View from "../../View.ts";
 import * as Box from "./Box.ts";
@@ -3737,7 +3737,7 @@ function open_form_dialog(
   const form = dialog.querySelector<HTMLFormElement>("form");
   const set_busy = (busy: boolean) => {
     submitting = busy;
-    for (const btn of dialog.querySelectorAll<HTMLButtonElement>("button[type=submit], .close-dlg, .test-peer")) {
+    for (const btn of dialog.querySelectorAll<HTMLButtonElement>("button[type=submit], .close-dlg, .test-peer, .test-prov")) {
       btn.disabled = busy;
     }
   };
@@ -4391,6 +4391,7 @@ function settings_draw(page: Page, seq: number): void {
   const active_page = () => form.isConnected && seq === PAGE_SEQ && PAGES.includes(location.pathname);
   for (const input of form.querySelectorAll("input")) input.enterKeyHint = "done";
   const row = (key: string) => page.settings.find((r) => r.key === key);
+  const api_of = (id: string) => page.api_providers.find((p) => p.id === id);
   type Prof = { id: string; name: string; list: string[] };
   type ProfSave = { ref: Prof; id: string; name: string; list: string[] };
   const profs_of = (list: Page["profiles"]): Prof[] => list.map((p) => ({ id: p.id, name: p.name, list: [...p.models] }));
@@ -4405,124 +4406,197 @@ function settings_draw(page: Page, seq: number): void {
     }
   };
   remember_profiles();
-  const blocks_of = () => new Map(Html.COMPANIES.map((c) => [c.company, Html.list(row("models")?.value ?? "").filter((m) => Pick.company(m, page.lists) === c.company)]));
-  const blocks = blocks_of();
+  const sub_blocks_of = () => new Map<SubProvider, string[]>(
+    Html.SUBS.map((s) => [s.provider, Html.list(row("models")?.value ?? "").filter((m) => Pick.sub_of(m, page.lists) === s.provider)]),
+  );
+  const sub_blocks = sub_blocks_of();
   const box = form.querySelector<HTMLElement>(".profiles .field");
-  const zdr = () => form.querySelector<HTMLInputElement>(`input[name="zdr"]`)?.checked ?? row("zdr")?.value !== "off";
+  const provider_errs = new Map<string, string>();
+  const deleting_providers = new Set<string>();
+
   const voice_zdr = () => form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`)?.checked ?? row("voice_zdr")?.value !== "off";
-  const sub_off = (vendor: Vendor, m: string): string | undefined =>
-    (page.lists.own[vendor] ?? []).some((x) => x.label === m) ? undefined : "Not offered by " + vendor;
-  // while router/stt === null (not fetched yet), do not falsely strike through
-  const router_why = (m: string): string | undefined => {
-    if (page.lists.router === null) {
-      return undefined;
+  const selected_voice_provider = (): ApiProviderView | null => {
+    const sel = form.querySelector<HTMLSelectElement>(`select[name="voice_provider"]`)?.value ?? row("voice_provider")?.value ?? "";
+    if (sel !== "") {
+      return api_of(sel) ?? null;
     }
-    const hit = page.lists.router.find((r) => r.label === m);
-    if (hit === undefined) {
-      return "Not offered: no valid provider on OpenRouter";
-    }
-    return zdr() && hit.zdr !== true ? "Not offered: it has no Zero Data Retention endpoint" : undefined;
+    return page.api_providers.find((p) => p.id === "openrouter-api") ?? page.api_providers.find((p) => p.openrouter) ?? page.api_providers[0] ?? null;
   };
-  const voice_why = (id: string): string | undefined => {
-    if (page.lists.stt === null) {
+  const sub_off = (provider: SubProvider, m: string): string | undefined =>
+    (page.lists.own[provider] ?? []).some((x) => x.label === m) ? undefined : "Not offered by " + provider;
+  const api_model_why = (p: ApiProviderView, m: string): string | undefined => {
+    if (!p.openrouter) {
       return undefined;
     }
-    const hit = page.lists.stt.find((m) => m.id === id);
+    const list = page.lists.api[p.id] ?? null;
+    if (list === null) {
+      return undefined;
+    }
+    const hit = list.find((r) => r.label === m || r.id === m);
     if (hit === undefined) {
-      return "Not offered: no valid provider on OpenRouter";
+      return "Not offered: no valid provider on " + p.name;
+    }
+    return p.zdr !== false && hit.zdr !== true ? "Not offered: it has no Zero Data Retention endpoint" : undefined;
+  };
+  const voice_why = (vp: ApiProviderView | null, id: string): string | undefined => {
+    if (vp === null) {
+      return "No dictation provider configured";
+    }
+    if (!vp.openrouter) {
+      return undefined;
+    }
+    const stt = page.lists.stt[vp.id] ?? null;
+    if (stt === null) {
+      return undefined;
+    }
+    const hit = stt.find((m) => m.id === id);
+    if (hit === undefined) {
+      return "Not offered: no valid provider on " + vp.name;
     }
     return voice_zdr() && hit.zdr !== true ? "Not offered: it has no Zero Data Retention endpoint" : undefined;
   };
-  const no_key = () => page.keys.find((k) => k.name === "openrouter")?.from === "default";
-  const listed = (key: string) => {
-    if (key === "models") {
-      return Html.COMPANIES.flatMap((c) => blocks.get(c.company) ?? []);
-    }
-    const boxes = [...form.querySelectorAll<HTMLInputElement>(`input[name="${key}"]`)];
-    return boxes.length === 0 ? Html.list(row(key)?.value ?? "") : boxes.filter((b) => b.checked).map((b) => b.value);
+  const sub_on = (): SubProvider[] => {
+    const boxes = [...form.querySelectorAll<HTMLInputElement>(`input[name="providers"]`)];
+    const raw = boxes.length === 0 ? Html.list(row("providers")?.value ?? "") : boxes.filter((b) => b.checked).map((b) => b.value);
+    return raw.filter(is_sub);
   };
-  const catalog = () => Pick.build(page.lists, listed("models"), listed("vendors") as Vendor[], zdr());
-  const vendor_title = (v: string) => Html.COMPANIES.find((c) => c.vendor === v)?.title ?? v;
-  const entry_why = (m: string, cat = catalog(), on = listed("vendors")): string | undefined => {
-    const [vendor = "", label = ""] = m.split(":");
-    if (Pick.model(cat, vendor as Vendor, label) !== undefined) {
+  const sub_models = (): string[] => Html.SUBS.flatMap((s) => sub_blocks.get(s.provider) ?? []);
+  const enabled_providers = (): Provider[] => [...sub_on(), ...page.api_providers.filter((p) => p.enabled).map((p) => p.id)];
+  const configured_map = (): Map<Provider, string[]> => {
+    const m = new Map<Provider, string[]>();
+    const sm = sub_models();
+    for (const v of SUB_PROVIDERS) m.set(v, sm);
+    for (const p of page.api_providers) m.set(p.id, p.models);
+    return m;
+  };
+  const catalog = () => Pick.build(page.lists, sub_models(), sub_on(), page.api_providers);
+  const provider_title = (v: string) => Html.SUBS.find((s) => s.provider === v)?.title ?? api_of(v)?.name ?? v;
+  const entry_why = (m: string, cat = catalog(), on = enabled_providers(), conf = configured_map()): string | undefined => {
+    const i = m.indexOf(":");
+    const head = i < 0 ? "" : m.slice(0, i).trim();
+    const parsed = Pick.parse(m, conf.get(head));
+    if (parsed === null) {
+      return "Not available.";
+    }
+    const { provider, model: label } = parsed;
+    if (Pick.model(cat, provider, label) !== undefined) {
       return undefined;
     }
-    if (!on.includes(vendor)) {
-      return vendor_title(vendor) + " is disabled.";
+    if (!on.includes(provider)) {
+      return provider_title(provider) + " is disabled.";
     }
-    if (vendor === "openrouter-api") {
-      const why = router_why(label);
-      if (why !== undefined) {
-        return why + ".";
-      }
-    } else {
-      const why = sub_off(vendor as Vendor, label);
-      if (why !== undefined) {
-        return why + ".";
-      }
+    if (is_sub(provider)) {
+      const why = sub_off(provider, label);
+      return why === undefined ? "Not available." : why + ".";
     }
-    return "Not available.";
+    const ap = api_of(provider);
+    if (ap === undefined) {
+      return "Provider removed.";
+    }
+    const why = api_model_why(ap, label);
+    return why === undefined ? "Not available." : why + ".";
   };
   const avail_profiles = () => {
     const cat = catalog();
-    const on = listed("vendors");
-    return profs.filter((p) => p.id !== "" && p.name.trim() !== "" && p.list.some((m) => entry_why(m, cat, on) === undefined)).map((p) => ({ id: p.id, name: p.name.trim(), list: p.list }));
+    const on = enabled_providers();
+    const conf = configured_map();
+    return profs.filter((p) => p.id !== "" && p.name.trim() !== "" && p.list.some((m) => entry_why(m, cat, on, conf) === undefined)).map((p) => ({ id: p.id, name: p.name.trim(), list: p.list }));
   };
-  // a one-model setting as its value is now: what it shows, what's wrong
+
   const one_of = (key: string, value: string): [Html.One | null, string] => {
     const none = { small: "", off: false, efforts: [], effort: "", speeds: [], speed: "" };
-    if (value === "") {
-      return [null, key === "voice" ? "No dictation model set." : ""];
-    }
     if (key === "voice") {
-      const why = voice_why(value);
-      return [{ ...none, text: value, off: why !== undefined }, no_key() ? "No OpenRouter key set." : why === undefined ? "" : why + "."];
+      const vp = selected_voice_provider();
+      if (vp === null) {
+        return [null, "Add an API provider to use dictation."];
+      }
+      if (value === "") {
+        return [null, "No dictation model set."];
+      }
+      if (vp.openrouter) {
+        const why = voice_why(vp, value);
+        return [{ ...none, text: value, off: why !== undefined }, !vp.has_key ? "No API key set for " + vp.name + "." : why === undefined ? "" : why + "."];
+      }
+      return [{ ...none, text: value, off: false }, ""];
+    }
+    if (value === "") {
+      return [null, ""];
     }
     const cat = catalog();
-    const on = listed("vendors");
-    const parts = value.split(":");
-    const is_vendor = (VENDORS as string[]).includes(parts[0] ?? "");
-    const [raw_id = "", raw_effort, raw_speed] = parts;
+    const on = enabled_providers();
+    const conf = configured_map();
+    const first_colon = value.indexOf(":");
+    const head = first_colon < 0 ? value : value.slice(0, first_colon);
+    const is_prov = conf.has(head);
     remember_profiles();
-    const match_profile = () => profs.find((p) => p.id === raw_id && p.list.length > 0)
-      ?? (row(key)?.from === "env" ? profs.find((p) => p.name.trim() === raw_id.trim() && p.list.length > 0) : undefined);
-    const prof = !is_vendor || parts.length === 1
-      ? match_profile()
-      : parts.length <= 3 && Pick.model(cat, parts[0] as Vendor, parts[1] ?? "") === undefined
-        ? match_profile()
-        : undefined;
-    if (!is_vendor || prof !== undefined) {
+    const match_profile = () => profs.find((p) => p.id === head && p.list.length > 0)
+      ?? (row(key)?.from === "env" ? profs.find((p) => p.name.trim() === head.trim() && p.list.length > 0) : undefined);
+    const prof = !is_prov ? match_profile() : undefined;
+    if (!is_prov || prof !== undefined) {
       if (prof === undefined) {
-        const label = prof_names.get(raw_id) ?? "Unavailable profile";
+        const label = prof_names.get(head) ?? "Unavailable profile";
         return [{ ...none, text: label, small: "Profile", off: true }, "No such profile."];
       }
-      const hit = Html.profile_first(prof.list, cat);
+      const pp = Pick.parse_profile(value);
+      const hit = Html.profile_first(prof.list, cat, conf);
       const label = prof.name.trim() || prof_names.get(prof.id) || "Unavailable profile";
       if (hit === undefined) {
         return [{ ...none, text: label, small: "Profile", off: true }, "No available models in profile."];
       }
       const m = hit.model;
-      const effort = hit.effort ?? (m.efforts.length === 0 ? "" : Pick.closest(m, raw_effort !== undefined ? raw_effort : "medium"));
-      const speed = hit.speed ?? (raw_speed !== undefined && m.speeds.includes(raw_speed) ? raw_speed : m.speeds[0] ?? "slow");
-      const why = hit.vendor === "openrouter-api" && no_key() ? "No OpenRouter key set." : "";
+      const effort = hit.effort ?? (m.efforts.length === 0 ? "" : Pick.closest(m, pp?.effort !== undefined ? pp.effort : "medium"));
+      const speed = hit.speed ?? (pp?.speed !== undefined && m.speeds.includes(pp.speed) ? pp.speed : m.speeds[0] ?? "slow");
+      const ap = api_of(hit.provider);
+      const why = ap !== undefined && ap.openrouter && !ap.has_key ? "No API key set for " + ap.name + "." : "";
       return [{ text: label, small: "Profile", off: false, efforts: m.efforts, effort, speeds: m.speeds, speed, effort_locked: hit.effort !== undefined, speed_locked: hit.speed !== undefined }, why];
     }
-    const [vendor = "", label = "", effort = "", speed = ""] = parts;
-    const m = Pick.model(cat, vendor as Vendor, label);
-    const why = m === undefined ? (entry_why(value, cat, on) ?? "Not available.") : vendor === "openrouter-api" && no_key() ? "No OpenRouter key set." : "";
-    return [{ text: label, small: vendor, off: m === undefined, efforts: m?.efforts ?? [], effort, speeds: m?.speeds ?? [], speed }, why];
+    const parsed = Pick.parse(value, conf.get(head));
+    if (parsed === null) {
+      return [{ ...none, text: value, off: true }, "Not available."];
+    }
+    const { provider, model: label, effort = "", speed = "" } = parsed;
+    const m = Pick.model(cat, provider, label);
+    const ap = api_of(provider);
+    const why = m === undefined
+      ? (entry_why(value, cat, on, conf) ?? "Not available.")
+      : ap !== undefined && ap.openrouter && !ap.has_key ? "No API key set for " + ap.name + "." : "";
+    return [{ text: label, small: provider_title(provider), off: m === undefined, efforts: m?.efforts ?? [], effort, speeds: m?.speeds ?? [], speed }, why];
   };
-  // drawn again only when it changes, its field or effort or speed keeping
-  // the focus
+
   const drawn = new Map<string, string>();
   const ones_draw = () => {
     const at = document.activeElement;
-    const was = at instanceof HTMLInputElement && at.type === "radio" ? `input[name="${CSS.escape(at.name)}"]:checked` : at instanceof HTMLElement && at.classList.contains("one-pick") ? `.one-pick[data-one="${CSS.escape(at.dataset.one ?? "")}"]` : null;
+    const was = at instanceof HTMLInputElement && at.type === "radio"
+      ? `input[name="${CSS.escape(at.name)}"]:checked`
+      : at instanceof HTMLElement && at.classList.contains("one-pick")
+        ? `.one-pick[data-one="${CSS.escape(at.dataset.one ?? "")}"]`
+        : null;
+    const vp = selected_voice_provider();
+    const zdr_set = form.querySelector<HTMLElement>(`.dictation .set[data-key="voice_zdr"]`);
+    if (zdr_set !== null) {
+      zdr_set.hidden = vp === null || !vp.openrouter;
+    }
     for (const el of form.querySelectorAll<HTMLElement>(".set.one")) {
       const key = el.dataset.key ?? "";
-      const [one, why] = one_of(key, field(key)?.value ?? "");
-      const html = Html.one_field_html(key, one, row(key)?.from === "env");
+      const val = field(key)?.value ?? "";
+      if (key === "voice" && vp !== null && !vp.openrouter) {
+        const locked = row("voice")?.from === "env";
+        const marker = "plain:" + (locked ? "1" : "0");
+        const wrap = find(el, ".onewrap", HTMLElement);
+        if (drawn.get(key) !== marker) {
+          drawn.set(key, marker);
+          wrap.innerHTML = `<div class="field"><input type="text" class="voice-text" aria-label="Dictation model" placeholder="whisper-1" value="${Html.esc(val)}" spellcheck="false" autocapitalize="off"${locked ? " disabled" : ""}></div>`;
+        } else {
+          const inp = wrap.querySelector<HTMLInputElement>("input.voice-text");
+          if (inp !== null && document.activeElement !== inp && inp.value !== val) {
+            inp.value = val;
+          }
+        }
+        find(el, ":scope > .warn", HTMLElement).textContent = val === "" ? "No dictation model set." : "";
+        continue;
+      }
+      const [one, why] = one_of(key, val);
+      const html = Html.one_field_html(key, one, row(key)?.from === "env" || (key === "voice" && vp === null));
       if (drawn.get(key) !== html) {
         drawn.set(key, html);
         find(el, ".onewrap", HTMLElement).innerHTML = html;
@@ -4531,60 +4605,89 @@ function settings_draw(page: Page, seq: number): void {
     }
     if (was !== null && !at?.isConnected) form.querySelector<HTMLElement>(was)?.focus();
   };
-  // a red line in a card where nothing can run
+
   const warning = () => {
-    const warn = form.querySelector(`.block[data-company="openrouter"] > .warn`);
-    const models = blocks.get("openrouter") ?? [];
-    if (warn !== null) {
-      warn.textContent = !listed("vendors").includes("openrouter-api") ? ""
-        : no_key() ? "No OpenRouter key set."
-        : models.length === 0 ? "No models added."
-        : page.lists.router !== null && models.every((m) => router_why(m) !== undefined)
-          ? (models.every((m) => page.lists.router?.some((r) => r.label === m)) ? "No valid model with Zero Data Retention." : "No valid model available on OpenRouter.")
-          : "";
+    for (const p of page.api_providers) {
+      const warn = form.querySelector(`.api-block[data-provider="${CSS.escape(p.id)}"] > .warn`);
+      if (warn === null) continue;
+      if (!p.enabled) {
+        warn.textContent = "";
+        continue;
+      }
+      const err = provider_errs.get(p.id);
+      if (p.openrouter && !p.has_key) {
+        warn.textContent = "No API key set.";
+      } else if (err !== undefined) {
+        warn.textContent = err;
+      } else if (p.openrouter && p.models.length > 0 && page.lists.api[p.id] !== null && page.lists.api[p.id] !== undefined && p.models.every((m) => api_model_why(p, m) !== undefined)) {
+        const list = page.lists.api[p.id] ?? [];
+        warn.textContent = p.models.every((m) => list.some((r) => r.label === m || r.id === m))
+          ? "No valid model with Zero Data Retention."
+          : "No valid model available on " + p.name + ".";
+      } else {
+        warn.textContent = "";
+      }
     }
     ones_draw();
   };
-  const block_html = (c: (typeof Html.COMPANIES)[number]) => Html.mlist_html("m:" + c.company, (blocks.get(c.company) ?? []).map((m) => ({
-    value : m,
-    text  : m,
-    off   : c.company === "openrouter" ? router_why(m) : sub_off(c.vendor, m),
-  })), row("models")?.from === "env");
-  const blocks_drawn = new Map<Company, string>();
-  const blocks_draw = (focus?: string, only?: Company) => {
+
+  const blocks_drawn = new Map<string, string>();
+  const blocks_draw = (focus?: string, only?: string) => {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    for (const c of Html.COMPANIES) {
-      if (only !== undefined && c.company !== only) {
-        continue;
-      }
-      const wrap = form.querySelector<HTMLElement>(`.mwrap[data-l="m:${c.company}"]`);
-      if (wrap === null) {
-        continue;
-      }
-      const html = block_html(c);
-      if (blocks_drawn.get(c.company) === html) {
-        continue;
-      }
+    const draw_one = (id: string, html: string) => {
+      if (only !== undefined && id !== only) return;
+      const wrap = form.querySelector<HTMLElement>(`.mwrap[data-l="m:${CSS.escape(id)}"]`);
+      if (wrap === null) return;
+      if (blocks_drawn.get(id) === html) return;
       let restore: string | null = null;
       if (focus === undefined && active !== null && wrap.contains(active)) {
         const l = active.dataset.l;
         const j = active.dataset.j;
-        if (active.classList.contains("madd") && l) {
-          restore = `.madd[data-l="${CSS.escape(l)}"]`;
-        } else if (active.classList.contains("out") && l && j !== undefined) {
-          restore = `.out[data-l="${CSS.escape(l)}"][data-j="${CSS.escape(j)}"]`;
-        } else if (active.classList.contains("grip") && l && j !== undefined) {
-          restore = `.grip[data-l="${CSS.escape(l)}"][data-j="${CSS.escape(j)}"]`;
-        }
+        if (active.classList.contains("madd") && l) restore = `.madd[data-l="${CSS.escape(l)}"]`;
+        else if (active.classList.contains("out") && l && j !== undefined) restore = `.out[data-l="${CSS.escape(l)}"][data-j="${CSS.escape(j)}"]`;
+        else if (active.classList.contains("grip") && l && j !== undefined) restore = `.grip[data-l="${CSS.escape(l)}"][data-j="${CSS.escape(j)}"]`;
       }
-      blocks_drawn.set(c.company, html);
+      blocks_drawn.set(id, html);
       wrap.innerHTML = html;
       if (restore !== null && active !== null && !active.isConnected) {
         (wrap.querySelector<HTMLElement>(restore) ?? wrap.querySelector<HTMLElement>(".madd"))?.focus();
       }
+    };
+    const sub_locked = row("models")?.from === "env";
+    for (const s of Html.SUBS) {
+      const items = (sub_blocks.get(s.provider) ?? []).map((m) => ({ value: m, text: m, off: sub_off(s.provider, m) }));
+      draw_one(s.provider, Html.mlist_html("m:" + s.provider, items, sub_locked));
+    }
+    for (const p of page.api_providers) {
+      const items = p.models.map((m) => ({ value: m, text: m, off: api_model_why(p, m) }));
+      draw_one(p.id, Html.mlist_html("m:" + p.id, items, false));
     }
     (focus === undefined ? null : form.querySelector<HTMLElement>(focus))?.focus();
   };
+
+  const rebuild_api_cards = () => {
+    const cards = form.querySelector<HTMLElement>(".providers-cards");
+    if (cards === null) return;
+    cards.querySelectorAll(".api-block").forEach((el) => el.remove());
+    const tmp = document.createElement("div");
+    tmp.innerHTML = page.api_providers.map((p) => Html.api_provider_html(p)).join("");
+    while (tmp.firstChild !== null) {
+      cards.append(tmp.firstChild);
+    }
+    for (const p of page.api_providers) {
+      blocks_drawn.delete(p.id);
+    }
+    const sel = form.querySelector<HTMLSelectElement>(`select[name="voice_provider"]`);
+    if (sel !== null) {
+      const cur = row("voice_provider")?.value || selected_voice_provider()?.id || "";
+      sel.innerHTML = Html.voice_provider_options_html(page.api_providers, cur);
+      sel.disabled = row("voice_provider")?.from === "env" || page.api_providers.length === 0;
+    }
+    blocks_draw();
+    profs_draw();
+    warning();
+  };
+
   let chain = Promise.resolve();
   let conflict = 0;
   const dirty = new Set<string>();
@@ -4602,20 +4705,38 @@ function settings_draw(page: Page, seq: number): void {
     const el = where?.querySelector(":scope > .err");
     if (el) el.textContent = why;
   };
-  const sync = (previous: Page, skip_key = "") => {
-    if (!dirty.has("thinking")) {
-      const box = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
-      if (box !== null) box.checked = row("thinking")?.value === "on";
-    }
-    for (const k of ["zdr", "voice_zdr"] as const) {
-      if (!dirty.has(k)) {
-        const box = form.querySelector<HTMLInputElement>(`input[name="${k}"]`);
-        if (box !== null) box.checked = row(k)?.value !== "off";
+  const preserve_lists = (previous: Page, next: Page) => {
+    for (const [id, list] of Object.entries(previous.lists.api)) {
+      if ((next.lists.api[id] === undefined || next.lists.api[id] === null) && list !== null && next.api_providers.some((p) => p.id === id)) {
+        next.lists.api[id] = list;
       }
     }
-    if (!dirty.has("vendors")) {
-      const on = Html.list(row("vendors")?.value ?? "");
-      for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="vendors"]`)) b.checked = on.includes(b.value);
+    for (const [id, list] of Object.entries(previous.lists.stt)) {
+      if ((next.lists.stt[id] === undefined || next.lists.stt[id] === null) && list !== null && next.api_providers.some((p) => p.id === id)) {
+        next.lists.stt[id] = list;
+      }
+    }
+  };
+  const sync = (previous: Page, skip_key = "") => {
+    if (!dirty.has("thinking")) {
+      const box_el = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
+      if (box_el !== null) box_el.checked = row("thinking")?.value === "on";
+    }
+    if (!dirty.has("voice_zdr")) {
+      const box_el = form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`);
+      if (box_el !== null) box_el.checked = row("voice_zdr")?.value !== "off";
+    }
+    if (!dirty.has("providers")) {
+      const on = Html.list(row("providers")?.value ?? "");
+      for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="providers"]`)) b.checked = on.includes(b.value);
+    }
+    if (!dirty.has("voice_provider")) {
+      const sel = form.querySelector<HTMLSelectElement>(`select[name="voice_provider"]`);
+      const r = row("voice_provider");
+      if (sel !== null && r !== undefined) {
+        sel.innerHTML = Html.voice_provider_options_html(page.api_providers, r.value || selected_voice_provider()?.id || "");
+        sel.disabled = r.from === "env" || page.api_providers.length === 0;
+      }
     }
     for (const k of ["compactor", "voice"] as const) {
       const input = field(k);
@@ -4626,23 +4747,20 @@ function settings_draw(page: Page, seq: number): void {
         if (from !== null) from.outerHTML = Html.from_html(r);
       }
     }
-    for (const k of page.keys) {
-      if (!dirty.has("key." + k.name)) {
-        const from = section_of("key." + k.name)?.querySelector(".from");
-        if (from) from.outerHTML = Html.key_from(k);
-      }
-    }
     if (previous.usable.join() !== page.usable.join()) {
-      for (const c of Html.COMPANIES) {
-        const el = form.querySelector<HTMLElement>(`[data-sign-in="${c.vendor}"]`);
-        if (el !== null) el.innerHTML = Html.sign_in_html(c.vendor, page.usable.includes(c.vendor));
+      for (const s of Html.SUBS) {
+        const el = form.querySelector<HTMLElement>(`[data-sign-in="${s.provider}"]`);
+        if (el !== null) el.innerHTML = Html.sign_in_html(s.provider, page.usable.includes(s.provider));
       }
     }
-    const now = blocks_of();
-    const models_changed = [...now].some(([c, models]) => models.join() !== (blocks.get(c) ?? []).join());
-    const zdr_changed = previous.settings.find((r) => r.key === "zdr")?.value !== row("zdr")?.value;
-    if (!dirty.has("models") && (models_changed || zdr_changed)) {
-      for (const [c, models] of now) blocks.set(c, models);
+    const apis_changed = JSON.stringify(previous.api_providers) !== JSON.stringify(page.api_providers);
+    if (apis_changed) {
+      rebuild_api_cards();
+    }
+    const now = sub_blocks_of();
+    const models_changed = [...now].some(([c, models]) => models.join() !== (sub_blocks.get(c) ?? []).join());
+    if (!dirty.has("models") && models_changed) {
+      for (const [c, models] of now) sub_blocks.set(c, models);
       blocks_draw();
     }
     if (skip_key !== "profiles" && !dirty.has("profiles")) {
@@ -4650,31 +4768,29 @@ function settings_draw(page: Page, seq: number): void {
       if (profs_changed) {
         profs.splice(0, profs.length, ...profs_of(page.profiles));
       }
-      const vendors_changed = previous.settings.find((r) => r.key === "vendors")?.value !== row("vendors")?.value;
-      if (profs_changed || models_changed || zdr_changed || vendors_changed) {
+      const provs_changed = previous.settings.find((r) => r.key === "providers")?.value !== row("providers")?.value;
+      if (profs_changed || models_changed || provs_changed || apis_changed) {
         profs_draw();
       }
     }
     warning();
   };
   const revert = (key: string) => {
-    if (key === "vendors") {
-      const on = Html.list(row("vendors")?.value ?? "");
-      for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="vendors"]`)) b.checked = on.includes(b.value);
-      if (!dirty.has("profiles")) profs_draw();
-    } else if (key === "zdr") {
-      const box = form.querySelector<HTMLInputElement>(`input[name="zdr"]`);
-      if (box !== null) box.checked = row("zdr")?.value !== "off";
-      blocks_draw();
+    if (key === "providers") {
+      const on = Html.list(row("providers")?.value ?? "");
+      for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="providers"]`)) b.checked = on.includes(b.value);
       if (!dirty.has("profiles")) profs_draw();
     } else if (key === "voice_zdr") {
-      const box = form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`);
-      if (box !== null) box.checked = row("voice_zdr")?.value !== "off";
+      const box_el = form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`);
+      if (box_el !== null) box_el.checked = row("voice_zdr")?.value !== "off";
+    } else if (key === "voice_provider") {
+      const sel = form.querySelector<HTMLSelectElement>(`select[name="voice_provider"]`);
+      if (sel !== null) sel.value = row("voice_provider")?.value || selected_voice_provider()?.id || "";
     } else if (key === "thinking") {
-      const box = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
-      if (box !== null) box.checked = row("thinking")?.value === "on";
+      const box_el = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
+      if (box_el !== null) box_el.checked = row("thinking")?.value === "on";
     } else if (key === "models") {
-      for (const [c, models] of blocks_of()) blocks.set(c, models);
+      for (const [c, models] of sub_blocks_of()) sub_blocks.set(c, models);
       blocks_draw();
       if (!dirty.has("profiles")) profs_draw();
     } else if (key === "profiles") {
@@ -4686,6 +4802,13 @@ function settings_draw(page: Page, seq: number): void {
     }
     warning();
   };
+  const apply_page = (next: Page, skip_key = "") => {
+    const previous = page;
+    preserve_lists(previous, next);
+    page = next;
+    remember_profiles();
+    sync(previous, skip_key);
+  };
   const save = (key: string, value: string | null | ProfSave[], area?: HTMLElement) => {
     const at = conflict;
     dirty.add(key);
@@ -4695,7 +4818,6 @@ function settings_draw(page: Page, seq: number): void {
     for (const el of form.querySelectorAll(".err")) el.textContent = "";
     chain = chain.then(async () => {
       if (at !== conflict || revisions.get(key) !== rev) return;
-      const secret = key.startsWith("key.");
       let body: object;
       if (Array.isArray(value)) {
         body = {
@@ -4705,9 +4827,8 @@ function settings_draw(page: Page, seq: number): void {
           }),
         };
       } else {
-        body = secret ? { keys: { [key.slice(4)]: value } } : { set: { [key]: value } };
+        body = { set: { [key]: value } };
       }
-      const or_at = or_gen;
       RENEW.saving++;
       const out = await View.post("/api/settings", { version: page.version, ...body }).finally(() => RENEW.saving--);
       if (!out.ok) {
@@ -4722,16 +4843,10 @@ function settings_draw(page: Page, seq: number): void {
             }
           }
           if (!dirty.size) RENEW.dirty.delete(form);
-          const or_refetch = or_gen;
           const fresh = await fetch("/api/settings").then((r) => (r.ok ? r.json() as Promise<Page> : null)).catch(() => null);
           if (!active_page()) return;
           if (fresh !== null) {
-            const previous = page;
-            page = fresh;
-            if (or_gen > or_refetch || (page.lists.router === null && previous.lists.router !== null)) page.lists.router = previous.lists.router;
-            if (or_gen > or_refetch || (page.lists.stt === null && previous.lists.stt !== null)) page.lists.stt = previous.lists.stt;
-            if (or_gen > or_refetch) refresh_default_compactor();
-            sync(previous);
+            apply_page(fresh);
           }
           for (const k of stale) {
             if (!dirty.has(k)) revert(k);
@@ -4755,17 +4870,16 @@ function settings_draw(page: Page, seq: number): void {
         }
         return;
       }
+      const next = out as Page;
       const previous = page;
-      page = out as Page;
-      if (or_gen > or_at || (page.lists.router === null && previous.lists.router !== null)) page.lists.router = previous.lists.router;
-      if (or_gen > or_at || (page.lists.stt === null && previous.lists.stt !== null)) page.lists.stt = previous.lists.stt;
-      if (or_gen > or_at) refresh_default_compactor();
+      preserve_lists(previous, next);
+      page = next;
       remember_profiles();
       if (Array.isArray(value)) {
         for (const p of value) {
           if (p.ref.id === "") {
-            const saved = page.profiles.find((s) => s.name === p.name);
-            if (saved !== undefined) p.ref.id = saved.id;
+            const saved_p = page.profiles.find((s) => s.name === p.name);
+            if (saved_p !== undefined) p.ref.id = saved_p.id;
           }
         }
       }
@@ -4778,19 +4892,11 @@ function settings_draw(page: Page, seq: number): void {
       if (revisions.get(key) === rev) {
         const section = area ?? section_of(key);
         const from = section?.querySelector(".from");
-        const k = page.keys.find((k) => "key." + k.name === key);
         const r = row(key);
-        if (k && secret) {
-          const input = field(key);
-          if (input && input.value.trim() === value) input.value = "";
-          if (from) from.outerHTML = Html.key_from(k);
-        } else if (from && r && section?.dataset.key === key) {
+        if (from && r && section?.dataset.key === key) {
           from.outerHTML = Html.from_html(r);
         }
       }
-      // what this save changed besides itself, a default that follows the
-      // sign-ins and keys or a compactor repaired (Config.ts config_repair), as
-      // the server has it now
       sync(previous, key);
     }).catch((e: unknown) => {
       if (revisions.get(key) === rev) {
@@ -4805,6 +4911,168 @@ function settings_draw(page: Page, seq: number): void {
       }
     });
   };
+  const update_api_provider = (id: string, patch: Record<string, unknown>, focus?: string) => {
+    const card = form.querySelector<HTMLElement>(`.api-block[data-provider="${CSS.escape(id)}"]`);
+    const err_el = card?.querySelector(":scope > .err");
+    if (err_el) err_el.textContent = "";
+    chain = chain.then(async () => {
+      RENEW.saving++;
+      const r = await fetch("/api/providers/" + encodeURIComponent(id), {
+        method  : "PUT",
+        headers : { "content-type": "application/json" },
+        body    : JSON.stringify(patch),
+      }).finally(() => RENEW.saving--);
+      if (r.status === 401) {
+        signed_out();
+        return;
+      }
+      const out = (await r.json().catch(() => ({}))) as { error?: string; page?: Page };
+      if (!active_page()) return;
+      if (!r.ok) {
+        if (err_el) err_el.textContent = out.error ?? "Could not save provider.";
+        rebuild_api_cards();
+        return;
+      }
+      if (out.page !== undefined) {
+        apply_page(out.page);
+      }
+      if (focus !== undefined) {
+        form.querySelector<HTMLElement>(focus)?.focus();
+      }
+    }).catch((e: unknown) => {
+      if (!active_page()) return;
+      if (err_el) err_el.textContent = err_why(e);
+      rebuild_api_cards();
+    });
+  };
+
+  const open_provider_modal = (editing: ApiProviderView | null) => {
+    let test_seq = 0;
+    let test_ac: AbortController | null = null;
+    const cancel_test = () => {
+      test_seq++;
+      test_ac?.abort();
+      test_ac = null;
+    };
+    let saved_res: { provider?: ApiProviderView; page?: Page } | null = null;
+    open_form_dialog(Html.provider_dialog_html(editing), async (f) => {
+      cancel_test();
+      const name = find(f, "#prov-name", HTMLInputElement).value.trim();
+      const url = find(f, "#prov-url", HTMLInputElement).value.trim();
+      const key_in = f.querySelector<HTMLInputElement>("#prov-key");
+      const key = key_in?.value.trim() ?? "";
+      const clear_key = f.querySelector<HTMLInputElement>("#prov-clear-key")?.checked === true;
+      const body: Record<string, unknown> = { name, url };
+      if (clear_key) {
+        body.clear_key = true;
+      } else if (key !== "") {
+        body.key = key;
+      }
+      const path = editing === null ? "/api/providers" : "/api/providers/" + encodeURIComponent(editing.id);
+      const r = await fetch(path, {
+        method  : editing === null ? "POST" : "PUT",
+        headers : { "content-type": "application/json" },
+        body    : JSON.stringify(body),
+      }).catch(() => null);
+      if (r === null) {
+        return { ok: false, error: "Could not reach Ki server." };
+      }
+      if (r.status === 401) {
+        return { ok: false, error: "", signed_out: true };
+      }
+      const out = (await r.json().catch(() => ({}))) as { error?: string; provider?: ApiProviderView; page?: Page };
+      if (!r.ok) {
+        return { ok: false, error: out.error ?? "Could not save provider." };
+      }
+      saved_res = out;
+      return { ok: true };
+    }, () => {
+      if (active_page() && saved_res?.page !== undefined) {
+        if (saved_res.provider !== undefined) {
+          provider_errs.delete(saved_res.provider.id);
+        }
+        apply_page(saved_res.page);
+        if (saved_res.provider !== undefined) {
+          void fetch_provider_models(saved_res.provider.id);
+        }
+      }
+    }, (dlg, f) => {
+      const test_btn = find(f, ".test-prov", HTMLButtonElement);
+      const note = find(f, ".test-note", HTMLElement);
+      const url_in = find(f, "#prov-url", HTMLInputElement);
+      const key_in = f.querySelector<HTMLInputElement>("#prov-key");
+      const clear_in = f.querySelector<HTMLInputElement>("#prov-clear-key");
+      const clear_note = () => {
+        cancel_test();
+        note.textContent = "";
+        note.classList.remove("fail");
+        test_btn.disabled = false;
+      };
+      url_in.addEventListener("input", clear_note);
+      key_in?.addEventListener("input", () => {
+        if (clear_in !== null && key_in.value.trim() !== "") clear_in.checked = false;
+        clear_note();
+      });
+      clear_in?.addEventListener("change", () => {
+        if (clear_in.checked && key_in !== null) key_in.value = "";
+        clear_note();
+      });
+      test_btn.onclick = async () => {
+        const url = url_in.value.trim();
+        const key = clear_in?.checked ? "" : (key_in?.value.trim() ?? "");
+        if (url === "") {
+          note.textContent = "Enter a base URL first.";
+          note.classList.add("fail");
+          return;
+        }
+        cancel_test();
+        const my_seq = test_seq;
+        const ac = new AbortController();
+        test_ac = ac;
+        test_btn.disabled = true;
+        note.textContent = "Testing connection…";
+        note.classList.remove("fail");
+        try {
+          const payload: Record<string, unknown> = { url };
+          if (key !== "") payload.key = key;
+          if (editing !== null && !clear_in?.checked) payload.id = editing.id;
+          const r = await fetch("/api/providers/test", {
+            method  : "POST",
+            headers : { "content-type": "application/json" },
+            body    : JSON.stringify(payload),
+            signal  : ac.signal,
+          });
+          if (my_seq !== test_seq || !dlg.open) return;
+          if (r.status === 401) {
+            dlg.close();
+            signed_out();
+            return;
+          }
+          const out = (await r.json().catch(() => ({}))) as { ok?: boolean; count?: number; error?: string };
+          if (my_seq !== test_seq || !dlg.open) return;
+          if (out.ok === true) {
+            const n = out.count ?? 0;
+            note.textContent = "Connected — " + n + (n === 1 ? " model" : " models") + " available.";
+            note.classList.remove("fail");
+          } else {
+            note.textContent = out.error ?? "Connection test failed.";
+            note.classList.add("fail");
+          }
+        } catch (e) {
+          if (ac.signal.aborted || my_seq !== test_seq || !dlg.open) return;
+          note.textContent = "Could not test connection (" + err_why(e) + ").";
+          note.classList.add("fail");
+        } finally {
+          if (my_seq === test_seq && dlg.open) {
+            test_ac = null;
+            test_btn.disabled = false;
+          }
+        }
+      };
+      return cancel_test;
+    });
+  };
+
   const save_profiles = () => {
     const all = profs.map((p) => p.name.trim()).filter((name) => name !== "");
     const twice = new Set(all).size !== all.length;
@@ -4818,50 +5086,112 @@ function settings_draw(page: Page, seq: number): void {
     }
     save("profiles", profs.map((p) => ({ ref: p, id: p.id, name: p.name.trim(), list: [...p.list] })));
   };
+
   form.onsubmit = (ev) => ev.preventDefault();
   form.onchange = (ev) => {
-    const input = ev.target;
-    if (!(input instanceof HTMLInputElement)) return;
-    if (input.classList.contains("pname")) {
+    const target = ev.target;
+    if (target instanceof HTMLSelectElement && target.name === "voice_provider") {
+      save("voice_provider", target.value, target.closest<HTMLElement>(".set") ?? undefined);
+      const vp = api_of(target.value);
+      if (vp !== undefined && vp.openrouter) {
+        void fetch_provider_models(vp.id);
+      }
+      warning();
+      return;
+    }
+    if (!(target instanceof HTMLInputElement)) return;
+    if (target.classList.contains("voice-text")) {
+      const hidden = field("voice");
+      if (hidden !== null) {
+        hidden.value = target.value.trim();
+        save("voice", hidden.value, target.closest<HTMLElement>(".set") ?? undefined);
+        warning();
+      }
+      return;
+    }
+    if (target.classList.contains("prov-on")) {
+      const id = target.dataset.p ?? "";
+      const p = api_of(id);
+      if (p !== undefined) {
+        p.enabled = target.checked;
+        update_api_provider(id, { enabled: target.checked });
+        profs_draw();
+        warning();
+      }
+      return;
+    }
+    if (target.classList.contains("prov-zdr")) {
+      const id = target.dataset.p ?? "";
+      const p = api_of(id);
+      if (p !== undefined) {
+        p.zdr = target.checked;
+        update_api_provider(id, { zdr: target.checked });
+        blocks_draw(undefined, id);
+        profs_draw();
+        warning();
+      }
+      return;
+    }
+    if (target.classList.contains("pname")) {
       save_profiles();
       ones_draw();
       return;
     }
-    if (input.type === "radio") {
-      const [key = "", part] = input.name.split(".");
+    if (target.type === "radio") {
+      const [key = "", part] = target.name.split(".");
       const value = must(field(key), "pick");
-      const parts = value.value.split(":");
-      if ((VENDORS as string[]).includes(parts[0] ?? "")) {
-        parts[part === "effort" ? 2 : 3] = input.value;
+      const conf = configured_map();
+      const first_colon = value.value.indexOf(":");
+      const head = first_colon < 0 ? value.value : value.value.slice(0, first_colon);
+      let next_val: string;
+      if (conf.has(head)) {
+        const parsed = Pick.parse(value.value, conf.get(head));
+        if (parsed !== null) {
+          const effort = part === "effort" ? target.value : (parsed.effort ?? "");
+          const speed = part === "speed" ? target.value : (parsed.speed ?? "slow");
+          next_val = [parsed.provider, parsed.model, effort, speed].join(":");
+        } else {
+          next_val = value.value;
+        }
       } else {
         const [cur] = one_of(key, value.value);
-        const effort = part === "effort" ? input.value : cur?.effort ?? "";
-        const speed = part === "speed" ? input.value : cur?.speed ?? "slow";
-        parts.splice(1, parts.length - 1, effort, speed);
+        const effort = part === "effort" ? target.value : cur?.effort ?? "";
+        const speed = part === "speed" ? target.value : cur?.speed ?? "slow";
+        next_val = [head, effort, speed].join(":");
       }
-      value.value = Html.pick_mend(parts, catalog(), listed("models"), avail_profiles());
+      value.value = Html.pick_mend(next_val, catalog(), enabled_providers(), avail_profiles(), conf);
       save(key, value.value);
       ones_draw();
       return;
     }
-    const key = input.name;
-    if (!key || (key.startsWith("key.") && !input.value.trim())) return;
-    save(key, key === "vendors" ? listed(key).join(",") : input.type === "checkbox" ? input.checked ? "on" : "off" : input.value.trim(), input.closest<HTMLElement>(".set") ?? undefined);
-    if (key === "zdr") blocks_draw();
-    if (key === "vendors" || key === "zdr") profs_draw();
+    const key = target.name;
+    if (!key) return;
+    save(key, key === "providers" ? sub_on().join(",") : target.type === "checkbox" ? target.checked ? "on" : "off" : target.value.trim(), target.closest<HTMLElement>(".set") ?? undefined);
+    if (key === "providers") profs_draw();
     warning();
   };
+
   let profs_stale = false;
   const profs_draw = (focus?: string) => {
     profs_stale = false;
     if (box !== null) {
       const cat = catalog();
-      const on = listed("vendors");
+      const on = enabled_providers();
+      const conf = configured_map();
       box.innerHTML = Html.profiles_html(profs.map((p) => {
         const items = p.list.map((m) => {
-          const [vendor = "", label = m, ...rest] = m.split(":");
-          const why = entry_why(m, cat, on);
-          return { value: m, text: label, small: [...rest, vendor].join(" · "), off: why === undefined ? undefined : why.startsWith("Not offered") ? why.replace(/\.$/, "") : "Not offered: " + why.replace(/\.$/, "") };
+          const i = m.indexOf(":");
+          const head = i < 0 ? "" : m.slice(0, i).trim();
+          const parsed = Pick.parse(m, conf.get(head));
+          const label = parsed?.model ?? m;
+          const rest = [parsed?.effort, parsed?.speed].filter((x): x is string => x !== undefined && x !== "");
+          const why = entry_why(m, cat, on, conf);
+          return {
+            value : m,
+            text  : label,
+            small : [...rest, parsed ? provider_title(parsed.provider) : ""].filter((x) => x !== "").join(" · "),
+            off   : why === undefined ? undefined : why.startsWith("Not offered") ? why.replace(/\.$/, "") : "Not offered: " + why.replace(/\.$/, ""),
+          };
         });
         const warn = items.length > 0 && items.every((m) => m.off !== undefined) ? "No available models." : "";
         return { name: p.name, items, warn };
@@ -4870,38 +5200,88 @@ function settings_draw(page: Page, seq: number): void {
     }
   };
   box?.addEventListener("focusout", (ev) => {
-    if (!profs_stale || !active_page()) {
-      return;
-    }
+    if (!profs_stale || !active_page()) return;
     const next = ev.relatedTarget;
-    if (next instanceof Node && box.contains(next)) {
-      return;
-    }
+    if (next instanceof Node && box.contains(next)) return;
     profs_draw();
   });
-  // a list changed, a block's or a profile's: drawn again, saved
+
   const changed = (key: string, focus: string) => {
-    const err = form.querySelector(key.startsWith("m:") ? `.block[data-company="${key.slice(2)}"] > .err` : ".profiles .err");
-    if (err !== null) {
-      err.textContent = "";
-    }
     if (key.startsWith("m:")) {
-      save("models", listed("models").join(","), form.querySelector<HTMLElement>(`.block[data-company="${key.slice(2)}"]`) ?? undefined);
-      blocks_draw(focus);
-      profs_draw();
+      const id = key.slice(2);
+      const err = form.querySelector(`.block[data-provider="${CSS.escape(id)}"] > .err`);
+      if (err !== null) err.textContent = "";
+      if (is_sub(id)) {
+        save("models", sub_models().join(","), form.querySelector<HTMLElement>(`.sub-block[data-provider="${CSS.escape(id)}"]`) ?? undefined);
+        blocks_draw(focus, id);
+        profs_draw();
+      } else {
+        const ap = api_of(id);
+        if (ap !== undefined) {
+          blocks_draw(focus, id);
+          profs_draw();
+          update_api_provider(id, { models: ap.models }, focus);
+        }
+      }
     } else {
+      const err = form.querySelector(".profiles .err");
+      if (err !== null) err.textContent = "";
       save_profiles();
       profs_draw(focus);
     }
     warning();
     RENEW.dirty.add(form);
   };
-  const list_of = (key: string): string[] => (key.startsWith("m:") ? blocks.get(key.slice(2) as Company) ?? [] : profs[Number(key.slice(2))]?.list ?? []);
+  const list_of = (key: string): string[] => {
+    if (key.startsWith("m:")) {
+      const id = key.slice(2);
+      return is_sub(id) ? (sub_blocks.get(id) ?? []) : (api_of(id)?.models ?? []);
+    }
+    return profs[Number(key.slice(2))]?.list ?? [];
+  };
   const at = (key: string, j: number) => `[data-l="${CSS.escape(key)}"]` + (j < 0 ? "" : `[data-j="${j}"]`);
+
   form.onclick = (ev) => {
     const b = (ev.target as HTMLElement).closest<HTMLButtonElement>("button");
     const [i, j, key] = [Number(b?.dataset.i), Number(b?.dataset.j), b?.dataset.l ?? ""];
-    if (b?.classList.contains("madd")) {
+    if (b?.classList.contains("prov-add")) {
+      open_provider_modal(null);
+    } else if (b?.classList.contains("prov-edit")) {
+      const ap = api_of(b.dataset.p ?? "");
+      if (ap !== undefined) open_provider_modal(ap);
+    } else if (b?.classList.contains("prov-del")) {
+      const id = b.dataset.p ?? "";
+      if (id === "" || deleting_providers.has(id)) return;
+      deleting_providers.add(id);
+      b.disabled = true;
+      void fetch("/api/providers/" + encodeURIComponent(id), { method: "DELETE" })
+        .then(async (r) => {
+          if (r.status === 401) {
+            signed_out();
+            return;
+          }
+          const out = (await r.json().catch(() => ({}))) as { error?: string; page?: Page };
+          if (!active_page()) return;
+          if (!r.ok) {
+            const card = form.querySelector<HTMLElement>(`.api-block[data-provider="${CSS.escape(id)}"]`);
+            const err_el = card?.querySelector(":scope > .err");
+            if (err_el) err_el.textContent = out.error ?? "Could not delete provider.";
+            return;
+          }
+          provider_errs.delete(id);
+          if (out.page !== undefined) apply_page(out.page);
+        })
+        .catch((e: unknown) => {
+          if (!active_page()) return;
+          const card = form.querySelector<HTMLElement>(`.api-block[data-provider="${CSS.escape(id)}"]`);
+          const err_el = card?.querySelector(":scope > .err");
+          if (err_el) err_el.textContent = err_why(e);
+        })
+        .finally(() => {
+          deleting_providers.delete(id);
+          if (b.isConnected) b.disabled = false;
+        });
+    } else if (b?.classList.contains("madd")) {
       choose(key);
     } else if (b?.classList.contains("one-pick")) {
       choose_one(b.dataset.one ?? "");
@@ -4916,58 +5296,56 @@ function settings_draw(page: Page, seq: number): void {
       changed(key, ".madd" + at(key, -1));
     } else if (b?.classList.contains("reset")) {
       const el = must(b.closest<HTMLElement>(".set"), "the reset's setting");
-      const key = el.dataset.key ?? "";
-      must(field(key), "the reset's field").value = row(key)?.def ?? "";
-      save(key, null, el);
+      const k = el.dataset.key ?? "";
+      const f = field(k);
+      if (f !== null) f.value = row(k)?.def ?? "";
+      save(k, null, el);
       warning();
     }
   };
-  type OrResult = { ok: true; router: Listed[]; stt: Stt[] } | { ok: false; error: string };
-  let or_gen = 0;
-  let or_flight: Promise<OrResult> | null = null;
+
+  type ProvResult = { ok: true; models: Listed[]; stt?: Stt[]; openrouter: boolean } | { ok: false; error: string };
+  const prov_flights = new Map<string, Promise<ProvResult>>();
   const default_compactor = (): string => {
-    const offered = listed("vendors") as Vendor[];
+    const offered = enabled_providers();
     const cat = catalog();
-    const order = [...page.usable, ...VENDORS.filter((v) => !page.usable.includes(v))].filter((v) => offered.includes(v));
-    const vendor = order.find((v) => (cat[v] ?? []).length > 0);
-    const model = vendor === undefined ? undefined : cat[vendor]?.[0];
-    return vendor === undefined || model === undefined ? (row("compactor")?.def ?? "") : [vendor, model.label, model.effort, "slow"].join(":");
+    const order = [...page.usable, ...offered.filter((v) => !page.usable.includes(v))].filter((v) => offered.includes(v));
+    const provider = order.find((v) => (cat[v] ?? []).length > 0);
+    const model = provider === undefined ? undefined : cat[provider]?.[0];
+    return provider === undefined || model === undefined ? (row("compactor")?.def ?? "") : [provider, model.label, model.effort, "slow"].join(":");
   };
   const refresh_default_compactor = () => {
     const comp_row = row("compactor");
-    if (comp_row === undefined) {
-      return;
-    }
+    if (comp_row === undefined) return;
     const next_def = default_compactor();
     if (next_def !== "") {
       comp_row.def = next_def;
       if (comp_row.from === "default" && !dirty.has("compactor")) {
         comp_row.value = next_def;
         const comp_input = field("compactor");
-        if (comp_input !== null) {
-          comp_input.value = next_def;
-        }
+        if (comp_input !== null) comp_input.value = next_def;
       }
     }
   };
-  const fetch_openrouter = (): Promise<OrResult> => {
-    if (or_flight !== null) {
-      return or_flight;
-    }
-    or_flight = (async (): Promise<OrResult> => {
-      const r = await fetch("/api/openrouter", { signal: AbortSignal.timeout(25_000) }).catch(() => null);
+  const fetch_provider_models = (id: string): Promise<ProvResult> => {
+    const existing = prov_flights.get(id);
+    if (existing !== undefined) return existing;
+    const run = (async (): Promise<ProvResult> => {
+      const r = await fetch("/api/providers/" + encodeURIComponent(id) + "/models", { signal: AbortSignal.timeout(25_000) }).catch(() => null);
       if (r?.status === 401) {
         signed_out();
         return { ok: false, error: "Signed out." };
       }
-      const out = r === null ? null : ((await r.json().catch(() => null)) as { router?: Listed[]; stt?: Stt[]; error?: string } | null);
-      if (r?.ok && Array.isArray(out?.router) && Array.isArray(out?.stt)) {
+      const out = r === null ? null : ((await r.json().catch(() => null)) as { models?: Listed[]; stt?: Stt[]; openrouter?: boolean; error?: string } | null);
+      if (r?.ok && Array.isArray(out?.models)) {
         if (active_page()) {
-          page.lists.router = out.router;
-          page.lists.stt = out.stt;
-          or_gen++;
+          page.lists.api[id] = out.models;
+          if (Array.isArray(out.stt)) {
+            page.lists.stt[id] = out.stt;
+          }
+          provider_errs.delete(id);
           refresh_default_compactor();
-          blocks_draw(undefined, "openrouter");
+          blocks_draw(undefined, id);
           if (box !== null && box.contains(document.activeElement)) {
             profs_stale = true;
           } else {
@@ -4975,19 +5353,24 @@ function settings_draw(page: Page, seq: number): void {
           }
           warning();
         }
-        return { ok: true, router: out.router, stt: out.stt };
+        return { ok: true, models: out.models, stt: out.stt, openrouter: out.openrouter === true };
       }
-      return { ok: false, error: out?.error ?? "Could not load OpenRouter models." };
+      const msg = out?.error ?? "Could not load models.";
+      if (active_page()) {
+        provider_errs.set(id, msg);
+        warning();
+      }
+      return { ok: false, error: msg };
     })().finally(() => {
-      or_flight = null;
+      prov_flights.delete(id);
     });
-    return or_flight;
+    prov_flights.set(id, run);
+    return run;
   };
 
   type Item = { value: string; text: string; small?: string; taken?: string };
   type ModalSource = Item[] | (() => Promise<{ ok: true; items: Item[] } | { ok: false; error: string }>);
-  // the modal that picks a model: for a list, or for a one-model setting
-  const modal = (title: string, source: ModalSource, empty: string, done: (value: string) => void) => {
+  const modal = (title: string, source: ModalSource, empty: string, done: (value: string) => void, allow_manual = false, taken_set?: Set<string>) => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const fallback_sel = opener?.classList.contains("madd") && opener.dataset.l
       ? `.madd[data-l="${CSS.escape(opener.dataset.l)}"]`
@@ -4998,39 +5381,55 @@ function settings_draw(page: Page, seq: number): void {
     const dialog = document.createElement("dialog");
     dialog.className = "models-dialog";
     dialog.setAttribute("aria-labelledby", "add-title");
-    dialog.innerHTML = `<div class="bar"><h2 id="add-title">${Html.esc(title)}</h2><button class="chip" autofocus>Close</button></div><input type="search" placeholder="Filter models" aria-label="Filter models" enterkeyhint="done"><div class="model-results"></div>`;
+    const ph = allow_manual ? "Search or enter model ID" : "Filter models";
+    dialog.innerHTML = `<div class="bar"><h2 id="add-title">${Html.esc(title)}</h2><button class="chip" autofocus>Close</button></div><input type="search" placeholder="${ph}" aria-label="${ph}" enterkeyhint="done"><div class="model-results"></div>`;
     form.after(dialog);
     const search = find(dialog, "input", HTMLInputElement);
     const choices = find(dialog, ".model-results", HTMLElement);
     let items: Item[] = Array.isArray(source) ? source : [];
     let state: "ready" | "loading" | "error" = Array.isArray(source) ? "ready" : "loading";
     let err_text = "";
+    const manual_btn = (): string => {
+      if (!allow_manual) return "";
+      const raw = search.value.trim();
+      if (raw === "" || (taken_set?.has(raw) ?? false)) return "";
+      if (items.some((m) => m.value === raw)) return "";
+      return `<button type="button" class="manual-add" data-model="${Html.esc(raw)}">Add “${Html.esc(raw)}”</button>`;
+    };
     const show = () => {
       if (state === "loading") {
-        choices.innerHTML = `<p class="muted" role="status" aria-live="polite">Loading models…</p>`;
+        choices.innerHTML = `<p class="muted" role="status" aria-live="polite">Loading models…</p>` + manual_btn();
         return;
       }
       if (state === "error") {
-        choices.innerHTML = `<p class="err" role="alert">${Html.esc(err_text)}</p>`;
+        choices.innerHTML = `<p class="err" role="alert">${Html.esc(err_text)}</p>` + manual_btn();
         return;
       }
       const want = search.value.trim().toLowerCase();
       const match = items.filter((m) => (m.text + " " + (m.small ?? "")).toLowerCase().includes(want));
-      choices.innerHTML = match.map((m) => `<button type="button" data-model="${Html.esc(m.value)}"${m.taken ? " disabled" : ""}>${Html.esc(m.text)}${m.small ? ` <small>${Html.esc(m.small)}</small>` : ""}${m.taken ? " · " + m.taken : ""}</button>`).join("") || `<p>${items.length ? "No matching models." : empty}</p>`;
+      const rows = match.map((m) => `<button type="button" data-model="${Html.esc(m.value)}"${m.taken ? " disabled" : ""}>${Html.esc(m.text)}${m.small ? ` <small>${Html.esc(m.small)}</small>` : ""}${m.taken ? " · " + m.taken : ""}</button>`).join("");
+      const manual = manual_btn();
+      choices.innerHTML = (rows + manual) || `<p>${items.length ? "No matching models." : empty}</p>`;
       choices.scrollTop = 0;
     };
     search.oninput = show;
-    search.onkeydown = (ev) => { if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); search.blur(); } };
+    search.onkeydown = (ev) => {
+      if (ev.key === "Enter" && !ev.isComposing) {
+        ev.preventDefault();
+        if (allow_manual) {
+          const btn = choices.querySelector<HTMLButtonElement>("button.manual-add");
+          if (btn !== null && !btn.disabled) {
+            btn.click();
+            return;
+          }
+        }
+        search.blur();
+      }
+    };
     let backdrop_down = false;
-    dialog.onpointerdown = (ev) => {
-      backdrop_down = outside_dialog(dialog, ev);
-    };
-    dialog.onpointercancel = () => {
-      backdrop_down = false;
-    };
-    dialog.addEventListener("cancel", () => {
-      backdrop_down = false;
-    });
+    dialog.onpointerdown = (ev) => { backdrop_down = outside_dialog(dialog, ev); };
+    dialog.onpointercancel = () => { backdrop_down = false; };
+    dialog.addEventListener("cancel", () => { backdrop_down = false; });
     dialog.onclick = (ev) => {
       const from_backdrop = backdrop_down;
       backdrop_down = false;
@@ -5046,30 +5445,21 @@ function settings_draw(page: Page, seq: number): void {
         }
         return;
       }
-      if (from_backdrop && ev.detail !== 0 && outside_dialog(dialog, ev)) {
-        dialog.close();
-      }
+      if (from_backdrop && ev.detail !== 0 && outside_dialog(dialog, ev)) dialog.close();
     };
     dialog.onclose = () => {
       backdrop_down = false;
       dialog.remove();
-      if (picked || !active_page()) {
-        return;
-      }
-      if (opener !== null && opener.isConnected) {
-        opener.focus();
-      } else if (fallback_sel !== null) {
-        form.querySelector<HTMLElement>(fallback_sel)?.focus();
-      }
+      if (picked || !active_page()) return;
+      if (opener !== null && opener.isConnected) opener.focus();
+      else if (fallback_sel !== null) form.querySelector<HTMLElement>(fallback_sel)?.focus();
     };
     show();
     dialog.showModal();
     if (DESK.matches) search.focus();
     if (!Array.isArray(source)) {
       void source().then((res) => {
-        if (!dialog.open || !active_page()) {
-          return;
-        }
+        if (!dialog.open || !active_page()) return;
         if (res.ok) {
           items = res.items;
           state = "ready";
@@ -5081,56 +5471,105 @@ function settings_draw(page: Page, seq: number): void {
       });
     }
   };
+
   const NONE = "No models available. Check the provider connection or enabled models.";
   const NO_ZDR = "No models available with Zero Data Retention.";
-  const item = (m: string): Item => ({ value: m, text: m.split(":")[1] ?? m, small: m.split(":")[0] });
+  const item = (m: string): Item => {
+    const i = m.indexOf(":");
+    const prov = i < 0 ? "" : m.slice(0, i);
+    const model = i < 0 ? m : m.slice(i + 1);
+    return { value: m, text: model, small: provider_title(prov) };
+  };
   const choose = (key: string) => {
-    const company = Html.COMPANIES.find((c) => "m:" + c.company === key);
     const list = list_of(key);
-    const taken = new Set(company ? list : list.map((m) => m.split(":").slice(0, 2).join(":")));
-    const title = company?.title ?? (profs[Number(key.slice(2))]?.name || "Profile");
-    const source: ModalSource = company?.company === "openrouter"
-      ? async () => {
-          const res = await fetch_openrouter();
-          if (!res.ok) return res;
-          const fresh = res.router
-            .filter((m) => !zdr() || m.zdr === true)
-            .map((m): Item => ({ value: m.label, text: m.label, taken: taken.has(m.label) ? "Added" : "" }));
-          return { ok: true, items: fresh };
+    if (key.startsWith("m:")) {
+      const id = key.slice(2);
+      const taken = new Set(list);
+      if (is_sub(id)) {
+        const sub = Html.SUBS.find((s) => s.provider === id);
+        const items = Pick.known(page.lists, id, false, false).map((m): Item => ({ value: m.label, text: m.label, taken: taken.has(m.label) ? "Added" : "" }));
+        modal("Add model · " + (sub?.title ?? id), items, NONE, (value) => {
+          list.push(value);
+          changed(key, ".madd" + at(key, -1));
+        });
+        return;
+      }
+      const ap = api_of(id);
+      if (ap === undefined) return;
+      const source: ModalSource = async () => {
+        const res = await fetch_provider_models(ap.id);
+        if (!res.ok) return res;
+        const fresh = res.models
+          .filter((m) => !ap.openrouter || ap.zdr === false || m.zdr === true)
+          .map((m): Item => ({ value: m.label, text: m.label, taken: taken.has(m.label) ? "Added" : "" }));
+        return { ok: true, items: fresh };
+      };
+      modal("Add model · " + ap.name, source, ap.openrouter && ap.zdr !== false ? NO_ZDR : NONE, (value) => {
+        if (!list.includes(value)) {
+          list.push(value);
+          changed(key, ".madd" + at(key, -1));
         }
-      : (company ? Pick.known(page.lists, company.company, zdr()).map((m): Item => ({ value: m.label, text: m.label })) : Html.offered(catalog(), listed("vendors"), listed("models")).map(item))
-          .map((m) => ({ ...m, taken: taken.has(m.value) ? "Added" : "" }));
-    modal("Add model · " + title, source, company?.company === "openrouter" && zdr() ? NO_ZDR : NONE, (value) => {
+      }, !ap.openrouter, taken);
+      return;
+    }
+    const conf = configured_map();
+    const taken = new Set(list.map((m) => {
+      const i = m.indexOf(":");
+      const head = i < 0 ? "" : m.slice(0, i).trim();
+      const parsed = Pick.parse(m, conf.get(head));
+      return parsed === null ? m : parsed.provider + ":" + parsed.model;
+    }));
+    const title = profs[Number(key.slice(2))]?.name || "Profile";
+    const items = Html.offered(catalog(), enabled_providers()).map(item).map((m) => ({ ...m, taken: taken.has(m.value) ? "Added" : "" }));
+    modal("Add model · " + title, items, NONE, (value) => {
       list.push(value);
       changed(key, ".madd" + at(key, -1));
     });
   };
   const choose_one = (key: string) => {
     const input = must(field(key), "one");
-    const cur = input.value.split(":");
-    const now = key === "voice" ? input.value : (VENDORS as string[]).includes(cur[0] ?? "") ? cur.slice(0, 2).join(":") : cur[0] ?? "";
+    if (key === "voice") {
+      const vp = selected_voice_provider();
+      if (vp === null || !vp.openrouter) return;
+      const now = input.value;
+      const source: ModalSource = async () => {
+        const res = await fetch_provider_models(vp.id);
+        if (!res.ok) return res;
+        const fresh = (res.stt ?? [])
+          .filter((m) => !voice_zdr() || m.zdr === true)
+          .map((m): Item => ({ value: m.id, text: m.id, taken: m.id === now ? "Chosen" : "" }));
+        return { ok: true, items: fresh };
+      };
+      modal("Choose model · " + (Html.ONE_FOR[key] ?? key), source, voice_zdr() ? NO_ZDR : NONE, (value) => {
+        input.value = value;
+        save(key, input.value, input.closest<HTMLElement>(".set") ?? undefined);
+        ones_draw();
+        form.querySelector<HTMLElement>(`.one-pick[data-one="${key}"]`)?.focus();
+      });
+      return;
+    }
+    const conf = configured_map();
+    const first_colon = input.value.indexOf(":");
+    const head = first_colon < 0 ? input.value : input.value.slice(0, first_colon);
+    const parsed = conf.has(head) ? Pick.parse(input.value, conf.get(head)) : null;
+    const now = parsed !== null ? parsed.provider + ":" + parsed.model : head;
     const prof_list = avail_profiles();
-    const source: ModalSource = key === "voice"
-      ? async () => {
-          const res = await fetch_openrouter();
-          if (!res.ok) return res;
-          const fresh = res.stt
-            .filter((m) => !voice_zdr() || m.zdr === true)
-            .map((m): Item => ({ value: m.id, text: m.id, taken: m.id === now ? "Chosen" : "" }));
-          return { ok: true, items: fresh };
-        }
-      : [...prof_list.map((p) => ({ value: p.id, text: p.name, small: "Profile" })), ...Html.offered(catalog(), listed("vendors"), listed("models")).map(item)]
-          .map((m) => ({ ...m, taken: m.value === now ? "Chosen" : "" }));
-    modal("Choose model · " + (Html.ONE_FOR[key] ?? key), source, key === "voice" && voice_zdr() ? NO_ZDR : NONE, (value) => {
+    const items = [
+      ...prof_list.map((p) => ({ value: p.id, text: p.name, small: "Profile" })),
+      ...Html.offered(catalog(), enabled_providers()).map(item),
+    ].map((m) => ({ ...m, taken: m.value === now ? "Chosen" : "" }));
+    modal("Choose model · " + (Html.ONE_FOR[key] ?? key), items, NONE, (value) => {
       const [cur_one] = one_of(key, input.value);
       const effort = cur_one?.effort ?? "";
       const speed = cur_one?.speed ?? "";
-      input.value = key === "voice" ? value : Html.pick_mend([...value.split(":"), effort, speed], catalog(), listed("models"), avail_profiles());
+      const raw_next = value + (effort !== "" || speed !== "" ? ":" + effort + (speed !== "" ? ":" + speed : "") : "");
+      input.value = Html.pick_mend(raw_next, catalog(), enabled_providers(), avail_profiles(), conf);
       save(key, input.value, input.closest<HTMLElement>(".set") ?? undefined);
       ones_draw();
       form.querySelector<HTMLElement>(`.one-pick[data-one="${key}"]`)?.focus();
     });
   };
+
   form.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && !ev.isComposing && ev.target instanceof HTMLInputElement) {
       ev.preventDefault();
@@ -5142,9 +5581,7 @@ function settings_draw(page: Page, seq: number): void {
       return;
     }
     const grip = (ev.target as HTMLElement).closest<HTMLButtonElement>(".grip");
-    if (grip === null || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) {
-      return;
-    }
+    if (grip === null || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) return;
     ev.preventDefault();
     const [key, j] = [grip.dataset.l ?? "", Number(grip.dataset.j)];
     const k = j + (ev.key === "ArrowUp" ? -1 : 1);
@@ -5164,6 +5601,12 @@ function settings_draw(page: Page, seq: number): void {
       profs[i].name = name.value;
       return;
     }
+    if (ev.target instanceof HTMLInputElement && ev.target.classList.contains("voice-text")) {
+      dirty.add("voice");
+      RENEW.dirty.add(form);
+      bump("voice");
+      return;
+    }
     if (ev.target instanceof HTMLInputElement && ev.target.type !== "checkbox" && ev.target.type !== "radio" && ev.target.name !== "") {
       dirty.add(ev.target.name);
       RENEW.dirty.add(form);
@@ -5172,9 +5615,7 @@ function settings_draw(page: Page, seq: number): void {
   });
   form.addEventListener("pointerdown", (ev) => {
     const grip = (ev.target as HTMLElement).closest<HTMLButtonElement>(".grip");
-    if (grip === null || ev.button !== 0) {
-      return;
-    }
+    if (grip === null || ev.button !== 0) return;
     ev.preventDefault();
     const li = must(grip.closest("li"), "the grip's row");
     const ol = must(li.parentElement, "the grip's list");
@@ -5182,9 +5623,7 @@ function settings_draw(page: Page, seq: number): void {
     li.classList.add("drag");
     const move = (e: PointerEvent) => {
       const below = [...ol.children].find((c) => c !== li && e.clientY < c.getBoundingClientRect().top + c.getBoundingClientRect().height / 2);
-      if (below !== li.nextElementSibling || below === undefined) {
-        ol.insertBefore(li, below ?? null);
-      }
+      if (below !== li.nextElementSibling || below === undefined) ol.insertBefore(li, below ?? null);
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
@@ -5203,11 +5642,13 @@ function settings_draw(page: Page, seq: number): void {
   blocks_draw();
   profs_draw();
   warning();
-  void fetch_openrouter();
-  // (the notifications switch, there or to come, goes into General)
+  for (const p of page.api_providers) {
+    if (p.enabled || (p.openrouter && selected_voice_provider()?.id === p.id)) {
+      void fetch_provider_models(p.id);
+    }
+  }
   $("#account .general .notify-slot").replaceWith($("#account > .notify-slot"));
 }
-
 function renew_due(build: string | undefined): void {
   if (build === undefined || build_same(build)) {
     RENEW.build ||= build ?? "";

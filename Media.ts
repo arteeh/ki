@@ -13,7 +13,7 @@ export type ReadMediaOpts = {
   max_bytes?       : number;
   remaining_bytes? : number;
   total_budget?    : number;
-  vendor?          : string;
+  provider?        : string;
   signal?          : AbortSignal;
 };
 
@@ -35,7 +35,7 @@ export async function read_media_file(m: { path: string; name: string }, opts: R
     if (st.size <= 0) {
       return { ok: false, reason: "empty", error: m.name + ": empty media file." };
     }
-    const who = opts.vendor ?? "provider";
+    const who = opts.provider ?? "provider";
     if (opts.max_bytes !== undefined && st.size > opts.max_bytes) {
       return {
         ok     : false,

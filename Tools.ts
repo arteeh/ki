@@ -120,10 +120,10 @@ const OWN: Spec[] = [
 
 // built at each listing: agent names the configured models offered now
 const agent_spec = (): Spec => {
-  const vendors = Picks.offered_vendors(config.OFFER);
+  const providers = Picks.offered_providers(config.OFFER);
   return spec(
     "agent",
-    "Manage agents. action: \"create\" (needs name, about; optional instructions, temp, clone_memory, task, parent, vendor, model, effort, mcp; returns immediately and starts task asynchronously), \"read\" (inspect any active agent by name or ID, or an archived agent by exact ID), \"update\" (target strict descendant `agent` plus any fields), \"stop\" (halt strict descendant `agent` and its device jobs—also archives it if temporary; optional `why`), or \"archive\" (stop and archive strict descendant `agent`, promoting its children). Temporary agents auto-report back to their parent and auto-archive when done." + Picks.catalog_text(config.OFFER),
+    "Manage agents. action: \"create\" (needs name, about; optional instructions, temp, clone_memory, task, parent, provider, model, effort, mcp; returns immediately and starts task asynchronously), \"read\" (inspect any active agent by name or ID, or an archived agent by exact ID), \"update\" (target strict descendant `agent` plus any fields), \"stop\" (halt strict descendant `agent` and its device jobs—also archives it if temporary; optional `why`), or \"archive\" (stop and archive strict descendant `agent`, promoting its children). Temporary agents auto-report back to their parent and auto-archive when done." + Picks.catalog_text(config.OFFER),
     {
       action       : { type: "string", enum: ["create", "read", "update", "stop", "archive"] },
       agent        : { type: "string", description: "For read: any active agent name or ID, or archived agent exact ID. For update/stop/archive: target strict descendant name or ID." },
@@ -134,7 +134,7 @@ const agent_spec = (): Spec => {
       clone_memory : { ...BOOL, description: "For create: snapshot your memory into the new agent (default false)." },
       task         : { type: "string", description: "For create: optional initial task to kick off immediately asynchronously." },
       parent       : { type: "string", description: "Manager name or ID in your subtree (defaults to you on create)." },
-      vendor       : { type: "string", ...(vendors.length > 0 ? { enum: vendors } : {}), description: "Vendor from Configured models (optional if model is unique or on your vendor)." },
+      provider     : { type: "string", ...(providers.length > 0 ? { enum: providers } : {}), description: "Provider from Configured models (optional if model is unique or on your provider)." },
       model        : { type: "string", description: "Model from Configured models (default: yours)." },
       effort       : { type: "string", description: "Effort level (default: yours or model default)." },
       mcp          : { ...BOOL, description: "Include device MCP tools (default false for temp, true for permanent)." },
@@ -289,7 +289,7 @@ export namespace Tools {
     const [, key, who, ...rest] = url.pathname.split("/");
     const prefix = url.searchParams.get("prefix") ?? "";
     const drop = url.searchParams.get("drop") ?? "";
-    const vendor = url.searchParams.get("vendor") ?? "";
+    const provider = url.searchParams.get("provider") ?? url.searchParams.get("vendor") ?? "";
     const model = url.searchParams.get("model") ?? "";
     const input = Number(url.searchParams.get("input")) || Infinity;
     const hand_key = url.searchParams.get("hand") ?? "";
@@ -323,7 +323,7 @@ export namespace Tools {
         return new Response(null, { status: 202 });
       }
       const no = { error: { code: -32601, message: "no method " + String(method) } };
-      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hook, vendor, model, input, claude, warm, hand_key, url.pathname).then(
+      const out = await Tools.answer(tools, who, String(method), rec(params) ? params : {}, signal, id, prefix, drop, hook, provider, model, input, claude, warm, hand_key, url.pathname).then(
         (result) => (result === null ? no : { result }),
         (err: unknown) => ({ error: { code: -32603, message: err_why(err) } }),
       );
@@ -341,7 +341,7 @@ export namespace Tools {
   // adds to every call of its own (Antigravity's toolSummary); hook: tool
   // start/end steer hooks and where tool media goes instead of its result
   // (Antigravity's, #264, #330)
-  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hook?: Hook, vendor = "", model = "", input = Infinity, claude: { imgs: number; bytes: number } = { imgs: 0, bytes: 0 }, warm = false, hand_key = "", route = ""): Promise<object | null> {
+  export async function answer(tools: Tools, who: string, method: string, params: Record<string, unknown>, signal: AbortSignal, id: string, prefix = "", drop = "", hook?: Hook, provider = "", model = "", input = Infinity, claude: { imgs: number; bytes: number } = { imgs: 0, bytes: 0 }, warm = false, hand_key = "", route = ""): Promise<object | null> {
     switch (method) {
       case "initialize": {
         const protocolVersion = params.protocolVersion ?? "2025-06-18";
@@ -349,7 +349,7 @@ export namespace Tools {
       }
       case "tools/list": {
         const bare = tools.seats.get(who)?.mcp === false;
-        const wait_ms = !warm && vendor === "google-sub" ? AGY_LIST_MS : undefined;
+        const wait_ms = !warm && provider === "google-sub" ? AGY_LIST_MS : undefined;
         const all = bare ? [] : await Mcp.list(tools.mcp, Tools.held(tools, who), wait_ms, signal);
         const theirs = all.filter((t) => t.name.length <= NAME_MOST - prefix.length);
         const list = [...Tools.list(), ...theirs].map((t) => ({ name: t.name, description: t.info, inputSchema: t.schema }));
@@ -385,13 +385,13 @@ export namespace Tools {
           }
         };
         try {
-          const out = has ? await Tools.call(tools, who, name, args, signal, id, vendor, model) : mcp !== null ? await Mcp.call(tools.mcp, mcp, name, args, signal) : no;
+          const out = has ? await Tools.call(tools, who, name, args, signal, id, provider, model) : mcp !== null ? await Mcp.call(tools.mcp, mcp, name, args, signal) : no;
           let imgs = out.imgs ?? [];
-          if (imgs.length > 0 && vendor === "claude-sub") {
+          if (imgs.length > 0 && provider === "claude-sub") {
             if (name === "zoom" || name === "view_media") {
               imgs = await Limit.fit_claude_images(imgs, claude.imgs);
             }
-            const bad = await Limit.check_tool_images(vendor, input, imgs, claude.imgs, claude.bytes);
+            const bad = await Limit.check_tool_images(provider, input, imgs, claude.imgs, claude.bytes);
             if (bad !== null) {
               return { content: [{ type: "text", text: bad }], isError: true };
             }
@@ -400,7 +400,7 @@ export namespace Tools {
           let hand_note: string | null = null;
           let hand_skip: string | null = null;
           let result: object | null = null;
-          if (vendor === "google-sub" && (imgs.length > 0 || media.length > 0)) {
+          if (provider === "google-sub" && (imgs.length > 0 || media.length > 0)) {
             const handed = hook === undefined ? null : await hook.hand(name, imgs, media, signal);
             if (handed === null) {
               if (name === "view_media" && media.length > 0) {
@@ -415,8 +415,8 @@ export namespace Tools {
           }
           if (result === null) {
             const text = [out.text, hand_skip ?? "", hand_note ?? ""].filter((s) => s !== "").join("\n");
-            const parts = hand_note === null && !(vendor === "google-sub" && hand_skip !== null) ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
-            const meta = (vendor === "openrouter-api" || vendor === "openai-sub") && media.length > 0 ? { _meta: { media } } : {};
+            const parts = hand_note === null && !(provider === "google-sub" && hand_skip !== null) ? imgs.map((img) => ({ type: "image", data: img.data, mimeType: img.type })) : [];
+            const meta = (config.is_openrouter_provider(provider) || provider === "openai-sub") && media.length > 0 ? { _meta: { media } } : {};
             result = { content: [{ type: "text", text }, ...parts], isError: out.fail, ...meta };
           }
           await finish(true);
@@ -477,16 +477,16 @@ export namespace Tools {
     return null;
   }
 
-  export function media_accept(vendor: string, model: string): string[] {
-    if (vendor === "openrouter-api") {
-      const mods = Picks.modalities({ vendor: "openrouter-api", model, effort: "", speed: "" }, config.OFFER.catalog);
+  export function media_accept(provider: string, model: string): string[] {
+    if (config.is_openrouter_provider(provider)) {
+      const mods = Picks.modalities({ provider, model, effort: "", speed: "" }, config.OFFER.catalog);
       return openrouter_media(mods).map((m) => m.type);
     }
-    if (vendor === "openai-sub") {
-      const mods = Picks.modalities({ vendor: "openai-sub", model, effort: "", speed: "" }, config.OFFER.catalog);
+    if (provider === "openai-sub") {
+      const mods = Picks.modalities({ provider: "openai-sub", model, effort: "", speed: "" }, config.OFFER.catalog);
       return codex_media(mods).map((m) => m.type);
     }
-    if (vendor === "google-sub") {
+    if (provider === "google-sub") {
       return Agy.media_accept(model);
     }
     return [];
@@ -609,7 +609,7 @@ export namespace Tools {
     }
   }
 
-  export async function call(tools: Tools, who: string, name: string, args: Record<string, unknown>, signal: AbortSignal, id: string, vendor = "", model = ""): Promise<Out> {
+  export async function call(tools: Tools, who: string, name: string, args: Record<string, unknown>, signal: AbortSignal, id: string, provider = "", model = ""): Promise<Out> {
     const seat = tools.seats.get(who);
     if (seat === undefined) {
       return { text: "No agent " + who + ".", fail: true };
@@ -638,8 +638,8 @@ export namespace Tools {
         }
         const id = Number(args.id);
         const n = Number(args.n ?? 1);
-        const accept = n === 1 && at === 0 ? Tools.media_accept(vendor, model) : [];
-        const route = model !== "" ? model : vendor !== "" ? vendor : "current model";
+        const accept = n === 1 && at === 0 ? Tools.media_accept(provider, model) : [];
+        const route = model !== "" ? model : provider !== "" ? provider : "current model";
         const filter_media = (found: Media[]): { media: Media[]; notes: string[] } => {
           const media: Media[] = [];
           const notes: string[] = [];
@@ -751,9 +751,9 @@ export namespace Tools {
         return await seat.agent(args);
       }
       case "view_media": {
-        const accept = Tools.media_accept(vendor, model);
-        const max_bytes = Limit.media_max_bytes(vendor);
-        const route = model === "" ? vendor || "current model" : model + (vendor === "" ? "" : " on " + vendor);
+        const accept = Tools.media_accept(provider, model);
+        const max_bytes = Limit.media_max_bytes(provider);
+        const route = model === "" ? provider || "current model" : model + (provider === "" ? "" : " on " + provider);
         const opened = accept.length === 0 ? null : Tools.view_open(tools, who, accept, max_bytes, route);
         try {
           const { device, ...rest } = args;

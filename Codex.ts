@@ -505,7 +505,7 @@ export namespace Codex {
           max_bytes       : CODEX_AUDIO_MAX,
           remaining_bytes : CODEX_AUDIO_TOTAL_MAX - audio_bytes,
           total_budget    : CODEX_AUDIO_TOTAL_MAX,
-          vendor          : "openai-sub",
+          provider        : "openai-sub",
           signal,
         });
         if (!got.ok) {
@@ -633,7 +633,7 @@ export namespace Codex {
             log({ $: "Start", of: p.callId });
             fresh();
             const stop = AbortSignal.any([signal, calls.signal]);
-            const out = await Agent.call(ask.server + "?vendor=openai-sub&model=" + encodeURIComponent(ask.model), stop, p.tool, args).catch((err: unknown) => ({ text: stop.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [], media: [] }));
+            const out = await Agent.call(ask.server + "?provider=openai-sub&model=" + encodeURIComponent(ask.model), stop, p.tool, args).catch((err: unknown) => ({ text: stop.aborted ? "(stopped)" : err_why(err), fail: true, imgs: [], media: [] }));
             const modalities = Pick.modalities(ask, config.OFFER.catalog);
             const raw_media = out.fail || stop.aborted ? [] : out.media ?? [];
             const attached: Media[] = [];
@@ -672,7 +672,7 @@ export namespace Codex {
                 max_bytes       : CODEX_AUDIO_MAX,
                 remaining_bytes : CODEX_AUDIO_TOTAL_MAX - audio_bytes,
                 total_budget    : CODEX_AUDIO_TOTAL_MAX,
-                vendor          : "openai-sub",
+                provider        : "openai-sub",
                 signal          : stop,
               });
               if (!got.ok) {
@@ -969,7 +969,7 @@ export namespace Codex {
       if (got === null || !got.success) {
         throw new Error("ChatGPT sign-in " + (got === null ? "timed out after " + DEVICE / 60e3 + " minutes" : "failed: " + (got.error ?? "no reason given")));
       }
-      console.log("\nSigned in to ChatGPT as " + ((await Codex.who(app)) ?? "an account") + "; sign-in in " + Harness.home("codex") + ".\nOffer it with the config vendors=openai-sub (README).");
+      console.log("\nSigned in to ChatGPT as " + ((await Codex.who(app)) ?? "an account") + "; sign-in in " + Harness.home("codex") + ".\nOffer it with the config providers=openai-sub (README).");
     } finally {
       app.kill();
     }

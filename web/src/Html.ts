@@ -1,10 +1,10 @@
-import type { Vendor } from "../../AskAI.ts";
+import type { Provider, SubProvider } from "../../AskAI.ts";
 import * as Call from "../../Call.ts";
 import * as Md from "../../Md.ts";
-import { Pick, VENDORS, type Catalog, type Company } from "../../Pick.ts";
+import { Pick, type Catalog } from "../../Pick.ts";
 import type { Peer } from "../../Peers.ts";
 import type { Sender } from "../../Senders.ts";
-import type { Key, Page, Row } from "../../Settings.ts";
+import type { ApiProviderView, Page, Row } from "../../Settings.ts";
 import * as Theme from "../../Theme.ts";
 import * as Timer from "../../Timer.ts";
 import * as View from "../../View.ts";
@@ -324,7 +324,7 @@ export function pick_html(knobs: View.Knob[], talk: View.Talk | null): string[] 
 }
 
 function choice_html(c: View.Choice): string {
-  const head = c.vendor === null ? "" : `<p>${esc(c.vendor)}</p>`;
+  const head = c.provider === null ? "" : `<p>${esc(c.provider)}</p>`;
   const act  = c.here ? " autofocus" : act_html({ $: "Move", move: c.move, to: c.to });
   return `${head}<button role="menuitemradio" aria-checked="${c.here}"${act}>${esc(c.text)}</button>`;
 }
@@ -457,57 +457,90 @@ export const ONE_FOR: Record<string, string> = {
   voice     : "Dictation",
 };
 
-// Models: a card per company (#229, #263), its vendor on or off with its
-// sign-in or key, its models in the order the chat picker shows them
-export const COMPANIES: Array<{ company: Company; title: string; vendor: Vendor }> = [
-  { company: "anthropic", title: "Anthropic", vendor: "claude-sub" },
-  { company: "openai", title: "OpenAI", vendor: "openai-sub" },
-  { company: "google", title: "Google", vendor: "google-sub" },
-  { company: "openrouter", title: "OpenRouter", vendor: "openrouter-api" },
+export const SUBS: Array<{ title: string; provider: SubProvider }> = [
+  { title: "Anthropic", provider: "claude-sub" },
+  { title: "OpenAI",    provider: "openai-sub" },
+  { title: "Google",    provider: "google-sub" },
 ];
 
-const SIGN_IN: Partial<Record<Vendor, string>> = {
+const SIGN_IN: Record<SubProvider, string> = {
   "claude-sub" : "ki serve claude login",
   "openai-sub" : "ki serve chatgpt login",
   "google-sub" : "ki serve google login",
 };
 
-export function sign_in_html(v: Vendor, signed: boolean): string {
-  const login = SIGN_IN[v];
-  return signed ? "Signed in" : login === undefined ? "" : "<code>" + esc(login) + "</code>";
+export function sign_in_html(v: SubProvider, signed: boolean): string {
+  return signed ? "Signed in" : "<code>" + esc(SIGN_IN[v]) + "</code>";
 }
 
-const VENDOR_KEY: Record<string, string> = { "openrouter-api": "openrouter" };
+function key_status_html(p: ApiProviderView): string {
+  if (p.key_from === "env") {
+    return "Key set by <code>" + esc(p.key_env ?? "env") + "</code>";
+  }
+  if (p.has_key) {
+    return p.key_tail === "" ? "Key set" : "Key <code>…" + esc(p.key_tail) + "</code>";
+  }
+  return p.openrouter ? "No key" : "No key (optional)";
+}
 
-// the server's settings, each saved as it's changed (#125); what the
-// server's environment sets shows, and can't be changed here
+function provider_cards_html(page: Page, all: Map<string, Row>): string {
+  return SUBS.map((s) => sub_html(s, page, all)).join("") + page.api_providers.map((p) => api_provider_html(p)).join("");
+}
+
+export function api_provider_html(p: ApiProviderView): string {
+  const head = `<div class="card-head-row"><span class="card-head" title="${esc(p.id)}">${esc(p.name)}</span><div class="card-actions"><button type="button" class="chip prov-edit" data-p="${esc(p.id)}">Edit</button><button type="button" class="out prov-del" data-p="${esc(p.id)}" aria-label="Delete ${esc(p.name)}">${REMOVE}</button><input type="checkbox" role="switch" class="switch prov-on" data-p="${esc(p.id)}" aria-label="Enable ${esc(p.name)}"${p.enabled ? " checked" : ""}></div></div>`;
+  const meta = `<p class="meta card-url">${esc(p.url)} · ${key_status_html(p)}</p>`;
+  const zdr_box = !p.openrouter ? "" : `<div class="set zdr"><label class="opt"><span>Zero Data Retention</span><input type="checkbox" role="switch" class="switch prov-zdr" data-p="${esc(p.id)}"${p.zdr !== false ? " checked" : ""}></label></div>`;
+  return `<div class="card set block api-block" data-provider="${esc(p.id)}">${head}${meta}${zdr_box}<div class="mwrap" data-l="m:${esc(p.id)}"></div><p class="warn" role="status"></p><p class="err"></p></div>`;
+}
+
+export function provider_dialog_html(p: ApiProviderView | null): string {
+  const title = p === null ? "Add provider" : "Edit provider";
+  const submit = p === null ? "Add provider" : "Save";
+  const key_env = p !== null && p.key_from === "env";
+  const key_ph = p === null ? "Optional (required for OpenRouter)" : p.has_key ? "Leave blank to keep current key" : "Optional (required for OpenRouter)";
+  const key_row = key_env
+    ? `<div class="set"><label>API key</label><p class="meta">Set by <code>${esc(p.key_env ?? "env")}</code> on the server.</p></div>`
+    : `<div class="set"><label for="prov-key">API key</label><div class="field"><input id="prov-key" name="key" type="password" autocomplete="new-password" placeholder="${key_ph}" spellcheck="false" autocapitalize="off"></div>${p !== null && p.has_key && p.key_from === "file" ? `<label class="check clear-key"><input id="prov-clear-key" type="checkbox" name="clear_key">Remove stored key</label>` : ""}</div>`;
+  return `<div class="bar"><h2 id="dlg-title">${title}</h2><button type="button" class="chip close-dlg">Close</button></div><form><div class="set"><label for="prov-name">Name</label><div class="field"><input id="prov-name" name="name" value="${esc(p?.name ?? "")}" placeholder="LM Studio" maxlength="60" required></div></div><div class="set"><label for="prov-url">Base URL</label><div class="field"><input id="prov-url" name="url" value="${esc(p?.url ?? "")}" placeholder="http://localhost:1234/v1" spellcheck="false" autocapitalize="off" required></div></div>${key_row}<p class="test-note" role="status"></p><p class="err" role="alert"></p><div class="actions"><button type="button" class="chip test-prov">Test connection</button><button type="submit" class="chip primary">${submit}</button></div></form>`;
+}
+
 export function settings_html(page: Page): string {
   const all = new Map(page.settings.filter((r) => r.web).map((r) => [r.key, r]));
   const error = page.error === null ? "" : `<p class="why bad">${esc(page.error)}</p>`;
   const none = page.none === null ? "" : `<p class="why bad">${esc(page.none).replace(/`([^`]+)`/g, "<code>$1</code>")}.</p>`;
   const thinking = all.get("thinking");
   const general = `<section class="general"><h2>General</h2>${thinking === undefined ? "" : switch_html(thinking, "Show thinking", thinking.value === "on")}<div class="notify-slot"></div></section>`;
-  const providers = `<h3>Providers</h3><div class="cards">${COMPANIES.map((b) => company_html(b, page, all)).join("")}</div>`;
+  const providers = `<h3>Providers</h3><div class="cards providers-cards">${provider_cards_html(page, all)}</div><button type="button" class="madd prov-add">+ Add provider</button>`;
   const profiles = `<h3>Profiles</h3>${page.profiles_env ? `<p class="meta">Set by KI_PROFILES</p>` : ""}<div class="set profiles" data-key="profiles"><div class="field"></div><p class="err"></p></div>`;
   const comp = all.get("compactor");
   const compactor = comp === undefined ? "" : `<h3>Compactor</h3><div class="card">${one_html(comp)}</div>`;
-  return error + none + `<form class="settings" autocomplete="off">` + general + section_html("Models", providers + profiles + compactor) + dictation_html(all) + `</form>`;
+  return error + none + `<form class="settings" autocomplete="off">` + general + section_html("Models", providers + profiles + compactor) + dictation_html(page, all) + `</form>`;
 }
 
-function dictation_html(all: Map<string, Row>): string {
+export function voice_provider_options_html(apis: ApiProviderView[], selected: string): string {
+  if (apis.length === 0) {
+    return `<option value="" disabled selected>No API providers configured</option>`;
+  }
+  return apis.map((p) => `<option value="${esc(p.id)}"${p.id === selected ? " selected" : ""}>${esc(p.name)}</option>`).join("");
+}
+
+function dictation_html(page: Page, all: Map<string, Row>): string {
+  const vp = all.get("voice_provider");
   const voice = all.get("voice");
   const zdr = all.get("voice_zdr");
-  const card = (voice === undefined ? "" : one_html(voice)) + (zdr === undefined ? "" : switch_html(zdr, "Zero Data Retention", zdr.value !== "off"));
-  return `<section><h2>Dictation</h2><div class="card">${card}</div></section>`;
+  const sel = vp?.value || page.api_providers[0]?.id || "";
+  const env = vp?.from === "env";
+  const prov_field = vp === undefined ? "" : `<div class="set" data-key="voice_provider"><div class="one-head"><label for="set-voice_provider">Provider</label>${env ? `<span class="meta">Set by ${esc(vp.env)}</span>` : from_html(vp)}</div><div class="field"><select id="set-voice_provider" name="voice_provider"${env || page.api_providers.length === 0 ? " disabled" : ""}>${voice_provider_options_html(page.api_providers, sel)}</select></div><p class="err"></p></div>`;
+  const card = prov_field + (voice === undefined ? "" : one_html(voice)) + (zdr === undefined ? "" : switch_html(zdr, "Zero Data Retention", zdr.value !== "off"));
+  return `<section class="dictation"><h2>Dictation</h2><div class="card">${card}</div></section>`;
 }
 
-// a setting that holds one model or profile: main.ts fills its field
 function one_html(r: Row): string {
   const end = r.from === "env" ? `<span class="meta">Set by ${esc(r.env)}</span>` : from_html(r);
   return `<div class="set one" data-key="${esc(r.key)}"><div class="one-head"><span>${esc(ONE[r.key] ?? r.key)}</span>${end}</div><input type="hidden" name="${esc(r.key)}" value="${esc(r.value)}"><div class="onewrap"></div><p class="warn" role="status"></p><p class="err"></p></div>`;
 }
 
-// what a one-model setting shows: null when it's unset
 export type One = { text: string; small: string; off: boolean; efforts: string[]; effort: string; speeds: string[]; speed: string; effort_locked?: boolean; speed_locked?: boolean };
 
 export function one_field_html(key: string, o: One | null, locked: boolean): string {
@@ -519,22 +552,15 @@ export function one_field_html(key: string, o: One | null, locked: boolean): str
   return field + (o === null ? "" : seg("Effort", o.efforts, o.effort, locked || o.effort_locked === true) + seg("Speed", o.speeds, o.speed, locked || o.speed_locked === true));
 }
 
-function company_html(b: (typeof COMPANIES)[number], page: Page, all: Map<string, Row>): string {
-  const vendors = all.get("vendors");
-  const zdr = all.get("zdr");
-  const on = list(vendors?.value ?? "");
+function sub_html(b: (typeof SUBS)[number], page: Page, all: Map<string, Row>): string {
+  const providers = all.get("providers");
+  const on = list(providers?.value ?? "");
   const locked = (r: Row | undefined) => (r?.from === "env" ? " disabled" : "");
   const set_by = (r: Row | undefined) => (r?.from === "env" ? `<p class="meta">Set by ${esc(r.env)}</p>` : "");
-  const v = b.vendor;
-  const head = `<label class="opt card-head" title="${v}"><span>${esc(b.title)}</span><input type="checkbox" role="switch" class="switch" name="vendors" value="${v}"${on.includes(v) ? " checked" : ""}${locked(vendors)}></label>`;
-  const key = page.keys.find((k) => k.name === VENDOR_KEY[v]);
-  const login = SIGN_IN[v];
-  const how = key !== undefined
-    ? (key.from === "env" ? `<p class="meta">Set by ${esc(key.env)}</p>` : key_html(key))
-    : login === undefined ? "" : `<p class="meta" data-sign-in="${v}">${sign_in_html(v, page.usable.includes(v))}</p>`;
-  const zdr_box = b.company !== "openrouter" || zdr === undefined ? "" : `<div class="set zdr" data-key="zdr"><label class="opt"><span>Zero Data Retention</span><input type="checkbox" role="switch" class="switch" name="zdr" value="on"${zdr.value === "off" ? "" : " checked"}${locked(zdr)}></label>${set_by(zdr)}<p class="err"></p></div>`;
-  const warn = b.company === "openrouter" ? `<p class="warn" role="status"></p>` : "";
-  return `<div class="card set block" data-key="vendors models" data-company="${b.company}">${head}${set_by(vendors)}${how}${zdr_box}<div class="mwrap" data-l="m:${b.company}"></div>${set_by(all.get("models"))}${warn}<p class="err"></p></div>`;
+  const v = b.provider;
+  const head = `<label class="opt card-head" title="${v}"><span>${esc(b.title)}</span><input type="checkbox" role="switch" class="switch" name="providers" value="${v}"${on.includes(v) ? " checked" : ""}${locked(providers)}></label>`;
+  const how = `<p class="meta" data-sign-in="${v}">${sign_in_html(v, page.usable.includes(v))}</p>`;
+  return `<div class="card set block sub-block" data-key="providers models" data-provider="${v}">${head}${set_by(providers)}${how}<div class="mwrap" data-l="m:${v}"></div>${set_by(all.get("models"))}<p class="err"></p></div>`;
 }
 
 export function mlist_html(key: string, items: Array<{ value: string; text: string; small?: string; off?: string }>, locked = false): string {
@@ -545,8 +571,8 @@ export function mlist_html(key: string, items: Array<{ value: string; text: stri
   return rows + (locked ? "" : `<button type="button" class="madd" data-l="${esc(key)}">Add model</button>`);
 }
 
-export function offered(catalog: Catalog, vendors: string[], models: string[]): string[] {
-  return Pick.models(catalog, VENDORS.filter((v) => vendors.includes(v)), models).map(([v, m]) => v + ":" + m.label);
+export function offered(catalog: Catalog, providers: Provider[]): string[] {
+  return Pick.models(catalog, providers).map(([p, m]) => p + ":" + m.label);
 }
 
 export function profiles_html(profiles: Array<{ name: string; items: Array<{ value: string; text: string; small?: string; off?: string }>; warn: string }>, locked: boolean): string {
@@ -557,7 +583,6 @@ export function profiles_html(profiles: Array<{ name: string; items: Array<{ val
   return cards + (locked ? "" : `<button type="button" class="chip pnew">Add profile</button>`);
 }
 
-// an on/off setting, Show thinking or Dictation's Zero Data Retention
 function switch_html(r: Row, name: string, on: boolean): string {
   const env = r.from === "env";
   const box = `<input id="set-${r.key}" class="switch" type="checkbox" role="switch" name="${r.key}" value="on"${on ? " checked" : ""}${env ? " disabled" : ""}>`;
@@ -569,58 +594,56 @@ export function list(text: string): string[] {
 }
 
 export function from_html(r: Row): string {
-  return `<span class="from">${r.from === "file" ? '<button type="button" class="reset">Reset</button>' : ""}</span>`;
+  return `<span class="from">${r.from === "file" ? `<button type="button" class="reset">Reset</button>` : ""}</span>`;
 }
 
-function key_html(k: Key): string {
-  const field = `<input id="set-key-${k.name}" type="password" name="key.${k.name}" autocomplete="new-password" placeholder="API key" aria-label="API key" spellcheck="false" autocapitalize="off">`;
-  return `<div class="set key" data-key="key.${esc(k.name)}"><div class="field">${field}</div>${key_from(k)}<p class="err"></p></div>`;
-}
-
-export function key_from(k: Key): string {
-  const tail = k.tail === "" ? "" : `<code>…${esc(k.tail)}</code>`;
-  const from = k.from === "file" ? (tail === "" ? "Key set" : `Key ${tail}`) : "Not set";
-  const reset = k.from === "file" ? ` <button type="button" class="reset">Remove</button>` : "";
-  return `<p class="from meta">${from}${reset}</p>`;
-}
-
-export function profile_first(entries: string[], catalog: Catalog): { vendor: Vendor; model: NonNullable<ReturnType<typeof Pick.model>>; effort?: string; speed?: string } | undefined {
+export function profile_first(entries: string[], catalog: Catalog, configured: Map<Provider, string[]>): { provider: Provider; model: NonNullable<ReturnType<typeof Pick.model>>; effort?: string; speed?: string } | undefined {
   for (const entry of entries) {
-    const [vendor = "", label = "", pin_e, pin_s] = entry.split(":");
-    const model = Pick.model(catalog, vendor as Vendor, label);
+    const i = entry.indexOf(":");
+    const head = i < 0 ? "" : entry.slice(0, i).trim();
+    const parsed = Pick.parse(entry, configured.get(head));
+    if (parsed === null) {
+      continue;
+    }
+    const model = Pick.model(catalog, parsed.provider, parsed.model);
     if (model === undefined) {
       continue;
     }
-    const effort = pin_e === undefined ? undefined : Pick.take(model, pin_e) ?? undefined;
-    const speed = pin_s !== undefined && Pick.takes_speed(model, pin_s) ? pin_s : undefined;
-    return { vendor: vendor as Vendor, model, ...(effort === undefined ? {} : { effort }), ...(speed === undefined ? {} : { speed }) };
+    const effort = parsed.effort === undefined ? undefined : Pick.take(model, parsed.effort) ?? undefined;
+    const speed = parsed.speed !== undefined && Pick.takes_speed(model, parsed.speed) ? parsed.speed : undefined;
+    return { provider: parsed.provider, model, ...(effort === undefined ? {} : { effort }), ...(speed === undefined ? {} : { speed }) };
   }
   return undefined;
 }
 
-export function pick_mend(parts: string[], catalog: Catalog, models: string[], profiles: Array<{ id: string; list: string[] }>): string {
-  const first = parts[0] ?? "";
-  const prof = profiles.find((p) => p.id === first);
-  if (prof !== undefined) {
-    const hit = profile_first(prof.list, catalog);
+export function pick_mend(text: string, catalog: Catalog, providers: Provider[], profiles: Array<{ id: string; list: string[] }>, configured: Map<Provider, string[]>): string {
+  const i = text.indexOf(":");
+  const head = i < 0 ? text : text.slice(0, i);
+  const prof = profiles.find((p) => p.id === head);
+  if (prof !== undefined && !configured.has(head)) {
+    const pp = Pick.parse_profile(text);
+    const hit = profile_first(prof.list, catalog, configured);
     if (hit === undefined) {
-      return first;
+      return head;
     }
     const m = hit.model;
-    const [, raw_e = "", raw_s = ""] = parts;
+    const raw_e = pp?.effort ?? "";
     const effort = hit.effort ?? (m.efforts.length === 0 ? "" : Pick.closest(m, raw_e !== "" ? raw_e : "medium"));
-    const speed = hit.speed ?? (m.speeds.includes(raw_s) ? raw_s : m.speeds[0] ?? "slow");
-    return speed !== "slow" ? [first, effort, speed].join(":") : effort !== "" ? [first, effort].join(":") : first;
+    const speed = hit.speed ?? (pp?.speed !== undefined && m.speeds.includes(pp.speed) ? pp.speed : m.speeds[0] ?? "slow");
+    return speed !== "slow" ? [head, effort, speed].join(":") : effort !== "" ? [head, effort].join(":") : head;
   }
-  const [vendor = "", model = "", effort = "", speed = ""] = parts;
-  if (!(VENDORS as string[]).includes(vendor)) {
-    return vendor === "" ? "" : parts.join(":");
+  const parsed = Pick.parse(text, configured.get(head));
+  if (parsed === null || !providers.includes(parsed.provider)) {
+    return text;
   }
-  const m = Pick.model(catalog, vendor as Vendor, model) ?? Pick.models(catalog, [vendor as Vendor], models)[0]?.[1];
+  const m = Pick.model(catalog, parsed.provider, parsed.model) ?? Pick.models(catalog, [parsed.provider])[0]?.[1];
   if (m === undefined) {
-    return parts.join(":");
+    return text;
   }
-  return [vendor, m.label, effort !== "" ? Pick.closest(m, effort) : m.effort, m.speeds.includes(speed) ? speed : m.speeds[0]].join(":");
+  const raw_e = parsed.effort ?? "";
+  const effort = raw_e !== "" ? Pick.closest(m, raw_e) : m.effort;
+  const speed = parsed.speed !== undefined && m.speeds.includes(parsed.speed) ? parsed.speed : m.speeds[0];
+  return [parsed.provider, m.label, effort, speed].join(":");
 }
 
 function section_html(title: string, body: string, sub = ""): string {
