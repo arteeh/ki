@@ -419,6 +419,25 @@ const STT: Array<[string, boolean]> = [
   ["mistralai/voxtral-mini", true],
 ];
 
+const TTS_MODELS: Array<{ id: string; zdr: boolean; voices: string[]; formats: string[]; max_characters: number; unknown_top_voice?: boolean }> = [
+  { id: "openai/tts-1", zdr: false, voices: ["alloy", "nova", "echo"], formats: ["mp3", "wav"], max_characters: 4096 },
+  { id: "google/gemini-tts", zdr: false, voices: ["Kore", "Puck"], formats: ["wav"], max_characters: 4000, unknown_top_voice: true },
+  { id: "mistralai/voxtral-mini-tts-2603", zdr: true, voices: ["en_female", "en_male"], formats: ["mp3"], max_characters: 3000 },
+];
+
+// valid tiny 8kHz mono 16-bit PCM WAV (~120ms silence) so Chromium <audio> decodes and fires ended
+function fake_wav(): ArrayBuffer {
+  const samples = 960;
+  const buf = new ArrayBuffer(44 + samples * 2);
+  const v = new DataView(buf);
+  const w = (off: number, s: string) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + samples * 2, true); w(8, "WAVE");
+  w(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, "data"); v.setUint32(40, samples * 2, true);
+  return buf;
+}
+
 function lists(url: URL): Response | null {
   if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/models") {
     const data = [...ROUTED.map(([id, context_length, efforts, , input_modalities]) => ({ id, name: id, context_length, architecture: { input_modalities }, supported_parameters: ["tools", "tool_choice", ...(efforts.length > 0 ? ["reasoning"] : [])], ...(efforts.length > 0 ? { reasoning: { supported_efforts: [...efforts].reverse(), default_effort: efforts.includes("medium") ? "medium" : efforts[0] } } : {}) })), { id: "mistralai/no-tools-7b", name: "no tools", context_length: 32768, architecture: { input_modalities: ["text"] }, supported_parameters: ["temperature"] }];
@@ -427,11 +446,36 @@ function lists(url: URL): Response | null {
   if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/audio/transcriptions/models") {
     return json(200, { data: STT.map(([id]) => ({ id, name: id })) });
   }
+  if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/audio/speech/models") {
+    const data = TTS_MODELS.map((m) => ({
+      id: m.id,
+      name: m.id,
+      voice: m.unknown_top_voice ? { type: "unknown" } : { type: "enum", enum: m.voices },
+      endpoints: [{ voice: { enum: m.voices }, response_format: { enum: m.formats } }],
+      response_format: { enum: m.formats },
+      max_characters: m.max_characters,
+    }));
+    return json(200, { data });
+  }
   if (url.hostname === "openrouter.ai" && url.pathname === "/api/v1/endpoints/zdr") {
-    const ids = [...ROUTED.filter(([, , , zdr]) => zdr).map(([id]) => id), ...STT.filter(([, zdr]) => zdr).map(([id]) => id)];
+    const ids = [...ROUTED.filter(([, , , zdr]) => zdr).map(([id]) => id), ...STT.filter(([, zdr]) => zdr).map(([id]) => id), ...TTS_MODELS.filter((m) => m.zdr).map((m) => m.id)];
     return json(200, { data: ids.map((id) => ({ model_id: id, provider_name: "Fake", name: "Fake | " + id })) });
   }
   return null;
+}
+
+async function speech_req(req: Request, vendor: string, path_str: string, require_auth: boolean): Promise<Response> {
+  if (require_auth && req.headers.get("authorization") === null) {
+    return json(401, { error: { message: "No auth credentials found" } });
+  }
+  const body: unknown = await req.json().catch(() => ({}));
+  const model = str(get(body, "model")) ?? "";
+  const input = str(get(body, "input")) ?? "";
+  const fmt = str(get(body, "response_format")) ?? "mp3";
+  const latest = "tts " + model + " " + input;
+  LOG.push({ n: LOG.length + 1, at: new Date().toISOString(), vendor, path: path_str, model, answer: fmt, system: "", tools: [], said: [], latest, headers: Object.fromEntries(req.headers), body });
+  LOG.splice(0, LOG.length - 200);
+  return new Response(fake_wav(), { status: 200, headers: { "content-type": "audio/wav" } });
 }
 
 async function transcribe(req: Request): Promise<Response> {
@@ -634,6 +678,9 @@ if (import.meta.main) {
       if (req.method === "POST" && url.hostname === "openrouter.ai" && url.pathname === "/api/v1/audio/transcriptions") {
         return transcribe(req);
       }
+      if (req.method === "POST" && url.hostname === "openrouter.ai" && url.pathname === "/api/v1/audio/speech") {
+        return speech_req(req, "openrouter-api", url.pathname, true);
+      }
       const vendor = vendor_of(url);
       // Codex asks for a WebSocket first; 426 sends it to HTTPS for the session
       if (vendor !== null && req.headers.get("upgrade") === "websocket") {
@@ -682,6 +729,9 @@ if (import.meta.main) {
           return json(400, { error: { message: "fake generic stt error: " + picked.kind } });
         }
         return json(200, { text });
+      }
+      if (req.method === "POST" && url.pathname === "/v1/audio/speech") {
+        return speech_req(req, "generic-api", url.pathname, false);
       }
       if (req.method === "POST" && url.pathname === "/v1/responses") {
         const body: unknown = await req.json();

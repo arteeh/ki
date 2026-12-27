@@ -234,8 +234,8 @@ export namespace Settings {
           delete next.vendors;
         }
       } else if (typeof raw === "string" && raw.length <= VALUE && !/[\x00-\x1f\x7f]/.test(raw)) {
-        if (key === "voice_provider" && raw.trim() !== "" && !apis.some((p) => p.id === raw.trim())) {
-          return refuse(400, "Unknown dictation provider.", key);
+        if ((key === "voice_provider" || key === "tts_provider") && raw.trim() !== "" && !apis.some((p) => p.id === raw.trim())) {
+          return refuse(400, key === "voice_provider" ? "Unknown dictation provider." : "Unknown speech provider.", key);
         }
         next[key] = raw;
         if (key === "providers") {

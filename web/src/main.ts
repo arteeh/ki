@@ -2,7 +2,7 @@ import { err_why } from "../../Err.ts";
 import * as Import from "../../Import.ts";
 import { get, text_of } from "../../Json.ts";
 import type { Provider, SubProvider } from "../../AskAI.ts";
-import { is_sub, Pick, SUB_PROVIDERS, type Listed, type Stt } from "../../Pick.ts";
+import { is_sub, Pick, SUB_PROVIDERS, type Listed, type Stt, type TtsModel } from "../../Pick.ts";
 import type { Peer } from "../../Peers.ts";
 import type { Sender } from "../../Senders.ts";
 import type { ApiProviderView, Page } from "../../Settings.ts";
@@ -14,6 +14,7 @@ import * as Html from "./Html.ts";
 import * as ListTree from "./ListTree.ts";
 import * as Tree from "./Tree.ts";
 import * as Viewer from "./Viewer.ts";
+import * as Tts from "./Tts.ts";
 import * as Voice from "./Voice.ts";
 
 type Read = { sessions: Import.Session[]; moved: number };
@@ -876,6 +877,9 @@ function chat(): void {
       if (P.rec !== null) {
         ev.preventDefault();
         mic_discard();
+      } else if (Tts.tts_speaking()) {
+        ev.preventDefault();
+        Tts.tts_stop();
       }
     }
   });
@@ -1203,7 +1207,16 @@ function submit(): void {
   const picked = [...SLASH.picked];
   SLASH.picked.clear();
   const agent = P.composer || v.agent;
-  act({ $: "Send", text: Box.box_text(), ...(picked.length === 0 ? {} : { picked }) });
+  const aloud = !stop && v.tts === true && Tts.tts_auto();
+  if (!stop) {
+    Tts.tts_unlock();
+    if (aloud) {
+      Tts.tts_arm(v.agent, last_reply_id());
+    } else {
+      Tts.tts_disarm(v.agent);
+    }
+  }
+  act({ $: "Send", text: Box.box_text(), ...(picked.length === 0 ? {} : { picked }), ...(aloud ? { aloud: true } : {}) });
   if (!stop) {
     draft_cancel(agent);
     DRAFT.dirty.delete(agent);
@@ -1320,7 +1333,7 @@ function act(a: View.Act): void {
 
 function click(ev: MouseEvent): void {
   const target = ev.target as HTMLElement;
-  const el = target.closest<HTMLElement>("[data-act], [data-copy], [data-go], [data-knob], .choices > button, .imp");
+  const el = target.closest<HTMLElement>("[data-act], [data-copy], [data-go], [data-knob], [data-play], .aloud, .choices > button, .imp");
   const sel = getSelection();
   const pic = Viewer.viewer_pic(target);
   if (pic !== null && !(ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) && (sel === null || sel.isCollapsed)) {
@@ -1332,6 +1345,25 @@ function click(ev: MouseEvent): void {
     return;
   }
   if (el === null || (sel !== null && !sel.isCollapsed && el.contains(sel.focusNode))) {
+    return;
+  }
+  if (el.classList.contains("aloud")) {
+    Tts.tts_unlock();
+    if (Tts.tts_speaking()) {
+      Tts.tts_stop();
+    } else {
+      Tts.tts_set_auto(!Tts.tts_auto());
+      draw();
+    }
+    return;
+  }
+  if (el.dataset.play !== undefined) {
+    const id = Number(el.dataset.play);
+    const msg_el = el.closest<HTMLElement>(".msg.reply");
+    const raw = v.whole.get(id)?.text ?? "";
+    if (raw.trim() !== "") {
+      Tts.tts_play(v.agent, id, raw, msg_el, () => draw(), (msg) => toast(msg));
+    }
     return;
   }
   if (el.dataset.knob !== undefined) {
@@ -1746,6 +1778,8 @@ function mic_stop(send = false): void {
 }
 
 async function mic(): Promise<void> {
+  Tts.tts_unlock();
+  Tts.tts_stop();
   if (composer_locked() && P.rec?.agent !== v.agent) {
     return;
   }
@@ -1839,7 +1873,16 @@ function meter(rec: Voice.Recorder): void {
 }
 
 function words(audio: Blob, agent: string, at: number, rev: number, send = false): void {
-  const act: View.Client = { $: "voice", type: audio.type, body: () => audio, agent, ...(rev >= 0 ? { at, rev } : {}), tab: v.tab, ...(send ? { send: true } : {}) };
+  const aloud = send && v.tts === true && Tts.tts_auto();
+  if (send) {
+    Tts.tts_unlock();
+    if (aloud) {
+      Tts.tts_arm(agent, last_reply_id());
+    } else {
+      Tts.tts_disarm(agent);
+    }
+  }
+  const act: View.Client = { $: "voice", type: audio.type, body: () => audio, agent, ...(rev >= 0 ? { at, rev } : {}), tab: v.tab, ...(send ? { send: true } : {}), ...(aloud ? { aloud: true } : {}) };
   View.link_send(v, act, (out) => heard(agent, out));
   draw();
 }
@@ -2688,7 +2731,8 @@ function paint(): void {
   bars();
   const names_changed = Html.names_set(v.team, v.agent);
   const dims_changed = Html.dims_set(v.dims, v.dims_gen);
-  if (names_changed || dims_changed) {
+  const tts_changed = Html.tts_set(v.tts === true);
+  if (names_changed || dims_changed || tts_changed) {
     P.rows = true;
   }
   const rows_redrawn = P.rows;
@@ -2702,6 +2746,7 @@ function paint(): void {
   }
   markup(TAIL_EL, View.view_tail(v).map(Html.row_html), spares === null ? null : []);
   Box.box_sizes(TAIL_EL);
+  tts_sync();
   $("#log").classList.toggle("still", v.on !== v.agent);
   flow_snap();
   models();
@@ -2854,17 +2899,24 @@ function bars(): void {
     mic_btn.removeAttribute("aria-disabled");
     mic_btn.title = rec_here ? "Stop and edit" : "Dictate";
   }
-  mic_btn.setAttribute("aria-label", rec_here ? "Stop and edit" : mic_why ?? "Dictate");
+  const tts_live = Tts.tts_speaking();
+  const tts_auto = Tts.tts_auto();
+  const tts_cut = tts_live && tts_auto && !rec_here && !mic_wait;
+  mic_btn.setAttribute("aria-label", rec_here ? "Stop and edit" : mic_why ?? (tts_cut ? "Interrupt and dictate" : "Dictate"));
+  if (mic_why === null) {
+    mic_btn.title = rec_here ? "Stop and edit" : tts_cut ? "Interrupt and dictate" : "Dictate";
+  }
   mic_btn.classList.toggle("rec", rec_here);
   mic_btn.classList.toggle("busy", mic_wait);
+  mic_btn.classList.toggle("cut", tts_cut);
   mic_btn.setAttribute("aria-busy", mic_wait ? "true" : "false");
-  BOX.dataset.placeholder = mic_wait ? "Transcribing…" : View.HINT;
+  BOX.dataset.placeholder = mic_wait ? "Transcribing…" : tts_cut ? "Tap the mic to interrupt" : View.HINT;
   COMP.classList.toggle("rec", rec_here);
   COMP.classList.toggle("locked", locked && !rec_here);
   Box.box_editable(!locked && !rec_here);
   composer_fit();
   const knob = (document.activeElement as HTMLElement | null)?.dataset?.knob;
-  markup($("#pick"), Html.pick_html(View.view_pick(v), v.talk));
+  markup($("#pick"), Html.pick_html(View.view_pick(v), v.talk, { show: v.tts === true || tts_live, on: tts_auto, live: tts_live }));
   if (knob !== undefined) {
     $("#pick [data-knob=" + knob + "]").focus();
   }
@@ -3185,9 +3237,58 @@ function composer_switch(from: string, to: string): void {
 }
 
 // to another agent's chat: the server sends it, the box holds its draft
+function last_reply_id(): number {
+  let best = -1;
+  for (const [id, entry] of v.whole) {
+    if (entry.kind === "reply" && id > best) {
+      best = id;
+    }
+  }
+  return best;
+}
+
+function tts_sync(): void {
+  const reading_id = Tts.tts_reading_id(v.agent);
+  if (reading_id !== null) {
+    Tts.tts_bind(ROWS_EL.querySelector<HTMLElement>(`.msg.reply[data-a="${reading_id}"]`));
+  } else if (Tts.tts_reading_live(v.agent)) {
+    const lives = TAIL_EL.querySelectorAll<HTMLElement>(".msg.reply");
+    Tts.tts_bind(lives.length > 0 ? lives[lives.length - 1] : null);
+  }
+  const armed = Tts.tts_armed(v.agent);
+  if (armed === null) {
+    return;
+  }
+  let newest_id = -1;
+  let newest_text = "";
+  for (const [id, entry] of v.whole) {
+    if (entry.kind === "reply" && id > armed.baseline && id > newest_id) {
+      newest_id = id;
+      newest_text = entry.text;
+    }
+  }
+  if (newest_id > armed.baseline) {
+    const el = ROWS_EL.querySelector<HTMLElement>(`.msg.reply[data-a="${newest_id}"]`);
+    Tts.tts_finish(v.agent, newest_id, newest_text, el, () => draw(), (msg) => toast(msg));
+    return;
+  }
+  const live_text = v.live.filter((x) => x.kind === "reply").map((x) => x.text).join("");
+  if (live_text !== "") {
+    const lives = TAIL_EL.querySelectorAll<HTMLElement>(".msg.reply");
+    const live_el = lives.length > 0 ? lives[lives.length - 1] : null;
+    Tts.tts_stream(v.agent, live_text, live_el, () => draw(), (msg) => toast(msg));
+    return;
+  }
+  if (!v.busy && !v.transcribing && v.out.length === 0) {
+    Tts.tts_disarm(v.agent);
+  }
+}
+
 function chat_to(agent: string): void {
   const from = P.composer || v.agent;
   if (agent !== v.agent) {
+    Tts.tts_stop();
+    Tts.tts_disarm();
     for (const msg of View.view_switch(v, agent)) {
       View.link_send(v, msg);
     }
@@ -4488,12 +4589,16 @@ function settings_draw(page: Page, seq: number): void {
   const deleting_providers = new Set<string>();
 
   const voice_zdr = () => form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`)?.checked ?? row("voice_zdr")?.value !== "off";
+  const tts_zdr = () => form.querySelector<HTMLInputElement>(`input[name="tts_zdr"]`)?.checked ?? row("tts_zdr")?.value === "on";
+  const default_api_provider = (): ApiProviderView | null =>
+    page.api_providers.find((p) => p.id === "openrouter-api") ?? page.api_providers.find((p) => p.openrouter) ?? page.api_providers[0] ?? null;
   const selected_voice_provider = (): ApiProviderView | null => {
     const sel = form.querySelector<HTMLSelectElement>(`select[name="voice_provider"]`)?.value ?? row("voice_provider")?.value ?? "";
-    if (sel !== "") {
-      return api_of(sel) ?? null;
-    }
-    return page.api_providers.find((p) => p.id === "openrouter-api") ?? page.api_providers.find((p) => p.openrouter) ?? page.api_providers[0] ?? null;
+    return sel !== "" ? (api_of(sel) ?? null) : default_api_provider();
+  };
+  const selected_tts_provider = (): ApiProviderView | null => {
+    const sel = form.querySelector<HTMLSelectElement>(`select[name="tts_provider"]`)?.value ?? row("tts_provider")?.value ?? "";
+    return sel !== "" ? (api_of(sel) ?? null) : default_api_provider();
   };
   const sub_off = (provider: SubProvider, m: string): string | undefined =>
     (page.lists.own[provider] ?? []).some((x) => x.label === m) ? undefined : "Not offered by " + provider;
@@ -4512,21 +4617,22 @@ function settings_draw(page: Page, seq: number): void {
     return p.zdr !== false && hit.zdr !== true ? "Not offered: it has no Zero Data Retention endpoint" : undefined;
   };
   const voice_why = (vp: ApiProviderView | null, id: string): string | undefined => {
-    if (vp === null) {
-      return "No dictation provider configured";
-    }
-    if (!vp.openrouter) {
-      return undefined;
-    }
+    if (vp === null) return "No dictation provider configured";
+    if (!vp.openrouter) return undefined;
     const stt = page.lists.stt[vp.id] ?? null;
-    if (stt === null) {
-      return undefined;
-    }
+    if (stt === null) return undefined;
     const hit = stt.find((m) => m.id === id);
-    if (hit === undefined) {
-      return "Not offered: no valid provider on " + vp.name;
-    }
+    if (hit === undefined) return "Not offered: no valid provider on " + vp.name;
     return voice_zdr() && hit.zdr !== true ? "Not offered: it has no Zero Data Retention endpoint" : undefined;
+  };
+  const tts_why = (tp: ApiProviderView | null, id: string): string | undefined => {
+    if (tp === null) return "No speech provider configured";
+    if (!tp.openrouter) return undefined;
+    const list = page.lists.tts[tp.id] ?? null;
+    if (list === null) return undefined;
+    const hit = list.find((m) => m.id === id);
+    if (hit === undefined) return "Not offered: no valid provider on " + tp.name;
+    return tts_zdr() && hit.zdr !== true ? "Not offered: it has no Zero Data Retention endpoint" : undefined;
   };
   const sub_on = (): SubProvider[] => {
     const boxes = [...form.querySelectorAll<HTMLInputElement>(`input[name="providers"]`)];
@@ -4592,6 +4698,19 @@ function settings_draw(page: Page, seq: number): void {
       }
       return [{ ...none, text: value, off: false }, ""];
     }
+    if (key === "tts") {
+      const tp = selected_tts_provider();
+      if (tp === null) return [null, "Add an API provider to use speech."];
+      if (value === "") return [null, ""];
+      if (tp.openrouter) {
+        const why = tts_why(tp, value);
+        return [{ ...none, text: value, off: why !== undefined }, !tp.has_key ? "No API key set for " + tp.name + "." : why === undefined ? "" : why + "."];
+      }
+      return [{ ...none, text: value, off: false }, ""];
+    }
+    if (key === "tts_voice") {
+      return value === "" ? [null, ""] : [{ ...none, text: value, off: false }, ""];
+    }
     if (value === "") {
       return [null, ""];
     }
@@ -4644,31 +4763,41 @@ function settings_draw(page: Page, seq: number): void {
         ? `.one-pick[data-one="${CSS.escape(at.dataset.one ?? "")}"]`
         : null;
     const vp = selected_voice_provider();
+    const tp = selected_tts_provider();
     const zdr_set = form.querySelector<HTMLElement>(`.dictation .set[data-key="voice_zdr"]`);
-    if (zdr_set !== null) {
-      zdr_set.hidden = vp === null || !vp.openrouter;
-    }
+    if (zdr_set !== null) zdr_set.hidden = vp === null || !vp.openrouter;
+    const tts_zdr_set = form.querySelector<HTMLElement>(`.speech .set[data-key="tts_zdr"]`);
+    if (tts_zdr_set !== null) tts_zdr_set.hidden = tp === null || !tp.openrouter;
+    const plain_one = (el: HTMLElement, key: string, val: string, cls: string, label: string, ph: string, warn_empty: string) => {
+      const locked = row(key)?.from === "env";
+      const marker = "plain:" + cls + ":" + (locked ? "1" : "0");
+      const wrap = find(el, ".onewrap", HTMLElement);
+      if (drawn.get(key) !== marker) {
+        drawn.set(key, marker);
+        wrap.innerHTML = `<div class="field"><input type="text" class="${cls}" aria-label="${label}" placeholder="${ph}" value="${Html.esc(val)}" spellcheck="false" autocapitalize="off"${locked ? " disabled" : ""}></div>`;
+      } else {
+        const inp = wrap.querySelector<HTMLInputElement>("input." + cls);
+        if (inp !== null && document.activeElement !== inp && inp.value !== val) inp.value = val;
+      }
+      find(el, ":scope > .warn", HTMLElement).textContent = val === "" ? warn_empty : "";
+    };
     for (const el of form.querySelectorAll<HTMLElement>(".set.one")) {
       const key = el.dataset.key ?? "";
       const val = field(key)?.value ?? "";
       if (key === "voice" && vp !== null && !vp.openrouter) {
-        const locked = row("voice")?.from === "env";
-        const marker = "plain:" + (locked ? "1" : "0");
-        const wrap = find(el, ".onewrap", HTMLElement);
-        if (drawn.get(key) !== marker) {
-          drawn.set(key, marker);
-          wrap.innerHTML = `<div class="field"><input type="text" class="voice-text" aria-label="Dictation model" placeholder="whisper-1" value="${Html.esc(val)}" spellcheck="false" autocapitalize="off"${locked ? " disabled" : ""}></div>`;
-        } else {
-          const inp = wrap.querySelector<HTMLInputElement>("input.voice-text");
-          if (inp !== null && document.activeElement !== inp && inp.value !== val) {
-            inp.value = val;
-          }
-        }
-        find(el, ":scope > .warn", HTMLElement).textContent = val === "" ? "No dictation model set." : "";
+        plain_one(el, key, val, "voice-text", "Dictation model", "whisper-1", "No dictation model set.");
+        continue;
+      }
+      if (key === "tts" && tp !== null && !tp.openrouter) {
+        plain_one(el, key, val, "tts-text", "Speech model", "tts-1", "");
+        continue;
+      }
+      if (key === "tts_voice" && tp !== null && !tp.openrouter) {
+        plain_one(el, key, val, "tts-voice-text", "Speech voice", "Optional (e.g. alloy)", "");
         continue;
       }
       const [one, why] = one_of(key, val);
-      const html = Html.one_field_html(key, one, row(key)?.from === "env" || (key === "voice" && vp === null));
+      const html = Html.one_field_html(key, one, row(key)?.from === "env" || (key === "voice" && vp === null) || ((key === "tts" || key === "tts_voice") && tp === null));
       if (drawn.get(key) !== html) {
         drawn.set(key, html);
         find(el, ".onewrap", HTMLElement).innerHTML = html;
@@ -4749,11 +4878,13 @@ function settings_draw(page: Page, seq: number): void {
     for (const p of page.api_providers) {
       blocks_drawn.delete(p.id);
     }
-    const sel = form.querySelector<HTMLSelectElement>(`select[name="voice_provider"]`);
-    if (sel !== null) {
-      const cur = row("voice_provider")?.value || selected_voice_provider()?.id || "";
-      sel.innerHTML = Html.voice_provider_options_html(page.api_providers, cur);
-      sel.disabled = row("voice_provider")?.from === "env" || page.api_providers.length === 0;
+    for (const sk of ["voice_provider", "tts_provider"] as const) {
+      const sel = form.querySelector<HTMLSelectElement>(`select[name="${sk}"]`);
+      if (sel !== null) {
+        const cur = row(sk)?.value || (sk === "voice_provider" ? selected_voice_provider()?.id : selected_tts_provider()?.id) || "";
+        sel.innerHTML = Html.voice_provider_options_html(page.api_providers, cur);
+        sel.disabled = row(sk)?.from === "env" || page.api_providers.length === 0;
+      }
     }
     blocks_draw();
     profs_draw();
@@ -4788,6 +4919,11 @@ function settings_draw(page: Page, seq: number): void {
         next.lists.stt[id] = list;
       }
     }
+    for (const [id, list] of Object.entries(previous.lists.tts)) {
+      if ((next.lists.tts[id] === undefined || next.lists.tts[id] === null) && list !== null && next.api_providers.some((p) => p.id === id)) {
+        next.lists.tts[id] = list;
+      }
+    }
   };
   const sync = (previous: Page, skip_key = "") => {
     if (!dirty.has("thinking")) {
@@ -4802,19 +4938,25 @@ function settings_draw(page: Page, seq: number): void {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`);
       if (box_el !== null) box_el.checked = row("voice_zdr")?.value !== "off";
     }
+    if (!dirty.has("tts_zdr")) {
+      const box_el = form.querySelector<HTMLInputElement>(`input[name="tts_zdr"]`);
+      if (box_el !== null) box_el.checked = row("tts_zdr")?.value === "on";
+    }
     if (!dirty.has("providers")) {
       const on = Html.list(row("providers")?.value ?? "");
       for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="providers"]`)) b.checked = on.includes(b.value);
     }
-    if (!dirty.has("voice_provider")) {
-      const sel = form.querySelector<HTMLSelectElement>(`select[name="voice_provider"]`);
-      const r = row("voice_provider");
-      if (sel !== null && r !== undefined) {
-        sel.innerHTML = Html.voice_provider_options_html(page.api_providers, r.value || selected_voice_provider()?.id || "");
-        sel.disabled = r.from === "env" || page.api_providers.length === 0;
+    for (const sk of ["voice_provider", "tts_provider"] as const) {
+      if (!dirty.has(sk)) {
+        const sel = form.querySelector<HTMLSelectElement>(`select[name="${sk}"]`);
+        const r = row(sk);
+        if (sel !== null && r !== undefined) {
+          sel.innerHTML = Html.voice_provider_options_html(page.api_providers, r.value || (sk === "voice_provider" ? selected_voice_provider()?.id : selected_tts_provider()?.id) || "");
+          sel.disabled = r.from === "env" || page.api_providers.length === 0;
+        }
       }
     }
-    for (const k of ["compactor", "voice"] as const) {
+    for (const k of ["compactor", "voice", "tts", "tts_voice"] as const) {
       const input = field(k);
       const r = row(k);
       if (input !== null && r !== undefined && !dirty.has(k)) {
@@ -4859,9 +5001,12 @@ function settings_draw(page: Page, seq: number): void {
     } else if (key === "voice_zdr") {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="voice_zdr"]`);
       if (box_el !== null) box_el.checked = row("voice_zdr")?.value !== "off";
-    } else if (key === "voice_provider") {
-      const sel = form.querySelector<HTMLSelectElement>(`select[name="voice_provider"]`);
-      if (sel !== null) sel.value = row("voice_provider")?.value || selected_voice_provider()?.id || "";
+    } else if (key === "tts_zdr") {
+      const box_el = form.querySelector<HTMLInputElement>(`input[name="tts_zdr"]`);
+      if (box_el !== null) box_el.checked = row("tts_zdr")?.value === "on";
+    } else if (key === "voice_provider" || key === "tts_provider") {
+      const sel = form.querySelector<HTMLSelectElement>(`select[name="${key}"]`);
+      if (sel !== null) sel.value = row(key)?.value || (key === "voice_provider" ? selected_voice_provider()?.id : selected_tts_provider()?.id) || "";
     } else if (key === "thinking") {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
       if (box_el !== null) box_el.checked = row("thinking")?.value === "on";
@@ -4875,7 +5020,7 @@ function settings_draw(page: Page, seq: number): void {
     } else if (key === "profiles") {
       profs.splice(0, profs.length, ...profs_of(page.profiles));
       profs_draw();
-    } else if (key === "compactor" || key === "voice") {
+    } else if (key === "compactor" || key === "voice" || key === "tts" || key === "tts_voice") {
       const input = field(key);
       if (input !== null) input.value = row(key)?.value ?? "";
     }
@@ -5169,21 +5314,22 @@ function settings_draw(page: Page, seq: number): void {
   form.onsubmit = (ev) => ev.preventDefault();
   form.onchange = (ev) => {
     const target = ev.target;
-    if (target instanceof HTMLSelectElement && target.name === "voice_provider") {
-      save("voice_provider", target.value, target.closest<HTMLElement>(".set") ?? undefined);
-      const vp = api_of(target.value);
-      if (vp !== undefined && vp.openrouter) {
-        void fetch_provider_models(vp.id);
-      }
+    if (target instanceof HTMLSelectElement && (target.name === "voice_provider" || target.name === "tts_provider")) {
+      save(target.name, target.value, target.closest<HTMLElement>(".set") ?? undefined);
+      if (target.name === "tts_provider") Tts.tts_cache_clear();
+      const ap = api_of(target.value);
+      if (ap !== undefined && ap.openrouter) void fetch_provider_models(ap.id);
       warning();
       return;
     }
     if (!(target instanceof HTMLInputElement)) return;
-    if (target.classList.contains("voice-text")) {
-      const hidden = field("voice");
+    if (target.classList.contains("voice-text") || target.classList.contains("tts-text") || target.classList.contains("tts-voice-text")) {
+      const k = target.classList.contains("voice-text") ? "voice" : target.classList.contains("tts-text") ? "tts" : "tts_voice";
+      const hidden = field(k);
       if (hidden !== null) {
         hidden.value = target.value.trim();
-        save("voice", hidden.value, target.closest<HTMLElement>(".set") ?? undefined);
+        if (k !== "voice") Tts.tts_cache_clear();
+        save(k, hidden.value, target.closest<HTMLElement>(".set") ?? undefined);
         warning();
       }
       return;
@@ -5245,6 +5391,7 @@ function settings_draw(page: Page, seq: number): void {
     }
     const key = target.name;
     if (!key) return;
+    if (key === "tts_zdr") Tts.tts_cache_clear();
     save(key, key === "providers" ? sub_on().join(",") : target.type === "checkbox" ? target.checked ? "on" : "off" : target.value.trim(), target.closest<HTMLElement>(".set") ?? undefined);
     if (key === "providers") profs_draw();
     warning();
@@ -5383,7 +5530,7 @@ function settings_draw(page: Page, seq: number): void {
     }
   };
 
-  type ProvResult = { ok: true; models: Listed[]; stt?: Stt[]; openrouter: boolean } | { ok: false; error: string };
+  type ProvResult = { ok: true; models: Listed[]; stt?: Stt[]; tts?: TtsModel[]; openrouter: boolean } | { ok: false; error: string };
   const prov_flights = new Map<string, Promise<ProvResult>>();
   const default_compactor = (): string => {
     const offered = enabled_providers();
@@ -5415,13 +5562,12 @@ function settings_draw(page: Page, seq: number): void {
         signed_out();
         return { ok: false, error: "Signed out." };
       }
-      const out = r === null ? null : ((await r.json().catch(() => null)) as { models?: Listed[]; stt?: Stt[]; openrouter?: boolean; error?: string } | null);
+      const out = r === null ? null : ((await r.json().catch(() => null)) as { models?: Listed[]; stt?: Stt[]; tts?: TtsModel[]; openrouter?: boolean; error?: string } | null);
       if (r?.ok && Array.isArray(out?.models)) {
         if (active_page()) {
           page.lists.api[id] = out.models;
-          if (Array.isArray(out.stt)) {
-            page.lists.stt[id] = out.stt;
-          }
+          if (Array.isArray(out.stt)) page.lists.stt[id] = out.stt;
+          if (Array.isArray(out.tts)) page.lists.tts[id] = out.tts;
           provider_errs.delete(id);
           refresh_default_compactor();
           blocks_draw(undefined, id);
@@ -5432,7 +5578,7 @@ function settings_draw(page: Page, seq: number): void {
           }
           warning();
         }
-        return { ok: true, models: out.models, stt: out.stt, openrouter: out.openrouter === true };
+        return { ok: true, models: out.models, stt: out.stt, tts: out.tts, openrouter: out.openrouter === true };
       }
       const msg = out?.error ?? "Could not load models.";
       if (active_page()) {
@@ -5627,6 +5773,52 @@ function settings_draw(page: Page, seq: number): void {
       });
       return;
     }
+    if (key === "tts") {
+      const tp = selected_tts_provider();
+      if (tp === null || !tp.openrouter) return;
+      const now = input.value;
+      const source: ModalSource = async () => {
+        const res = await fetch_provider_models(tp.id);
+        if (!res.ok) return res;
+        const fresh = (res.tts ?? [])
+          .filter((m) => !tts_zdr() || m.zdr === true)
+          .map((m): Item => ({ value: m.id, text: m.id, taken: m.id === now ? "Chosen" : "" }));
+        return { ok: true, items: fresh };
+      };
+      modal("Choose model · Speech", source, tts_zdr() ? NO_ZDR : NONE, (value) => {
+        input.value = value;
+        Tts.tts_cache_clear();
+        save("tts", input.value, input.closest<HTMLElement>(".set") ?? undefined);
+        ones_draw();
+        form.querySelector<HTMLElement>(`.one-pick[data-one="tts"]`)?.focus();
+      });
+      return;
+    }
+    if (key === "tts_voice") {
+      const tp = selected_tts_provider();
+      if (tp === null || !tp.openrouter) return;
+      const now = input.value;
+      const cur_model = field("tts")?.value ?? "";
+      const source: ModalSource = async () => {
+        const res = await fetch_provider_models(tp.id);
+        if (!res.ok) return res;
+        const hit = (res.tts ?? []).find((m) => m.id === cur_model);
+        const voices = hit?.voices ?? [];
+        const items: Item[] = [
+          { value: "__clear__", text: "Default (none)", taken: now === "" ? "Chosen" : "" },
+          ...voices.map((v_id): Item => ({ value: v_id, text: v_id, taken: v_id === now ? "Chosen" : "" })),
+        ];
+        return { ok: true, items };
+      };
+      modal("Choose voice · Speech", source, "Type a custom voice ID or leave default.", (value) => {
+        input.value = value === "__clear__" ? "" : value;
+        Tts.tts_cache_clear();
+        save("tts_voice", input.value, input.closest<HTMLElement>(".set") ?? undefined);
+        ones_draw();
+        form.querySelector<HTMLElement>(`.one-pick[data-one="tts_voice"]`)?.focus();
+      }, true);
+      return;
+    }
     const conf = configured_map();
     const first_colon = input.value.indexOf(":");
     const head = first_colon < 0 ? input.value : input.value.slice(0, first_colon);
@@ -5679,10 +5871,11 @@ function settings_draw(page: Page, seq: number): void {
       profs[i].name = name.value;
       return;
     }
-    if (ev.target instanceof HTMLInputElement && ev.target.classList.contains("voice-text")) {
-      dirty.add("voice");
+    if (ev.target instanceof HTMLInputElement && (ev.target.classList.contains("voice-text") || ev.target.classList.contains("tts-text") || ev.target.classList.contains("tts-voice-text"))) {
+      const k = ev.target.classList.contains("voice-text") ? "voice" : ev.target.classList.contains("tts-text") ? "tts" : "tts_voice";
+      dirty.add(k);
       RENEW.dirty.add(form);
-      bump("voice");
+      bump(k);
       return;
     }
     if (ev.target instanceof HTMLInputElement && ev.target.type !== "checkbox" && ev.target.type !== "radio" && ev.target.name !== "") {
@@ -5721,7 +5914,7 @@ function settings_draw(page: Page, seq: number): void {
   profs_draw();
   warning();
   for (const p of page.api_providers) {
-    if (p.enabled || (p.openrouter && selected_voice_provider()?.id === p.id)) {
+    if (p.enabled || (p.openrouter && (selected_voice_provider()?.id === p.id || selected_tts_provider()?.id === p.id))) {
       void fetch_provider_models(p.id);
     }
   }

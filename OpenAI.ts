@@ -5,6 +5,7 @@ import { get, str, text_of } from "./Json.ts";
 import { is_openrouter_url, Pick, type Modality } from "./Pick.ts";
 import * as Prompts from "./Prompts.ts";
 import { read_media_file } from "./Media.ts";
+import { Speech } from "./Speech.ts";
 import { media_resolve, openrouter_media } from "./View.ts";
 
 export type MediaCache = Map<string, string | null>;
@@ -316,6 +317,63 @@ export namespace OpenAI {
       throw fail("Transcription failed: " + text_of(get(get(out, "error"), "message"), "HTTP " + res.status), res.status >= 500 || res.status === 429);
     }
     return { text: str(get(out, "text")) };
+  }
+
+  export async function speak(raw_text: string, signal?: AbortSignal): Promise<{ audio: ArrayBuffer; type: string } | null> {
+    const cleaned = Speech.clean(raw_text);
+    if (cleaned === "") {
+      return null;
+    }
+    const prov = config.config_tts_provider();
+    if (prov === null) {
+      throw new Error("Speech needs a configured API provider");
+    }
+    if (config.TTS === "") {
+      throw new Error("Speech needs a model");
+    }
+    const openrouter = is_openrouter_url(prov.url);
+    const key = config.provider_key(prov.id);
+    if (openrouter && key === "") {
+      throw new Error("Speech needs an API key for " + prov.name);
+    }
+    const format = config.tts_format(prov, config.TTS);
+    const max_chars = config.tts_max_chars(prov, config.TTS);
+    const input = cleaned.length <= max_chars ? cleaned : cleaned.slice(0, max_chars).trimEnd();
+    const body = {
+      model           : config.TTS,
+      input,
+      ...(config.TTS_VOICE === "" ? {} : { voice: config.TTS_VOICE }),
+      response_format : format,
+      ...(openrouter && config.TTS_ZDR ? { provider: { zdr: true } } : {}),
+    };
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (key !== "") {
+      headers.authorization = "Bearer " + key;
+    }
+    if (openrouter) {
+      headers["x-title"] = "Ki";
+    }
+    const res = await fetch(prov.url + "/audio/speech", {
+      method : "POST",
+      headers,
+      body   : JSON.stringify(body),
+      signal : signal === undefined ? AbortSignal.timeout(45e3) : AbortSignal.any([signal, AbortSignal.timeout(45e3)]),
+    });
+    if (!res.ok) {
+      const raw = await res.text().catch(() => "");
+      let msg = "HTTP " + res.status;
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        msg = text_of(get(get(parsed, "error"), "message"), msg);
+      } catch {
+        if (raw.trim() !== "") msg = raw.trim().slice(0, 200);
+      }
+      throw new Error("Speech failed: " + msg);
+    }
+    const audio = await res.arrayBuffer();
+    const ct = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    const type = ct.startsWith("audio/") ? ct : format === "wav" ? "audio/wav" : format === "ogg" || format === "opus" ? "audio/ogg" : "audio/mpeg";
+    return { audio, type };
   }
 
   export function resolve_wire(ask: Ask): WireTarget {

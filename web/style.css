@@ -68,7 +68,19 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 ::selection { background: var(--ink); color: var(--paper); }
 a { color: inherit; text-underline-offset: 3px; }
 body { text-wrap: balance; }
+.msg { position: relative; }
 .msg:not(.note) { text-wrap: pretty; }
+.msg > :has(+ .play-row) { margin-bottom: 4px; }
+.play-row { display: flex; align-items: center; }
+.play { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin-left: -5px; border-radius: 6px; color: var(--soft); }
+.play svg { width: 14px; height: 14px; fill: currentColor; stroke: none; }
+.play::after { content: ""; position: absolute; inset: -10px; }
+.reading .play { color: var(--ink); }
+.play .stop, .reading .play .go { display: none; }
+.reading .play .stop { display: block; }
+@media (hover: hover) { .play:hover { background: var(--block); color: var(--ink); } }
+@media (hover: none) { .play:active { background: var(--block); color: var(--ink); } }
+.msg.reading::before { content: ""; position: absolute; left: -12px; top: 5px; bottom: 28px; width: 2px; background: linear-gradient(to bottom, var(--mid) var(--read, 0%), var(--hair) var(--read, 0%)); }
 textarea { text-wrap: wrap; }
 /* a hover's background fades in and out (#208): a touch's press, keyboard
    focus and reduced motion change it at once */
@@ -340,6 +352,21 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 @media (hover: none) { #pick .side > button:active { background: var(--block); color: var(--ink); } }
 /* generous touch target going upward, away from the text field */
 #pick .side > button::after { content: ""; position: absolute; inset: -22px 0 -2px; }
+#pick .side > .aloud::after { right: -10px; }
+#pick .aloud { justify-content: center; min-width: 26px; }
+#pick .aloud svg { width: 15px; height: 15px; stroke-width: 1.9; }
+#pick .aloud .waves, #pick .aloud .bars { display: none; }
+#pick .aloud:not(.on, .live) { color: var(--soft); }
+#pick .aloud.on { color: var(--ink); }
+#pick .aloud.on .waves { display: block; }
+#pick .aloud.live { color: var(--ink); }
+#pick .aloud.live svg { display: none; }
+#pick .aloud.live .bars { display: flex; align-items: center; justify-content: center; gap: 2px; width: 15px; height: 12px; }
+#pick .bars i { width: 2px; height: 100%; border-radius: 1px; background: currentColor; animation: talk .9s ease-in-out infinite alternate; }
+#pick .bars i:nth-child(1) { animation-delay: -.3s; }
+#pick .bars i:nth-child(2) { animation-delay: -.8s; }
+#pick .bars i:nth-child(3) { animation-delay: -.55s; }
+@keyframes talk { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
 #pick .dot { color: var(--soft); }
 
 /* always-on passive context meter along the top border (no tap popup) */
@@ -395,6 +422,7 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 .composer .tools .mic[aria-disabled="true"] { opacity: .4; cursor: default; }
 .composer .tools .mic[aria-disabled="true"]:hover, .composer .tools .mic[aria-disabled="true"]:active { background: transparent; color: var(--mid); }
 .composer .tools .mic.busy { opacity: 1; cursor: default; color: transparent; }
+.composer .tools .mic.cut { box-shadow: inset 0 0 0 1.5px var(--frame); color: var(--ink); }
 .composer .tools .mic.busy svg { visibility: hidden; }
 .composer .tools .mic.busy::before { content: ""; position: absolute; width: 18px; height: 18px; border-radius: 50%; background: conic-gradient(from var(--turn), transparent 22%, var(--mid)); -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); mask: radial-gradient(closest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); animation: spin .9s linear infinite; }
 .composer .tools .send { background: var(--ink); color: var(--paper); }
@@ -413,7 +441,8 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .composer .tools .attach svg, #pick .rule::before { transition: none; }
-  .composer .tools .mic.busy::before { animation: none; }
+  .composer .tools .mic.busy::before, #pick .bars i { animation: none; }
+  #pick .bars i:nth-child(2) { transform: scaleY(.5); }
 }
 .mine, .down { width: 30px; height: 26px; display: grid; place-items: center; border-radius: 7px; background: var(--block); }
 .mine { position: fixed; top: calc(var(--head) + 6px); right: max(20px, env(safe-area-inset-right), 50% - var(--col) / 2); }
@@ -640,6 +669,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   .brand span { display: none; }
   header :is(button, a) { height: 30px; padding: 0 10px; font-size: 13px; }
   #log > .flow { width: calc(100% - 28px); }
+  .msg.reading::before { left: -9px; }
   footer { padding: 12px 10px max(10px, env(safe-area-inset-bottom)); }
   .composer { padding-inline: 16px; }
   .composer .field.twin { left: 16px; right: 16px; }

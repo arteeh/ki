@@ -1,12 +1,12 @@
 import { err_why } from "./Err.ts";
 import { get, list, str } from "./Json.ts";
-import { API_DEFAULT, is_openrouter_url, normalize_provider_url, Pick, type Listed, type Modality, type Stt } from "./Pick.ts";
+import { API_DEFAULT, is_openrouter_url, normalize_provider_url, Pick, type Listed, type Modality, type Stt, type TtsModel } from "./Pick.ts";
 
 const WAIT_OR  = 20e3;
 const WAIT_API = 8e3;
 const MODALITIES: readonly Modality[] = ["audio", "video", "file"];
 
-type ProviderCatalog = { models: Listed[]; stt?: Stt[]; openrouter: boolean };
+type ProviderCatalog = { models: Listed[]; stt?: Stt[]; tts?: TtsModel[]; openrouter: boolean };
 type TestResult = { ok: true; count: number; models: string[]; openrouter: boolean } | { ok: false; error: string };
 
 const IN_FLIGHT = new Map<string, Promise<ProviderCatalog>>();
@@ -38,11 +38,52 @@ function array_data(raw: unknown, name: string, non_empty: boolean): unknown[] {
   return data;
 }
 
+function str_list(x: unknown): string[] {
+  if (Array.isArray(x)) {
+    return x.flatMap((v) => (typeof v === "string" && v.trim() !== "" ? [v.trim()] : typeof get(v, "id") === "string" ? [String(get(v, "id")).trim()] : []));
+  }
+  if (typeof x !== "object" || x === null) {
+    return [];
+  }
+  const inner = get(x, "enum") ?? get(x, "values") ?? get(x, "options");
+  return inner === undefined ? [] : str_list(inner);
+}
+
+function parse_tts(raw: unknown, kept: Set<string>): TtsModel[] {
+  const data = Array.isArray(raw) ? raw : get(raw, "data");
+  if (!Array.isArray(data)) {
+    return [];
+  }
+  return data.flatMap((m): TtsModel[] => {
+    const id = str(get(m, "id")) ?? "";
+    if (id === "") {
+      return [];
+    }
+    const v_obj = get(m, "voice");
+    const unknown_voice = str(get(v_obj, "type")) === "unknown";
+    let voices = unknown_voice ? [] : [...new Set([...str_list(v_obj), ...str_list(get(m, "voices"))])];
+    const eps = list(get(m, "endpoints"));
+    if (voices.length === 0 && eps.length > 0) {
+      voices = [...new Set(eps.flatMap((ep) => [...str_list(get(ep, "voice")), ...str_list(get(ep, "voices")), ...str_list(get(ep, "supported_voices"))]))];
+    }
+    const raw_fmt = [
+      ...str_list(get(m, "response_format")),
+      ...str_list(get(m, "supported_formats")),
+      ...str_list(get(m, "output_formats")),
+      ...eps.flatMap((ep) => [...str_list(get(ep, "response_format")), ...str_list(get(ep, "supported_formats"))]),
+    ].map((f) => f.toLowerCase());
+    const formats = [...new Set(raw_fmt)];
+    const max_chars = pos_int(get(m, "max_characters")) || pos_int(get(m, "max_input_length")) || 4000;
+    return [{ id, zdr: kept.has(id), voices, formats, max_chars }];
+  });
+}
+
 async function fetch_openrouter(base: string, key: string): Promise<ProviderCatalog> {
-  const [models, zdr, audio] = await Promise.all([
+  const [models, zdr, audio, speech] = await Promise.all([
     fetch_json(base + "/models?sort=top-weekly", key, WAIT_OR),
     fetch_json(base + "/endpoints/zdr", key, WAIT_OR),
     fetch_json(base + "/audio/transcriptions/models", key, WAIT_OR),
+    fetch_json(base + "/audio/speech/models", key, WAIT_OR).catch(() => ({ data: [] })),
   ]);
   const zdr_data = array_data(zdr, "OpenRouter ZDR", true);
   const models_data = array_data(models, "OpenRouter models", true);
@@ -65,7 +106,8 @@ async function fetch_openrouter(base: string, key: string): Promise<ProviderCata
     const id = str(get(m, "id")) ?? "";
     return id === "" ? [] : [{ id, zdr: kept.has(id) }];
   });
-  return { models: router, stt, openrouter: true };
+  const tts = parse_tts(speech, kept);
+  return { models: router, stt, tts, openrouter: true };
 }
 
 function pos_int(x: unknown): number {

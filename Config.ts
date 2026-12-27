@@ -5,7 +5,7 @@ import * as path from "node:path";
 import type { Provider, SubProvider } from "./AskAI.ts";
 import { err_code, err_why } from "./Err.ts";
 import { get, list as items, rec, text_of } from "./Json.ts";
-import { is_openrouter_url, is_sub, normalize_provider_url, Pick, STATIC_MODELS, SUB_PROVIDERS, type ApiProvider, type Efforts, type Fall, type Listed, type Lists, type Offer, type Pick as Picked, type Profile, type Stt } from "./Pick.ts";
+import { is_openrouter_url, is_sub, normalize_provider_url, Pick, STATIC_MODELS, SUB_PROVIDERS, type ApiProvider, type Efforts, type Fall, type Listed, type Lists, type Offer, type Pick as Picked, type Profile, type Stt, type TtsModel } from "./Pick.ts";
 import { install_cmd } from "./Update.ts";
 import { write_whole } from "./Write.ts";
 
@@ -23,6 +23,10 @@ type Made = {
   voice_provider    : string;
   voice             : string;
   voice_zdr         : boolean;
+  tts_provider      : string;
+  tts               : string;
+  tts_voice         : string;
+  tts_zdr           : boolean;
   compactor         : Pick;
   compactor_why     : string | null;
   context           : number;
@@ -68,6 +72,10 @@ export const SETTINGS: Setting[] = [
   { key: "voice_provider",    def: "",                             server_only: false },
   { key: "voice",             def: "microsoft/mai-transcribe-2.5", server_only: false },
   { key: "voice_zdr",         def: "on",                           server_only: false },
+  { key: "tts_provider",      def: "",                             server_only: false },
+  { key: "tts",               def: "",                             server_only: false },
+  { key: "tts_voice",         def: "",                             server_only: false },
+  { key: "tts_zdr",           def: "off",                          server_only: false },
   { key: "compactor",         def: "",                             server_only: false },
   { key: "compactor_context", def: "4",                            server_only: true },
   { key: "summary_bytes",     def: "512",                          server_only: true },
@@ -344,7 +352,7 @@ const ENV_OPENROUTER_KEY = config_key("OPENROUTER_API_KEY");
 const KEYS: Record<string, string> = config_keys(keys_read());
 
 // static subscription model lists + in-memory API provider lists
-export const LISTS: Lists = { own: STATIC_MODELS, api: Object.create(null) as Record<string, Listed[] | null>, stt: Object.create(null) as Record<string, Stt[] | null> };
+export const LISTS: Lists = { own: STATIC_MODELS, api: Object.create(null) as Record<string, Listed[] | null>, stt: Object.create(null) as Record<string, Stt[] | null>, tts: Object.create(null) as Record<string, TtsModel[] | null> };
 const EFFORTS_PATH = DIR + "/efforts.json";
 const EFFORTS: Efforts = config_efforts_read();
 
@@ -371,6 +379,10 @@ let FOLLOWED = config_usable().join();
 let   VOICE_PROVIDER = MADE.voice_provider;
 export let   VOICE          = MADE.voice;
 export let   VOICE_ZDR      = MADE.voice_zdr;
+let   TTS_PROVIDER   = MADE.tts_provider;
+export let   TTS            = MADE.tts;
+export let   TTS_VOICE      = MADE.tts_voice;
+export let   TTS_ZDR        = MADE.tts_zdr;
 export let   AFTER          = MADE.after;
 export let   HOPS           = MADE.hops;
 export let   THINKING       = MADE.thinking;
@@ -511,6 +523,10 @@ export function config_voice_provider(providers: ApiProvider[] = API_PROVIDERS, 
   return providers.find((p) => p.id === OPENROUTER_ID) ?? providers.find((p) => is_openrouter_url(p.url)) ?? providers[0] ?? null;
 }
 
+export function config_tts_provider(providers: ApiProvider[] = API_PROVIDERS, raw: string = TTS_PROVIDER): ApiProvider | null {
+  return config_voice_provider(providers, raw);
+}
+
 export function config_value(file: Record<string, unknown>, key: string): string {
   if (key === "providers") {
     return raw_providers_env() ?? raw_providers_file(file) ?? config_default(file, "providers");
@@ -533,7 +549,7 @@ export function config_default(file: Record<string, unknown>, key: string): stri
   if (key === "providers") {
     return config_default_providers(file, config_usable(file));
   }
-  if (key === "voice_provider") {
+  if (key === "voice_provider" || key === "tts_provider") {
     return config_voice_provider(config_api_providers(file), "")?.id ?? "";
   }
   if (key === "voice") {
@@ -780,6 +796,10 @@ export function config_make(file: Record<string, unknown>): Made {
     voice_provider,
     voice,
     voice_zdr         : config_value(file, "voice_zdr") !== "off",
+    tts_provider      : config_value(file, "tts_provider").trim(),
+    tts               : config_value(file, "tts").trim(),
+    tts_voice         : config_value(file, "tts_voice").trim(),
+    tts_zdr           : config_value(file, "tts_zdr") === "on",
     compactor         : comp.pick,
     compactor_why     : comp.why,
     context           : config_context(config_value(file, "compactor_context")),
@@ -1117,6 +1137,47 @@ export function voice_ready(): boolean {
   return true;
 }
 
+export function tts_ready(): boolean {
+  const prov = config_tts_provider();
+  if (prov === null || TTS === "") {
+    return false;
+  }
+  if (is_openrouter_url(prov.url)) {
+    if (provider_key(prov.id) === "") {
+      return false;
+    }
+    const list = LISTS.tts[prov.id] ?? null;
+    if (list === null) {
+      return true;
+    }
+    const hit = list.find((m) => m.id === TTS);
+    return hit !== undefined && (!TTS_ZDR || hit.zdr === true);
+  }
+  return true;
+}
+
+export function tts_format(prov: ApiProvider, model: string): string {
+  if (is_openrouter_url(prov.url)) {
+    const hit = LISTS.tts[prov.id]?.find((m) => m.id === model);
+    if (hit !== undefined && hit.formats.length > 0) {
+      if (hit.formats.includes("mp3")) return "mp3";
+      if (hit.formats.includes("wav")) return "wav";
+      return hit.formats[0];
+    }
+  }
+  return "mp3";
+}
+
+export function tts_max_chars(prov: ApiProvider, model: string): number {
+  if (is_openrouter_url(prov.url)) {
+    const hit = LISTS.tts[prov.id]?.find((m) => m.id === model);
+    if (hit !== undefined && hit.max_chars > 0) {
+      return hit.max_chars;
+    }
+  }
+  return 4000;
+}
+
 export function config_reload(): void {
   const file = config_file();
   const keys = config_keys(keys_read());
@@ -1137,6 +1198,10 @@ export function config_reload(): void {
   VOICE_PROVIDER = made.voice_provider;
   VOICE = made.voice;
   VOICE_ZDR = made.voice_zdr;
+  TTS_PROVIDER = made.tts_provider;
+  TTS = made.tts;
+  TTS_VOICE = made.tts_voice;
+  TTS_ZDR = made.tts_zdr;
   COMPACTOR = made.compactor;
   COMPACTOR_WHY = made.compactor_why;
   COMPACTOR_CONTEXT = made.context;
@@ -1152,10 +1217,13 @@ export function config_reload(): void {
   RELOADED.forEach((f) => f());
 }
 
-export function config_provider_models(id: Provider, got: { models: Listed[]; stt?: Stt[] }): void {
+export function config_provider_models(id: Provider, got: { models: Listed[]; stt?: Stt[]; tts?: TtsModel[] }): void {
   LISTS.api[id] = got.models;
   if (got.stt !== undefined) {
     LISTS.stt[id] = got.stt;
+  }
+  if (got.tts !== undefined) {
+    LISTS.tts[id] = got.tts;
   }
   try {
     config_reload();
@@ -1167,6 +1235,7 @@ export function config_provider_models(id: Provider, got: { models: Listed[]; st
 export function config_clear_provider_lists(id: Provider): void {
   delete LISTS.api[id];
   delete LISTS.stt[id];
+  delete LISTS.tts[id];
 }
 
 export function config_effort_used(pick: Picked): void {
@@ -1226,6 +1295,10 @@ export function config_repair(file: Record<string, unknown>, repair_models = tru
   const vp = (config_str(next.voice_provider) ?? "").trim();
   if (vp !== "" && !apis.some((p) => p.id === vp)) {
     delete next.voice_provider;
+  }
+  const tp = (config_str(next.tts_provider) ?? "").trim();
+  if (tp !== "" && !apis.some((p) => p.id === tp)) {
+    delete next.tts_provider;
   }
   return next;
 }

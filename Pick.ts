@@ -41,6 +41,8 @@ export type Listed = { label: string; id: string; efforts: string[]; effort: str
 
 export type Stt = { id: string; zdr?: boolean };
 
+export type TtsModel = { id: string; zdr?: boolean; voices: string[]; formats: string[]; max_chars: number };
+
 export type ApiProvider = {
   id      : string;
   name    : string;
@@ -56,6 +58,7 @@ export type Lists = {
   own : Partial<Record<SubProvider, Listed[]>>;
   api : Record<string, Listed[] | null>;
   stt : Record<string, Stt[] | null>;
+  tts : Record<string, TtsModel[] | null>;
 };
 
 type ParsedPick = { provider: Provider; model: string; effort?: string };
