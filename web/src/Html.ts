@@ -426,42 +426,76 @@ function humanize_cron(expr: string): string {
   const every_min = /^\*\/(\d+)$/.exec(min);
   if (every_min !== null && hr === "*" && dom === "*" && mon === "*" && dow === "*") {
     const n = Number(every_min[1]);
-    return n === 1 ? "Every minute" : "Every " + n + " minutes";
-  }
-  if (/^\d+$/.test(min) && hr === "*" && dom === "*" && mon === "*" && dow === "*") {
-    const m = Number(min);
-    return m === 0 ? "Every hour" : "Every hour at :" + pad2(m);
-  }
-  const every_hr = /^\*\/(\d+)$/.exec(hr);
-  if (/^\d+$/.test(min) && every_hr !== null && dom === "*" && mon === "*" && dow === "*") {
-    const n = Number(every_hr[1]);
-    const m = Number(min);
-    const base = n === 1 ? "Every hour" : "Every " + n + " hours";
-    return m === 0 ? base : base + " at :" + pad2(m);
-  }
-  if (/^\d+$/.test(min) && /^\d+$/.test(hr) && mon === "*") {
-    const time = pad2(Number(hr)) + ":" + pad2(Number(min));
-    if (dom === "*" && dow === "*") return "Daily at " + time;
-    if (dom === "*" && dow !== "*") {
-      const label = parse_dow(dow);
-      if (label !== null) return label + " at " + time;
+    if (n >= 1 && 60 % n === 0) {
+      return n === 1 ? "Every minute" : "Every " + n + " minutes";
     }
-    if (/^\d+$/.test(dom) && dow === "*") {
-      return "Monthly on the " + ordinal(Number(dom)) + " at " + time;
+    return expr;
+  }
+  if (/^\d+$/.test(min)) {
+    const m = Number(min);
+    if (m < 0 || m > 59) return expr;
+    if (hr === "*" && dom === "*" && mon === "*" && dow === "*") {
+      return m === 0 ? "Every hour" : "Every hour at :" + pad2(m);
+    }
+    const every_hr = /^\*\/(\d+)$/.exec(hr);
+    if (every_hr !== null && dom === "*" && mon === "*" && dow === "*") {
+      const n = Number(every_hr[1]);
+      if (n >= 1 && 24 % n === 0) {
+        const base = n === 1 ? "Every hour" : "Every " + n + " hours";
+        return m === 0 ? base : base + " at :" + pad2(m);
+      }
+      return expr;
+    }
+    if (mon === "*") {
+      const prefix = dom === "*" && dow === "*"
+        ? "Daily"
+        : dom === "*" && dow !== "*"
+          ? parse_dow(dow)
+          : /^\d+$/.test(dom) && dow === "*" && Number(dom) >= 1 && Number(dom) <= 31
+            ? "Monthly on the " + ordinal(Number(dom))
+            : null;
+      if (prefix !== null) {
+        if (/^\d+$/.test(hr)) {
+          const h = Number(hr);
+          if (h >= 0 && h <= 23) {
+            return prefix + " at " + pad2(h) + ":" + pad2(m);
+          }
+        }
+        if (/^\d+(?:,\d+)+$/.test(hr)) {
+          const hrs = hr.split(",").map(Number);
+          if (hrs.every((h) => h >= 0 && h <= 23)) {
+            const times = hrs.map((h) => pad2(h) + ":" + pad2(m));
+            return prefix + " at " + join_list(times);
+          }
+        }
+        const hr_range = /^(\d+)-(\d+)$/.exec(hr);
+        if (hr_range !== null) {
+          const h1 = Number(hr_range[1]);
+          const h2 = Number(hr_range[2]);
+          if (h1 >= 0 && h2 <= 23 && h1 < h2) {
+            const span = pad2(h1) + ":" + pad2(m) + "–" + pad2(h2) + ":" + pad2(m);
+            return prefix + ", hourly " + span;
+          }
+        }
+      }
     }
   }
   return expr;
 }
 
+function local_at_text(at: string, zone: string): string {
+  const w = Timer.timer_wall(Date.parse(at), zone);
+  if (w === null) return at;
+  return w.y + "-" + pad2(w.mo) + "-" + pad2(w.d) + " " + pad2(w.h) + ":" + pad2(w.mi);
+}
+
 function humanize_at(at: string, zone: string): string {
-  const local = Timer.timer_when({ id: "", text: "", at, cron: null, zone }).replace(/^at /, "");
-  const m = /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)/.exec(local) ?? /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)/.exec(at);
-  if (m === null) return "Once · " + local;
-  const [, y, mo, d, h, mi] = m;
-  const month = MONTHS[Number(mo) - 1] ?? mo;
-  const now_year = new Date().getFullYear();
-  const date_part = Number(y) === now_year ? month + " " + Number(d) : month + " " + Number(d) + ", " + y;
-  return "Once · " + date_part + " at " + h + ":" + mi;
+  const w = Timer.timer_wall(Date.parse(at), zone);
+  if (w === null) return "Once · " + at;
+  const month = MONTHS[w.mo - 1] ?? String(w.mo);
+  const now_year = Timer.timer_wall(Date.now(), zone)?.y ?? new Date().getFullYear();
+  const date_part = w.y === now_year ? month + " " + w.d : month + " " + w.d + ", " + w.y;
+  return "Once · " + date_part + " at " + pad2(w.h) + ":" + pad2(w.mi);
 }
 
 export function schedule_label(t: Timer.Timer): string {
@@ -500,7 +534,7 @@ export function timers_html(timers: Timer.Timer[], open_tools: Set<string>, expa
   }
   return timers.map((t) => {
     const when_text = schedule_label(t);
-    const raw_when = t.cron === null ? t.at : t.cron;
+    const raw_when = t.cron === null ? local_at_text(t.at, t.zone) : t.cron;
     const tooltip = raw_when + " (" + t.zone + ")";
     const is_shell = t.device !== undefined && t.command !== undefined;
     const is_to = t.to !== undefined;

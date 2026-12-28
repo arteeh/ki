@@ -130,6 +130,8 @@ const SCHED_CONFIRM = $("#sched-confirm", HTMLDialogElement);
 const SCHED_OPEN_TOOLS = new Set<string>();
 const SCHED_EXPANDED = new Set<string>();
 let SCHED_CANCEL_ID: string | null = null;
+let SCHED_CANCEL_AGENT: string | null = null;
+let SCHED_BODY_SIG = "";
 
 const P = {
   rec     : null as { rec: Voice.Recorder; agent: string; at: number; base: string } | null,
@@ -948,14 +950,25 @@ function chat(): void {
   $("header button.who").onclick = () => go("/a/" + v.agent + "/edit");
   $("header .brain").onclick = () => go("/tree?a=" + v.agent);
   $("header .back").onclick = () => go(up_to());
+  const bind_backdrop = (dlg: HTMLDialogElement, on_close: () => void) => {
+    let down = false;
+    dlg.addEventListener("pointerdown", (ev) => { down = outside_dialog(dlg, ev); });
+    dlg.addEventListener("pointercancel", () => { down = false; });
+    dlg.addEventListener("cancel", () => { down = false; });
+    dlg.addEventListener("click", (ev) => {
+      const from = down;
+      down = false;
+      if (from && outside_dialog(dlg, ev)) {
+        on_close();
+      }
+    });
+  };
   $("header .timers").onclick = () => {
-    sched_draw();
+    sched_draw(true);
     if (!SCHED_DLG.open) SCHED_DLG.showModal();
   };
-  $("#schedules .sched-close").onclick = () => SCHED_DLG.close();
-  SCHED_DLG.addEventListener("click", (ev) => {
-    if (ev.target === SCHED_DLG) SCHED_DLG.close();
-  });
+  $("#schedules .sched-close").onclick = () => sched_close();
+  bind_backdrop(SCHED_DLG, () => sched_close());
   SCHED_BODY.addEventListener("toggle", (ev) => {
     const det = ev.target;
     if (det instanceof HTMLDetailsElement && det.dataset.tool !== undefined) {
@@ -970,7 +983,8 @@ function chat(): void {
       const id = more.dataset.more;
       if (SCHED_EXPANDED.has(id)) SCHED_EXPANDED.delete(id);
       else SCHED_EXPANDED.add(id);
-      sched_draw();
+      sched_draw(true);
+      SCHED_BODY.querySelector<HTMLElement>(`[data-more="${CSS.escape(id)}"]`)?.focus();
       return;
     }
     const cancel = t.closest<HTMLElement>("[data-cancel]");
@@ -979,6 +993,7 @@ function chat(): void {
       const item = v.timers.find((x) => x.id === id);
       if (item === undefined) return;
       SCHED_CANCEL_ID = id;
+      SCHED_CANCEL_AGENT = v.agent;
       const label = Html.schedule_label(item);
       const detail = item.device !== undefined ? label + " on " + item.device : item.to !== undefined ? label + " to " + item.to : label;
       $("#sched-confirm-desc").textContent = detail + ". This cannot be undone.";
@@ -986,21 +1001,22 @@ function chat(): void {
       $("#sched-confirm .keep").focus();
     }
   });
-  SCHED_CONFIRM.addEventListener("click", (ev) => {
-    if (ev.target === SCHED_CONFIRM) {
-      SCHED_CANCEL_ID = null;
-      SCHED_CONFIRM.close();
-    }
-  });
-  $("#sched-confirm .keep").onclick = () => {
+  const close_sched_confirm = () => {
     SCHED_CANCEL_ID = null;
-    SCHED_CONFIRM.close();
+    SCHED_CANCEL_AGENT = null;
+    if (SCHED_CONFIRM.open) SCHED_CONFIRM.close();
   };
+  bind_backdrop(SCHED_CONFIRM, close_sched_confirm);
+  SCHED_CONFIRM.addEventListener("cancel", () => {
+    SCHED_CANCEL_ID = null;
+    SCHED_CANCEL_AGENT = null;
+  });
+  $("#sched-confirm .keep").onclick = close_sched_confirm;
   $("#sched-confirm .danger").onclick = () => {
     const id = SCHED_CANCEL_ID;
-    SCHED_CANCEL_ID = null;
-    SCHED_CONFIRM.close();
-    if (id !== null) {
+    const agent = SCHED_CANCEL_AGENT;
+    close_sched_confirm();
+    if (id !== null && agent === v.agent && v.timers.some((x) => x.id === id)) {
       SCHED_OPEN_TOOLS.delete(id);
       SCHED_EXPANDED.delete(id);
       act({ $: "Unschedule", id });
@@ -3595,6 +3611,7 @@ function composer_switch(from: string, to: string): void {
   }
   if (from !== "" && from !== to) {
     Tts.tts_stop();
+    sched_close();
   }
   P.composer = to;
   mic_stop();
@@ -3611,8 +3628,14 @@ function composer_switch(from: string, to: string): void {
   P.rows = true;
 }
 
-// to another agent's chat: the server sends it, the box holds its draft
-function sched_draw(): void {
+function sched_close(): void {
+  SCHED_CANCEL_ID = null;
+  SCHED_CANCEL_AGENT = null;
+  if (SCHED_CONFIRM.open) SCHED_CONFIRM.close();
+  if (SCHED_DLG.open) SCHED_DLG.close();
+}
+
+function sched_draw(force = false): void {
   const n = v.timers.length;
   const has = n > 0;
   const btn = $("header .timers");
@@ -3626,6 +3649,14 @@ function sched_draw(): void {
   const live_ids = new Set(v.timers.map((t) => t.id));
   for (const id of SCHED_OPEN_TOOLS) if (!live_ids.has(id)) SCHED_OPEN_TOOLS.delete(id);
   for (const id of SCHED_EXPANDED) if (!live_ids.has(id)) SCHED_EXPANDED.delete(id);
+  if (!force && !SCHED_DLG.open) {
+    return;
+  }
+  const sig = JSON.stringify([v.agent, v.timers, [...SCHED_OPEN_TOOLS], [...SCHED_EXPANDED]]);
+  if (!force && sig === SCHED_BODY_SIG) {
+    return;
+  }
+  SCHED_BODY_SIG = sig;
   markup(SCHED_BODY, Html.timers_html(v.timers, SCHED_OPEN_TOOLS, SCHED_EXPANDED));
 }
 
@@ -3686,6 +3717,7 @@ function tts_rebind(): void {
   Tts.tts_rebind(v.agent, (msg_id) => ROWS_EL.querySelector<HTMLElement>(`.reply-wrap[data-a="${msg_id}"]`));
 }
 
+// to another agent's chat: the server sends it, the box holds its draft
 function chat_to(agent: string): void {
   const from = P.composer || v.agent;
   if (agent !== v.agent) {
@@ -3779,6 +3811,9 @@ function route(): void {
   const same = at === P.at;
   if (!same || !page) {
     document.querySelectorAll<HTMLDialogElement>(".models-dialog[open]").forEach((d) => d.close());
+  }
+  if (!same || !chat) {
+    sched_close();
   }
   if (!same) {
     if (page) {

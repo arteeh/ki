@@ -61,6 +61,13 @@ function wall_key(w: Wall): number {
   return (((w.y * 100 + w.mo) * 100 + w.d) * 100 + w.h) * 100 + w.mi;
 }
 
+export function timer_wall(ms: number, zone: string): Wall | null {
+  if (!Number.isFinite(ms) || !zone_ok(zone)) {
+    return null;
+  }
+  return wall(ms, zone);
+}
+
 function wall_show(ms: number, zone: string): string {
   const w = wall(ms, zone);
   const two = (n: number) => String(n).padStart(2, "0");
