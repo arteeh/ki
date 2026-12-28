@@ -612,7 +612,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 @media not (pointer: fine) { #import .desk { display: none; } }
 
 #log { flex: 1; min-height: 0; display: flex; flex-direction: column-reverse; overflow-y: auto; overflow-x: clip; overflow-anchor: auto; container-type: inline-size; container-name: pane; scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 26%, transparent) transparent; padding: 0; }
-#log.follow { overflow-anchor: none; }
+#log:is(.follow, .pinning) { overflow-anchor: none; }
 #log > .flow { flex-shrink: 0; width: min(var(--col), calc(100vw - var(--list, 0px) - max(var(--edge-pad), env(safe-area-inset-left)) - max(var(--edge-pad), env(safe-area-inset-right)))); max-width: 100%; margin: 0 auto auto; padding: 20px 0 12px; }
 
 /* Lane-change vertical spacing (8px same lane, 4px consecutive quiet tools, 24px lane flip & notes),
