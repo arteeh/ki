@@ -5977,7 +5977,7 @@ function settings_draw(page: Page, seq: number): void {
     const dialog = document.createElement("dialog");
     dialog.className = "models-dialog";
     dialog.setAttribute("aria-labelledby", "add-title");
-    const ph = allow_manual ? "Search or enter model ID" : "Filter models";
+    const ph = title.startsWith("Choose provider") ? "Filter providers" : title.startsWith("Choose voice") ? "Search or enter voice ID" : allow_manual ? "Search or enter model ID" : "Filter models";
     dialog.innerHTML = `<div class="bar"><h2 id="add-title">${Html.esc(title)}</h2><button class="chip" autofocus>Close</button></div><input type="search" placeholder="${ph}" aria-label="${ph}" enterkeyhint="done"><div class="model-results"></div>`;
     form.after(dialog);
     const search = find(dialog, "input", HTMLInputElement);
