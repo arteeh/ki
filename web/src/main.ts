@@ -114,6 +114,13 @@ const BOX = $(".composer .field", HTMLElement);
 const UPS = new Map<HTMLElement, XMLHttpRequest>();
 
 const BACK = $("#import [name=back]", HTMLInputElement);
+const SCHED_DLG = $("#schedules", HTMLDialogElement);
+const SCHED_BODY = $("#schedules .sched-body", HTMLElement);
+const SCHED_COUNT = $("#schedules .sched-count", HTMLElement);
+const SCHED_CONFIRM = $("#sched-confirm", HTMLDialogElement);
+const SCHED_OPEN_TOOLS = new Set<string>();
+const SCHED_EXPANDED = new Set<string>();
+let SCHED_CANCEL_ID: string | null = null;
 
 const P = {
   rec     : null as { rec: Voice.Recorder; agent: string; at: number; base: string } | null,
@@ -928,6 +935,64 @@ function chat(): void {
   $("header button.who").onclick = () => go("/a/" + v.agent + "/edit");
   $("header .brain").onclick = () => go("/tree?a=" + v.agent);
   $("header .back").onclick = () => go(up_to());
+  $("header .timers").onclick = () => {
+    sched_draw();
+    if (!SCHED_DLG.open) SCHED_DLG.showModal();
+  };
+  $("#schedules .sched-close").onclick = () => SCHED_DLG.close();
+  SCHED_DLG.addEventListener("click", (ev) => {
+    if (ev.target === SCHED_DLG) SCHED_DLG.close();
+  });
+  SCHED_BODY.addEventListener("toggle", (ev) => {
+    const det = ev.target;
+    if (det instanceof HTMLDetailsElement && det.dataset.tool !== undefined) {
+      if (det.open) SCHED_OPEN_TOOLS.add(det.dataset.tool);
+      else SCHED_OPEN_TOOLS.delete(det.dataset.tool);
+    }
+  }, true);
+  SCHED_BODY.addEventListener("click", (ev) => {
+    const t = ev.target as HTMLElement;
+    const more = t.closest<HTMLElement>("[data-more]");
+    if (more !== null && more.dataset.more !== undefined) {
+      const id = more.dataset.more;
+      if (SCHED_EXPANDED.has(id)) SCHED_EXPANDED.delete(id);
+      else SCHED_EXPANDED.add(id);
+      sched_draw();
+      return;
+    }
+    const cancel = t.closest<HTMLElement>("[data-cancel]");
+    if (cancel !== null && cancel.dataset.cancel !== undefined) {
+      const id = cancel.dataset.cancel;
+      const item = v.timers.find((x) => x.id === id);
+      if (item === undefined) return;
+      SCHED_CANCEL_ID = id;
+      const label = Html.schedule_label(item);
+      const detail = item.device !== undefined ? label + " on " + item.device : item.to !== undefined ? label + " to " + item.to : label;
+      $("#sched-confirm-desc").textContent = detail + ". This cannot be undone.";
+      if (!SCHED_CONFIRM.open) SCHED_CONFIRM.showModal();
+      $("#sched-confirm .keep").focus();
+    }
+  });
+  SCHED_CONFIRM.addEventListener("click", (ev) => {
+    if (ev.target === SCHED_CONFIRM) {
+      SCHED_CANCEL_ID = null;
+      SCHED_CONFIRM.close();
+    }
+  });
+  $("#sched-confirm .keep").onclick = () => {
+    SCHED_CANCEL_ID = null;
+    SCHED_CONFIRM.close();
+  };
+  $("#sched-confirm .danger").onclick = () => {
+    const id = SCHED_CANCEL_ID;
+    SCHED_CANCEL_ID = null;
+    SCHED_CONFIRM.close();
+    if (id !== null) {
+      SCHED_OPEN_TOOLS.delete(id);
+      SCHED_EXPANDED.delete(id);
+      act({ $: "Unschedule", id });
+    }
+  };
   WIDE.onchange = () => route();
   $(".mic").onclick = mic;
   file.onchange = () => {
@@ -3050,12 +3115,7 @@ function bars(): void {
   for (const el of document.querySelectorAll<HTMLElement>(".net")) {
     el.hidden = hidden;
   }
-  $(".timers").hidden = v.timers.length === 0;
-  $(".timers span").textContent = String(v.timers.length);
-  markup($("#timers ul"), Html.timers_html(v.timers));
-  if (v.timers.length === 0 && $("#timers").matches(":popover-open")) {
-    $("#timers").hidePopover();
-  }
+  sched_draw();
   const rec_here = P.rec !== null && P.rec.agent === v.agent;
   const mic_wait = mic_waiting();
   const locked = composer_locked();
@@ -3420,6 +3480,23 @@ function composer_switch(from: string, to: string): void {
 }
 
 // to another agent's chat: the server sends it, the box holds its draft
+function sched_draw(): void {
+  const n = v.timers.length;
+  const has = n > 0;
+  const btn = $("header .timers");
+  const cnt = $("header .timers .cnt");
+  btn.classList.toggle("with-count", has);
+  cnt.hidden = !has;
+  cnt.textContent = has ? String(n) : "";
+  btn.setAttribute("aria-label", has ? `Schedules (${n})` : "Schedules");
+  SCHED_COUNT.hidden = !has;
+  SCHED_COUNT.textContent = has ? String(n) : "";
+  const live_ids = new Set(v.timers.map((t) => t.id));
+  for (const id of SCHED_OPEN_TOOLS) if (!live_ids.has(id)) SCHED_OPEN_TOOLS.delete(id);
+  for (const id of SCHED_EXPANDED) if (!live_ids.has(id)) SCHED_EXPANDED.delete(id);
+  markup(SCHED_BODY, Html.timers_html(v.timers, SCHED_OPEN_TOOLS, SCHED_EXPANDED));
+}
+
 function tts_rebind(): void {
   Tts.tts_rebind(v.agent, (msg_id) => ROWS_EL.querySelector<HTMLElement>(`.msg.reply[data-a="${msg_id}"]`));
 }

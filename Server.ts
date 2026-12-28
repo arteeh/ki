@@ -188,7 +188,6 @@ const FULL       = "Ki's disk is full; try again soon.";
 const BATCH      = "/import.json";
 const SPARE      = 2 ** 30;
 
-const TIMER_TEXT = 200;
 const LAST       = 120;
 const RING          = 60000;
 const WAKE          = 60000;
@@ -3237,8 +3236,7 @@ namespace Chat {
     const batch = chat.batch;
     const why = chat.mem.hold[1];
     const importing = batch && { done: batch.all - Chat.time(batch), total: batch.all, why, msgs: batch.micros[0]?.length ?? 0, open: batch.open };
-    const cut_text = (text: string) => (text.length > TIMER_TEXT ? text.slice(0, TIMER_TEXT) + "…" : text);
-    const timers = chat.mem.timers.map((t) => ({ ...t, text: cut_text(t.text), ...(t.command === undefined ? {} : { command: cut_text(t.command) }) }));
+    const timers = chat.mem.timers;
     const off = Tools.off(chat.tools);
     const mcp = [...chat.tools.mcp.all.keys()].map((name) => ({ name, on: !off.includes(name) }));
     const talk = Chat.meter(chat);

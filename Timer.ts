@@ -219,7 +219,7 @@ export function timer_when(t: Timer): string {
   return t.cron === null ? "once, " + next : "cron " + t.cron + ", next " + next;
 }
 
-export function timer_status(t: Timer): string {
+function timer_status(t: Timer): string {
   const bits: string[] = [];
   if (t.pending === true) {
     bits.push("pending (device offline)");

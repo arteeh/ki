@@ -372,18 +372,140 @@ export function mcp_html(plugs: View.Plug[]): string[] {
   return plugs.length === 0 ? [none] : plugs.map(one);
 }
 
-export function timers_html(timers: Timer.Timer[]): string[] {
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function ordinal(n: number): string {
+  const v = n % 100;
+  if (v >= 11 && v <= 13) return n + "th";
+  return n + (["th", "st", "nd", "rd"][n % 10] ?? "th");
+}
+
+function join_list(arr: string[]): string {
+  if (arr.length <= 1) return arr[0] ?? "";
+  if (arr.length === 2) return arr[0] + " & " + arr[1];
+  return arr.slice(0, -1).join(", ") + " & " + arr[arr.length - 1];
+}
+
+function parse_dow(field: string): string | null {
+  if (field === "1-5") return "Weekdays";
+  if (field === "0,6" || field === "6,0" || field === "6,7" || field === "7,6") return "Weekends";
+  const single = /^([0-7])$/.exec(field);
+  if (single !== null) return "Every " + DAYS[Number(single[1]) % 7];
+  if (/^[0-7](,[0-7])+$/.test(field)) {
+    const names = [...new Set(field.split(",").map((d) => SHORT_DAYS[Number(d) % 7]))];
+    return "Every " + join_list(names);
+  }
+  const range = /^([0-7])-([0-7])$/.exec(field);
+  if (range !== null) return SHORT_DAYS[Number(range[1]) % 7] + "–" + SHORT_DAYS[Number(range[2]) % 7];
+  return null;
+}
+
+function humanize_cron(expr: string): string {
+  const parts = expr.trim().split(/\s+/);
+  if (parts.length !== 5) return expr;
+  const [min, hr, dom, mon, dow] = parts;
+  if (min === "*" && hr === "*" && dom === "*" && mon === "*" && dow === "*") {
+    return "Every minute";
+  }
+  const every_min = /^\*\/(\d+)$/.exec(min);
+  if (every_min !== null && hr === "*" && dom === "*" && mon === "*" && dow === "*") {
+    const n = Number(every_min[1]);
+    return n === 1 ? "Every minute" : "Every " + n + " minutes";
+  }
+  if (/^\d+$/.test(min) && hr === "*" && dom === "*" && mon === "*" && dow === "*") {
+    const m = Number(min);
+    return m === 0 ? "Every hour" : "Every hour at :" + pad2(m);
+  }
+  const every_hr = /^\*\/(\d+)$/.exec(hr);
+  if (/^\d+$/.test(min) && every_hr !== null && dom === "*" && mon === "*" && dow === "*") {
+    const n = Number(every_hr[1]);
+    const m = Number(min);
+    const base = n === 1 ? "Every hour" : "Every " + n + " hours";
+    return m === 0 ? base : base + " at :" + pad2(m);
+  }
+  if (/^\d+$/.test(min) && /^\d+$/.test(hr) && mon === "*") {
+    const time = pad2(Number(hr)) + ":" + pad2(Number(min));
+    if (dom === "*" && dow === "*") return "Daily at " + time;
+    if (dom === "*" && dow !== "*") {
+      const label = parse_dow(dow);
+      if (label !== null) return label + " at " + time;
+    }
+    if (/^\d+$/.test(dom) && dow === "*") {
+      return "Monthly on the " + ordinal(Number(dom)) + " at " + time;
+    }
+  }
+  return expr;
+}
+
+function humanize_at(at: string, zone: string): string {
+  const local = Timer.timer_when({ id: "", text: "", at, cron: null, zone }).replace(/^at /, "");
+  const m = /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)/.exec(local) ?? /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)/.exec(at);
+  if (m === null) return "Once · " + local;
+  const [, y, mo, d, h, mi] = m;
+  const month = MONTHS[Number(mo) - 1] ?? mo;
+  const now_year = new Date().getFullYear();
+  const date_part = Number(y) === now_year ? month + " " + Number(d) : month + " " + Number(d) + ", " + y;
+  return "Once · " + date_part + " at " + h + ":" + mi;
+}
+
+export function schedule_label(t: Timer.Timer): string {
+  return t.cron === null ? humanize_at(t.at, t.zone) : humanize_cron(t.cron);
+}
+
+function humanize_timeout(sec: number | undefined): string {
+  const s = sec ?? 60;
+  if (s < 60) return s + " s timeout";
+  if (s % 60 === 0) return s / 60 + " min timeout";
+  return Math.floor(s / 60) + "m " + (s % 60) + "s timeout";
+}
+
+function humanize_condition(t: Timer.Timer): string {
+  const when = t.when ?? "fail";
+  const offline = t.offline ?? "fail";
+  const has_prompt = t.text.trim() !== "";
+  const verb = t.to !== undefined ? "Message " + t.to : has_prompt ? "Prompt agent" : "Wake agent";
+  const bits: string[] = [];
+  if (when === "output" && offline === "fail") {
+    bits.push(verb + " on error, output, or if offline");
+  } else if (when === "fail" && offline === "fail") {
+    bits.push(verb + " on error or if offline");
+  } else {
+    bits.push(when === "output" ? verb + " on error or output" : verb + " on error");
+    if (offline === "defer") bits.push("retry when back online");
+    if (offline === "skip") bits.push("skip if offline");
+  }
+  bits.push(humanize_timeout(t.timeout));
+  return bits.join(" · ");
+}
+
+export function timers_html(timers: Timer.Timer[], open_tools: Set<string>, expanded: Set<string>): string[] {
+  if (timers.length === 0) {
+    return [`<p class="sched-empty">You can ask your agent to schedule future tasks, and they will show up here!</p>`];
+  }
   return timers.map((t) => {
-    const cancel = `<button class="cancel"${act_html({ $: "Unschedule", id: t.id })}>Cancel</button>`;
-    const target = t.to !== undefined
-      ? `<span class="target">to ${esc(t.to)}</span>`
-      : t.device !== undefined && t.command !== undefined
-        ? `<span class="target">on ${esc(t.device)}</span><code class="cmd">${esc(t.command)}</code>`
+    const when_text = schedule_label(t);
+    const raw_when = t.cron === null ? t.at : t.cron;
+    const tooltip = raw_when + " (" + t.zone + ")";
+    const is_shell = t.device !== undefined && t.command !== undefined;
+    const is_to = t.to !== undefined;
+    const tool_block = is_shell
+      ? `<details class="msg tool line" data-tool="${esc(t.id)}"${open_tools.has(t.id) ? " open" : ""}><summary><span class="ic" aria-hidden="true">⌨️</span><b>shell</b><span class="arg">${esc(t.command ?? "")}</span><span class="on">· ${esc(t.device ?? "")}</span></summary><div class="full"><pre>${esc(t.command ?? "")}</pre></div></details>`
+      : is_to
+        ? `<div class="msg tool line"><div class="sum"><span class="ic" aria-hidden="true">💬</span><b>message</b><span class="arg">${esc(t.to ?? "")}</span></div></div>`
         : "";
-    const text = t.text === "" ? "" : `<span class="text">${esc(t.text)}</span>`;
-    const status = Timer.timer_status(t);
-    const meta = status === "" ? "" : `<span class="status">${esc(status)}</span>`;
-    return `<li data-id="${esc(t.id)}"><span class="when">${esc(Timer.timer_when(t))}</span>${target}${text}${meta}${cancel}</li>`;
+    const cond_block = is_shell ? `<p class="sched-cond">${esc(humanize_condition(t))}</p>` : "";
+    const is_long = t.text !== "" && (t.text.length > 220 || t.text.split("\n").length > 4);
+    const is_open = expanded.has(t.id);
+    const text_block = t.text === ""
+      ? ""
+      : `<div class="sched-text-wrap"><p class="sched-text${is_long && !is_open ? " clamped" : ""}">${esc(t.text)}</p>${is_long ? `<button type="button" class="sched-more" data-more="${esc(t.id)}">${is_open ? "Show less" : "Show more"}</button>` : ""}</div>`;
+    return `<article class="sched-card" data-id="${esc(t.id)}"><div class="sched-head"><span class="sched-when" title="${esc(tooltip)}">${esc(when_text)}</span><button type="button" class="sched-cancel" data-cancel="${esc(t.id)}">Cancel</button></div>${tool_block}${cond_block}${text_block}</article>`;
   });
 }
 
