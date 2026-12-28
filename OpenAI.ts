@@ -38,6 +38,9 @@ const TTS_AUDIO_MAX = 20 * 1024 * 1024;
 const TTS_CACHE_MAX = 128 * 1024 * 1024;
 const TTS_TMP_TTL   = 5 * 60 * 1000;
 
+const TTS_ERR_MAX   = 16 * 1024;
+const O_NOFOLLOW    = fs.constants.O_NOFOLLOW ?? 0;
+
 const TTS_EXT_TYPES: Record<string, string> = {
   mp3  : "audio/mpeg",
   wav  : "audio/wav",
@@ -46,56 +49,119 @@ const TTS_EXT_TYPES: Record<string, string> = {
   aac  : "audio/aac",
   flac : "audio/flac",
   webm : "audio/webm",
+  m4a  : "audio/mp4",
 };
+
+const TTS_TYPE_EXTS: Record<string, string> = Object.fromEntries(
+  Object.entries(TTS_EXT_TYPES).map(([ext, type]) => [type, ext]),
+);
+
+const TTS_HASH_RE       = /^[0-9a-f]{64}$/;
+const TTS_CACHE_FILE_RE = /^[0-9a-f]{64}\.(mp3|wav|ogg|opus|aac|flac|webm|m4a)$/;
+const TTS_TMP_FILE_RE   = /^\.ki-tts-[0-9a-f]{16}\.tmp$/;
 
 type TtsOut = { audio: ArrayBuffer; type: string };
 
 const TTS_INFLIGHT = new Map<string, Promise<TtsOut>>();
 
-function tts_cache_dir(): string {
-  return path.join(config.DIR, "cache", "tts");
+function ensure_private_dir(dir: string, create: boolean): boolean {
+  try {
+    const st = fs.lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      return false;
+    }
+    if ((st.mode & 0o777) !== 0o700) {
+      try { fs.chmodSync(dir, 0o700); } catch {}
+    }
+    return true;
+  } catch {
+    if (!create) {
+      return false;
+    }
+    try {
+      fs.mkdirSync(dir, { mode: 0o700 });
+      const st = fs.lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return false;
+      }
+      try { fs.chmodSync(dir, 0o700); } catch {}
+      return true;
+    } catch {
+      return false;
+    }
+  }
 }
 
-function tts_type_ext(type: string, format: string): string {
-  if (type === "audio/wav" || type === "audio/x-wav" || type === "audio/wave") return "wav";
-  if (type === "audio/ogg") return "ogg";
-  if (type === "audio/opus") return "opus";
-  if (type === "audio/aac") return "aac";
-  if (type === "audio/flac") return "flac";
-  if (type === "audio/webm") return "webm";
-  if (type === "audio/mpeg" || type === "audio/mp3") return "mp3";
-  return format in TTS_EXT_TYPES ? format : "mp3";
+function tts_cache_dir_safe(create: boolean): string | null {
+  const root = path.join(config.DIR, "cache");
+  if (!ensure_private_dir(root, create)) {
+    return null;
+  }
+  const dir = path.join(root, "tts");
+  return ensure_private_dir(dir, create) ? dir : null;
 }
 
 function tts_cache_read(hash: string): TtsOut | null {
-  const dir = tts_cache_dir();
-  if (!fs.existsSync(dir)) {
+  if (!TTS_HASH_RE.test(hash)) {
+    return null;
+  }
+  const dir = tts_cache_dir_safe(false);
+  if (dir === null) {
     return null;
   }
   for (const [ext, type] of Object.entries(TTS_EXT_TYPES)) {
     const file = path.join(dir, hash + "." + ext);
+    let fd = -1;
     try {
-      const buf = fs.readFileSync(file);
-      if (buf.length === 0) continue;
+      const lst = fs.lstatSync(file);
+      if (lst.isSymbolicLink() || !lst.isFile() || lst.size <= 0 || lst.size > TTS_AUDIO_MAX) {
+        continue;
+      }
+      fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW);
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.size <= 0 || st.size > TTS_AUDIO_MAX) {
+        continue;
+      }
+      const buf = fs.readFileSync(fd);
+      if (buf.length === 0 || buf.length > TTS_AUDIO_MAX) {
+        continue;
+      }
       const now = new Date();
-      try { fs.utimesSync(file, now, now); } catch {}
+      try { fs.futimesSync(fd, now, now); } catch {}
       return { audio: new Uint8Array(buf).buffer, type };
-    } catch {}
+    } catch {
+      // Cache miss or unreadable entry
+    } finally {
+      if (fd !== -1) {
+        try { fs.closeSync(fd); } catch {}
+      }
+    }
   }
   return null;
 }
 
 function tts_cache_evict(dir: string): void {
   try {
+    const dir_st = fs.lstatSync(dir);
+    if (dir_st.isSymbolicLink() || !dir_st.isDirectory()) {
+      return;
+    }
     const now = Date.now();
     const kept: Array<{ file: string; size: number; mtime: number }> = [];
     let total = 0;
     for (const name of fs.readdirSync(dir)) {
+      const is_tmp = TTS_TMP_FILE_RE.test(name);
+      const is_cache = !is_tmp && TTS_CACHE_FILE_RE.test(name);
+      if (!is_tmp && !is_cache) {
+        continue;
+      }
       const file = path.join(dir, name);
       try {
-        const st = fs.statSync(file);
-        if (!st.isFile()) continue;
-        if (name.includes(".tmp.")) {
+        const st = fs.lstatSync(file);
+        if (st.isSymbolicLink() || !st.isFile()) {
+          continue;
+        }
+        if (is_tmp) {
           if (now - st.mtimeMs > TTS_TMP_TTL) {
             try { fs.unlinkSync(file); } catch {}
           }
@@ -112,6 +178,8 @@ function tts_cache_evict(dir: string): void {
     for (const item of kept) {
       if (total <= TTS_CACHE_MAX) break;
       try {
+        const st = fs.lstatSync(item.file);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
         fs.unlinkSync(item.file);
         total -= item.size;
       } catch {}
@@ -120,25 +188,40 @@ function tts_cache_evict(dir: string): void {
 }
 
 function tts_cache_write(hash: string, ext: string, bytes: Uint8Array): void {
-  if (bytes.byteLength === 0 || bytes.byteLength > TTS_CACHE_MAX) {
+  if (!TTS_HASH_RE.test(hash) || !Object.hasOwn(TTS_EXT_TYPES, ext)) {
     return;
   }
-  const dir = tts_cache_dir();
-  let tmp = "";
+  if (bytes.byteLength === 0 || bytes.byteLength > TTS_AUDIO_MAX || bytes.byteLength > TTS_CACHE_MAX) {
+    return;
+  }
+  const dir = tts_cache_dir_safe(true);
+  if (dir === null) {
+    return;
+  }
+  const dest = path.join(dir, hash + "." + ext);
   try {
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      try { fs.chmodSync(dir, 0o700); } catch {}
+    const existing = fs.lstatSync(dest);
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      return;
     }
-    const rand = crypto.randomBytes(6).toString("hex");
-    tmp = path.join(dir, hash + "." + ext + ".tmp." + rand);
-    const dest = path.join(dir, hash + "." + ext);
-    fs.writeFileSync(tmp, bytes, { mode: 0o600 });
-    try { fs.chmodSync(tmp, 0o600); } catch {}
+  } catch {}
+  let tmp = "";
+  let fd = -1;
+  try {
+    const rand = crypto.randomBytes(8).toString("hex");
+    tmp = path.join(dir, ".ki-tts-" + rand + ".tmp");
+    fd = fs.openSync(tmp, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | O_NOFOLLOW, 0o600);
+    fs.writeFileSync(fd, bytes);
+    try { fs.fchmodSync(fd, 0o600); } catch {}
+    fs.closeSync(fd);
+    fd = -1;
     fs.renameSync(tmp, dest);
     tmp = "";
     tts_cache_evict(dir);
   } catch {
+    if (fd !== -1) {
+      try { fs.closeSync(fd); } catch {}
+    }
     if (tmp !== "") {
       try { fs.unlinkSync(tmp); } catch {}
     }
@@ -530,7 +613,8 @@ export namespace OpenAI {
           throw new Error("Speech failed: " + err_redact(err_why(err), [key]), { cause: err });
         }
         if (!res.ok) {
-          const raw = await res.text().catch(() => "");
+          const err_bytes = await read_bytes(res.body, res.headers.get("content-length"), TTS_ERR_MAX).catch(() => null);
+          const raw = err_bytes === null ? "" : new TextDecoder().decode(err_bytes);
           let msg = "HTTP " + res.status;
           try {
             const parsed: unknown = JSON.parse(raw);
@@ -540,23 +624,41 @@ export namespace OpenAI {
           }
           throw new Error("Speech failed: " + err_redact(msg, [key]));
         }
+        const ct = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+        if (!ct.startsWith("audio/") && ct !== "application/octet-stream") {
+          await res.body?.cancel().catch(() => {});
+          throw new Error("Speech failed: unexpected content-type " + (ct || "(none)"));
+        }
         const bytes = await read_bytes(res.body, res.headers.get("content-length"), TTS_AUDIO_MAX);
         if (bytes === null) {
           throw new Error("Speech audio exceeded maximum size.");
         }
         const copy = new Uint8Array(bytes);
-        const ct = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-        const type = ct.startsWith("audio/") ? ct : format === "wav" ? "audio/wav" : format === "ogg" || format === "opus" ? "audio/ogg" : "audio/mpeg";
-        tts_cache_write(hash, tts_type_ext(type, format), copy);
+        let type: string;
+        let cache_ext: string | null = null;
+        if (ct === "application/octet-stream") {
+          if (Object.hasOwn(TTS_EXT_TYPES, format)) {
+            cache_ext = format;
+            type = TTS_EXT_TYPES[format];
+          } else {
+            type = ct;
+          }
+        } else {
+          type = ct;
+          cache_ext = Object.hasOwn(TTS_TYPE_EXTS, ct) ? TTS_TYPE_EXTS[ct] : null;
+        }
+        if (cache_ext !== null) {
+          tts_cache_write(hash, cache_ext, copy);
+        }
         return { audio: copy.buffer, type };
       })();
-      job.catch(() => {});
-      TTS_INFLIGHT.set(hash, job);
-      void job.finally(() => {
+      const cleanup = () => {
         if (TTS_INFLIGHT.get(hash) === job) {
           TTS_INFLIGHT.delete(hash);
         }
-      });
+      };
+      TTS_INFLIGHT.set(hash, job);
+      job.then(cleanup, cleanup);
     }
 
     return await race_abort(job, signal);

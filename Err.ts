@@ -32,6 +32,7 @@ export async function read_bytes(stream: ReadableStream<Uint8Array> | null, cont
   if (content_length !== null) {
     const cl = Number(content_length);
     if (Number.isFinite(cl) && cl > max) {
+      await stream?.cancel().catch(() => {});
       return null;
     }
   }
