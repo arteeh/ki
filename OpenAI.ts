@@ -1,3 +1,6 @@
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { is_compactor, type Ask, type Img, type Media } from "./AskAI.ts";
 import { Agent, type Emit, type Entry, type Item, type Step, type Tool, type Use, type Wire, type WireTarget } from "./Agent.ts";
 import * as config from "./Config.ts";
@@ -32,6 +35,134 @@ type State = { res: Res | null; error: Fail };
 // model then fills one it would leave out (#207)
 const LOOSE = ["zoom", "search_memory", "agent", "schedule", "view_media", "download"];
 const TTS_AUDIO_MAX = 20 * 1024 * 1024;
+const TTS_CACHE_MAX = 128 * 1024 * 1024;
+const TTS_TMP_TTL   = 5 * 60 * 1000;
+
+const TTS_EXT_TYPES: Record<string, string> = {
+  mp3  : "audio/mpeg",
+  wav  : "audio/wav",
+  ogg  : "audio/ogg",
+  opus : "audio/opus",
+  aac  : "audio/aac",
+  flac : "audio/flac",
+  webm : "audio/webm",
+};
+
+type TtsOut = { audio: ArrayBuffer; type: string };
+
+const TTS_INFLIGHT = new Map<string, Promise<TtsOut>>();
+
+function tts_cache_dir(): string {
+  return path.join(config.DIR, "cache", "tts");
+}
+
+function tts_type_ext(type: string, format: string): string {
+  if (type === "audio/wav" || type === "audio/x-wav" || type === "audio/wave") return "wav";
+  if (type === "audio/ogg") return "ogg";
+  if (type === "audio/opus") return "opus";
+  if (type === "audio/aac") return "aac";
+  if (type === "audio/flac") return "flac";
+  if (type === "audio/webm") return "webm";
+  if (type === "audio/mpeg" || type === "audio/mp3") return "mp3";
+  return format in TTS_EXT_TYPES ? format : "mp3";
+}
+
+function tts_cache_read(hash: string): TtsOut | null {
+  const dir = tts_cache_dir();
+  if (!fs.existsSync(dir)) {
+    return null;
+  }
+  for (const [ext, type] of Object.entries(TTS_EXT_TYPES)) {
+    const file = path.join(dir, hash + "." + ext);
+    try {
+      const buf = fs.readFileSync(file);
+      if (buf.length === 0) continue;
+      const now = new Date();
+      try { fs.utimesSync(file, now, now); } catch {}
+      return { audio: new Uint8Array(buf).buffer, type };
+    } catch {}
+  }
+  return null;
+}
+
+function tts_cache_evict(dir: string): void {
+  try {
+    const now = Date.now();
+    const kept: Array<{ file: string; size: number; mtime: number }> = [];
+    let total = 0;
+    for (const name of fs.readdirSync(dir)) {
+      const file = path.join(dir, name);
+      try {
+        const st = fs.statSync(file);
+        if (!st.isFile()) continue;
+        if (name.includes(".tmp.")) {
+          if (now - st.mtimeMs > TTS_TMP_TTL) {
+            try { fs.unlinkSync(file); } catch {}
+          }
+          continue;
+        }
+        total += st.size;
+        kept.push({ file, size: st.size, mtime: st.mtimeMs });
+      } catch {}
+    }
+    if (total <= TTS_CACHE_MAX) {
+      return;
+    }
+    kept.sort((a, b) => a.mtime - b.mtime);
+    for (const item of kept) {
+      if (total <= TTS_CACHE_MAX) break;
+      try {
+        fs.unlinkSync(item.file);
+        total -= item.size;
+      } catch {}
+    }
+  } catch {}
+}
+
+function tts_cache_write(hash: string, ext: string, bytes: Uint8Array): void {
+  if (bytes.byteLength === 0 || bytes.byteLength > TTS_CACHE_MAX) {
+    return;
+  }
+  const dir = tts_cache_dir();
+  let tmp = "";
+  try {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      try { fs.chmodSync(dir, 0o700); } catch {}
+    }
+    const rand = crypto.randomBytes(6).toString("hex");
+    tmp = path.join(dir, hash + "." + ext + ".tmp." + rand);
+    const dest = path.join(dir, hash + "." + ext);
+    fs.writeFileSync(tmp, bytes, { mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch {}
+    fs.renameSync(tmp, dest);
+    tmp = "";
+    tts_cache_evict(dir);
+  } catch {
+    if (tmp !== "") {
+      try { fs.unlinkSync(tmp); } catch {}
+    }
+  }
+}
+
+function race_abort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) {
+    return promise;
+  }
+  if (signal.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const on_abort = () => {
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", on_abort, { once: true });
+    promise.then(
+      (val) => { signal.removeEventListener("abort", on_abort); resolve(val); },
+      (err: unknown) => { signal.removeEventListener("abort", on_abort); reject(err instanceof Error ? err : new Error(String(err))); },
+    );
+  });
+}
 
 export class SpeechLimitError extends Error {
   readonly max_chars: number;
@@ -337,7 +468,7 @@ export namespace OpenAI {
     return { text: str(get(out, "text")) };
   }
 
-  export async function speak(raw_text: string, signal?: AbortSignal): Promise<{ audio: ArrayBuffer; type: string } | null> {
+  export async function speak(raw_text: string, signal?: AbortSignal): Promise<TtsOut | null> {
     const cleaned = Speech.clean(raw_text);
     if (cleaned === "") {
       return null;
@@ -360,50 +491,75 @@ export namespace OpenAI {
       throw new SpeechLimitError(max_chars);
     }
     const voice = config.TTS_VOICE.trim();
-    const body = {
-      model           : config.TTS,
-      input           : cleaned,
-      ...(voice === "" ? {} : { voice }),
-      response_format : format,
-      ...(openrouter && config.TTS_ZDR ? { provider: { zdr: true } } : {}),
-    };
-    const headers: Record<string, string> = { "content-type": "application/json" };
-    if (key !== "") {
-      headers.authorization = "Bearer " + key;
+    const zdr = openrouter && config.TTS_ZDR;
+    const hash = crypto.createHash("sha256")
+      .update(JSON.stringify([prov.url, config.TTS, voice, format, zdr ? 1 : 0, cleaned]))
+      .digest("hex");
+
+    const cached = tts_cache_read(hash);
+    if (cached !== null) {
+      return cached;
     }
-    if (openrouter) {
-      headers["x-title"] = "Ki";
-    }
-    let res: Response;
-    try {
-      res = await fetch(prov.url + "/audio/speech", {
-        method : "POST",
-        headers,
-        body   : JSON.stringify(body),
-        signal : signal === undefined ? AbortSignal.timeout(45e3) : AbortSignal.any([signal, AbortSignal.timeout(45e3)]),
-      });
-    } catch (err) {
-      throw new Error("Speech failed: " + err_redact(err_why(err), [key]), { cause: err });
-    }
-    if (!res.ok) {
-      const raw = await res.text().catch(() => "");
-      let msg = "HTTP " + res.status;
-      try {
-        const parsed: unknown = JSON.parse(raw);
-        msg = text_of(get(get(parsed, "error"), "message"), msg);
-      } catch {
-        if (raw.trim() !== "") msg = raw.trim().slice(0, 200);
+
+    let job = TTS_INFLIGHT.get(hash);
+    if (job === undefined) {
+      const body = {
+        model           : config.TTS,
+        input           : cleaned,
+        ...(voice === "" ? {} : { voice }),
+        response_format : format,
+        ...(zdr ? { provider: { zdr: true } } : {}),
+      };
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (key !== "") {
+        headers.authorization = "Bearer " + key;
       }
-      throw new Error("Speech failed: " + err_redact(msg, [key]));
+      if (openrouter) {
+        headers["x-title"] = "Ki";
+      }
+      job = (async (): Promise<TtsOut> => {
+        let res: Response;
+        try {
+          res = await fetch(prov.url + "/audio/speech", {
+            method : "POST",
+            headers,
+            body   : JSON.stringify(body),
+            signal : AbortSignal.timeout(45e3),
+          });
+        } catch (err) {
+          throw new Error("Speech failed: " + err_redact(err_why(err), [key]), { cause: err });
+        }
+        if (!res.ok) {
+          const raw = await res.text().catch(() => "");
+          let msg = "HTTP " + res.status;
+          try {
+            const parsed: unknown = JSON.parse(raw);
+            msg = text_of(get(get(parsed, "error"), "message"), msg);
+          } catch {
+            if (raw.trim() !== "") msg = raw.trim().slice(0, 200);
+          }
+          throw new Error("Speech failed: " + err_redact(msg, [key]));
+        }
+        const bytes = await read_bytes(res.body, res.headers.get("content-length"), TTS_AUDIO_MAX);
+        if (bytes === null) {
+          throw new Error("Speech audio exceeded maximum size.");
+        }
+        const copy = new Uint8Array(bytes);
+        const ct = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+        const type = ct.startsWith("audio/") ? ct : format === "wav" ? "audio/wav" : format === "ogg" || format === "opus" ? "audio/ogg" : "audio/mpeg";
+        tts_cache_write(hash, tts_type_ext(type, format), copy);
+        return { audio: copy.buffer, type };
+      })();
+      job.catch(() => {});
+      TTS_INFLIGHT.set(hash, job);
+      void job.finally(() => {
+        if (TTS_INFLIGHT.get(hash) === job) {
+          TTS_INFLIGHT.delete(hash);
+        }
+      });
     }
-    const bytes = await read_bytes(res.body, res.headers.get("content-length"), TTS_AUDIO_MAX);
-    if (bytes === null) {
-      throw new Error("Speech audio exceeded maximum size.");
-    }
-    const audio = new Uint8Array(bytes).buffer;
-    const ct = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-    const type = ct.startsWith("audio/") ? ct : format === "wav" ? "audio/wav" : format === "ogg" || format === "opus" ? "audio/ogg" : "audio/mpeg";
-    return { audio, type };
+
+    return await race_abort(job, signal);
   }
 
   export function resolve_wire(ask: Ask): WireTarget {

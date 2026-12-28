@@ -4,6 +4,7 @@
 import { Speech } from "../../Speech.ts";
 
 const CACHE_MAX       = 20;
+const CHUNK_CACHE_MAX = 64;
 const CACHE_MAX_BYTES = 24 * 1024 * 1024;
 const FIRST_MAX       = 260;
 const CHUNK_MAX       = 650;
@@ -38,6 +39,9 @@ type CacheEntry = { blobs: Blob[]; bytes: number };
 
 const CACHE = new Map<string, CacheEntry>();
 let CACHE_BYTES = 0;
+
+const CHUNK_CACHE = new Map<string, Blob>();
+let CHUNK_CACHE_BYTES = 0;
 
 let ACTIVE: Session | null = null;
 let AUDIO: HTMLAudioElement | null = null;
@@ -110,9 +114,43 @@ function cache_put(key: string, blobs: Blob[]): void {
   }
 }
 
+function chunk_cache_get(text: string): Blob | null {
+  const hit = CHUNK_CACHE.get(text);
+  if (hit === undefined) {
+    return null;
+  }
+  CHUNK_CACHE.delete(text);
+  CHUNK_CACHE.set(text, hit);
+  return hit;
+}
+
+function chunk_cache_put(text: string, blob: Blob): void {
+  if (blob.size === 0 || blob.size > CACHE_MAX_BYTES) {
+    return;
+  }
+  const prev = CHUNK_CACHE.get(text);
+  if (prev !== undefined) {
+    CHUNK_CACHE_BYTES -= prev.size;
+    CHUNK_CACHE.delete(text);
+  }
+  CHUNK_CACHE.set(text, blob);
+  CHUNK_CACHE_BYTES += blob.size;
+  while (CHUNK_CACHE.size > CHUNK_CACHE_MAX || CHUNK_CACHE_BYTES > CACHE_MAX_BYTES) {
+    const first = CHUNK_CACHE.keys().next().value;
+    if (first === undefined) break;
+    const evicted = CHUNK_CACHE.get(first);
+    if (evicted !== undefined) {
+      CHUNK_CACHE_BYTES -= evicted.size;
+    }
+    CHUNK_CACHE.delete(first);
+  }
+}
+
 export function tts_cache_clear(): void {
   CACHE.clear();
   CACHE_BYTES = 0;
+  CHUNK_CACHE.clear();
+  CHUNK_CACHE_BYTES = 0;
 }
 
 async function fetch_chunk(text: string, signal: AbortSignal): Promise<Blob | null> {
@@ -137,11 +175,22 @@ function start_fetch(s: Session, slot: Slot): void {
   if (slot.done || slot.pending !== null) {
     return;
   }
+  const hit = chunk_cache_get(slot.text);
+  if (hit !== null) {
+    slot.blob = hit;
+    slot.done = true;
+    cache_completed(s);
+    return;
+  }
   slot.pending = fetch_chunk(slot.text, s.abort.signal)
     .then((blob) => {
+      if (blob !== null) {
+        chunk_cache_put(slot.text, blob);
+      }
       slot.blob = blob;
       slot.done = true;
       slot.pending = null;
+      cache_completed(s);
       return blob;
     })
     .catch((err: unknown) => {
@@ -381,13 +430,16 @@ export function tts_play(
       return;
     }
     cache_key = key;
-    slots = Speech.chunk(cleaned, FIRST_MAX, CHUNK_MAX, max_chars).map((chunk) => ({
-      text    : chunk,
-      weight  : Math.max(1, chunk.length),
-      blob    : null,
-      pending : null,
-      done    : false,
-    }));
+    slots = Speech.chunk(cleaned, FIRST_MAX, CHUNK_MAX, max_chars).map((chunk) => {
+      const hit = chunk_cache_get(chunk);
+      return {
+        text    : chunk,
+        weight  : Math.max(1, chunk.length),
+        blob    : hit,
+        pending : null,
+        done    : hit !== null,
+      };
+    });
   }
   if (slots.length === 0) {
     return;
@@ -406,6 +458,7 @@ export function tts_play(
     on_change,
     on_error,
   };
+  cache_completed(s);
   ACTIVE = s;
   apply_el(el, 0);
   s.on_change();
