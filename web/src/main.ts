@@ -891,7 +891,7 @@ function chat(): void {
         mic_discard();
       } else if (Tts.tts_speaking()) {
         ev.preventDefault();
-        Tts.tts_stop(true);
+        Tts.tts_stop();
       }
     }
   });
@@ -1221,17 +1221,7 @@ function submit(): void {
   const picked = [...SLASH.picked];
   SLASH.picked.clear();
   const agent = P.composer || v.agent;
-  const aloud = !stop && v.tts === true && Tts.tts_auto();
-  if (!stop) {
-    Tts.tts_unlock();
-    if (aloud) {
-      const skip = queued_user_count(v.agent);
-      Tts.tts_arm(v.agent, last_user_id(), skip, v.busy || v.queue.length > 0 || skip > 0);
-    } else if (!v.busy) {
-      Tts.tts_disarm(v.agent);
-    }
-  }
-  act({ $: "Send", text: Box.box_text(), ...(picked.length === 0 ? {} : { picked }), ...(aloud ? { aloud: true } : {}) });
+  act({ $: "Send", text: Box.box_text(), ...(picked.length === 0 ? {} : { picked }) });
   if (!stop) {
     draft_cancel(agent);
     DRAFT.dirty.delete(agent);
@@ -1348,7 +1338,7 @@ function act(a: View.Act): void {
 
 function click(ev: MouseEvent): void {
   const target = ev.target as HTMLElement;
-  const el = target.closest<HTMLElement>("[data-act], [data-copy], [data-go], [data-knob], [data-play], .aloud, .choices > button, .imp");
+  const el = target.closest<HTMLElement>("[data-act], [data-copy], [data-go], [data-knob], [data-play], .choices > button, .imp");
   const sel = getSelection();
   const pic = Viewer.viewer_pic(target);
   if (pic !== null && !(ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) && (sel === null || sel.isCollapsed)) {
@@ -1360,16 +1350,6 @@ function click(ev: MouseEvent): void {
     return;
   }
   if (el === null || (sel !== null && !sel.isCollapsed && el.contains(sel.focusNode))) {
-    return;
-  }
-  if (el.classList.contains("aloud")) {
-    Tts.tts_unlock();
-    if (Tts.tts_speaking()) {
-      Tts.tts_stop(true);
-    } else {
-      Tts.tts_set_auto(!Tts.tts_auto());
-      draw();
-    }
     return;
   }
   if (el.dataset.play !== undefined) {
@@ -1820,8 +1800,7 @@ function mic_stop(send = false): void {
 }
 
 async function mic(): Promise<void> {
-  Tts.tts_unlock();
-  Tts.tts_stop(true);
+  Tts.tts_stop();
   if (composer_locked() && P.rec?.agent !== v.agent) {
     return;
   }
@@ -1915,17 +1894,7 @@ function meter(rec: Voice.Recorder): void {
 }
 
 function words(audio: Blob, agent: string, at: number, rev: number, send = false): void {
-  const aloud = send && v.tts === true && Tts.tts_auto();
-  if (send) {
-    Tts.tts_unlock();
-    if (aloud) {
-      const skip = queued_user_count(agent);
-      Tts.tts_arm(agent, agent === v.agent ? last_user_id() : -1, skip, v.busy || v.queue.length > 0 || skip > 0);
-    } else if (!v.busy) {
-      Tts.tts_disarm(agent);
-    }
-  }
-  const act: View.Client = { $: "voice", type: audio.type, body: () => audio, agent, ...(rev >= 0 ? { at, rev } : {}), tab: v.tab, ...(send ? { send: true } : {}), ...(aloud ? { aloud: true } : {}) };
+  const act: View.Client = { $: "voice", type: audio.type, body: () => audio, agent, ...(rev >= 0 ? { at, rev } : {}), tab: v.tab, ...(send ? { send: true } : {}) };
   View.link_send(v, act, (out) => heard(agent, out));
   draw();
 }
@@ -2789,7 +2758,7 @@ function paint(): void {
   }
   markup(TAIL_EL, View.view_tail(v).map(Html.row_html), spares === null ? null : []);
   Box.box_sizes(TAIL_EL);
-  tts_sync();
+  tts_rebind();
   $("#log").classList.toggle("still", v.on !== v.agent);
   flow_snap();
   models();
@@ -2941,19 +2910,12 @@ function bars(): void {
     mic_btn.removeAttribute("aria-disabled");
     mic_btn.title = rec_here ? "Stop and edit" : "Dictate";
   }
-  const tts_live = Tts.tts_speaking();
-  const tts_auto = Tts.tts_auto();
-  const tts_cut = tts_live && tts_auto && !rec_here && !mic_wait;
-  mic_btn.setAttribute("aria-label", rec_here ? "Stop and edit" : mic_why ?? (tts_cut ? "Interrupt and dictate" : "Dictate"));
-  if (mic_why === null) {
-    mic_btn.title = rec_here ? "Stop and edit" : tts_cut ? "Interrupt and dictate" : "Dictate";
-  }
+  mic_btn.setAttribute("aria-label", rec_here ? "Stop and edit" : mic_why ?? "Dictate");
   mic_btn.classList.toggle("rec", rec_here);
   mic_btn.classList.toggle("busy", mic_wait);
-  mic_btn.classList.toggle("cut", tts_cut);
   mic_btn.setAttribute("aria-busy", mic_wait ? "true" : "false");
   const idle_hint = mate?.name ? "Message " + mate.name : View.HINT;
-  BOX.dataset.placeholder = mic_wait ? "Transcribing…" : tts_cut ? "Tap the mic to interrupt" : idle_hint;
+  BOX.dataset.placeholder = mic_wait ? "Transcribing…" : idle_hint;
   if (P.after === v.agent && UPS.size === 0 && !locked && P.rec === null) {
     P.after = null;
     queueMicrotask(() => submit());
@@ -2963,7 +2925,7 @@ function bars(): void {
   Box.box_editable(!locked && !rec_here);
   composer_fit();
   const knob = (document.activeElement as HTMLElement | null)?.dataset?.knob;
-  markup($("#pick"), Html.pick_html(View.view_pick(v), v.talk, { show: v.tts === true || tts_live, on: tts_auto, live: tts_live }));
+  markup($("#pick"), Html.pick_html(View.view_pick(v), v.talk));
   if (knob !== undefined) {
     $("#pick [data-knob=" + knob + "]").focus();
   }
@@ -3284,39 +3246,14 @@ function composer_switch(from: string, to: string): void {
 }
 
 // to another agent's chat: the server sends it, the box holds its draft
-function last_user_id(): number {
-  let best = -1;
-  for (const [id, entry] of v.whole) {
-    if (entry.kind === "user" && id > best) {
-      best = id;
-    }
-  }
-  return best;
-}
-
-function queued_user_count(agent: string): number {
-  const in_queue = agent === v.agent ? v.queue.filter((q) => q.kind === "user").length : 0;
-  const in_out = v.out.filter((p) => p.msg.agent === agent && (p.msg.$ === "say" || (p.msg.$ === "voice" && p.msg.send === true))).length;
-  return in_queue + in_out;
-}
-
-function tts_sync(): void {
-  const find_el = (msg_id: number | null): HTMLElement | null => {
-    if (msg_id !== null) {
-      return ROWS_EL.querySelector<HTMLElement>(`.msg.reply[data-a="${msg_id}"]`);
-    }
-    const lives = TAIL_EL.querySelectorAll<HTMLElement>(".msg.reply");
-    return lives.length > 0 ? lives[lives.length - 1] : null;
-  };
-  const waiting_send = v.transcribing || v.out.some((p) => p.msg.agent === v.agent && (p.msg.$ === "say" || (p.msg.$ === "voice" && p.msg.send === true)));
-  const has_queued = v.queue.some((q) => q.kind === "user");
-  Tts.tts_sync(v.agent, v.whole, v.live, v.busy, waiting_send, has_queued, v.tts_max ?? 4000, find_el, () => draw(), (msg) => toast(msg));
+function tts_rebind(): void {
+  Tts.tts_rebind(v.agent, (msg_id) => ROWS_EL.querySelector<HTMLElement>(`.msg.reply[data-a="${msg_id}"]`));
 }
 
 function chat_to(agent: string): void {
   const from = P.composer || v.agent;
   if (agent !== v.agent) {
-    Tts.tts_stop(true);
+    Tts.tts_stop();
     for (const msg of View.view_switch(v, agent)) {
       View.link_send(v, msg);
     }

@@ -352,21 +352,6 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 @media (hover: none) { #pick .side > button:active { background: var(--block); color: var(--ink); } }
 /* generous touch target going upward, away from the text field */
 #pick .side > button::after { content: ""; position: absolute; inset: -22px 0 -2px; }
-#pick .side > .aloud::after { right: -10px; }
-#pick .aloud { justify-content: center; min-width: 26px; }
-#pick .aloud svg { width: 15px; height: 15px; stroke-width: 1.9; }
-#pick .aloud .waves, #pick .aloud .bars { display: none; }
-#pick .aloud:not(.on, .live) { color: var(--soft); }
-#pick .aloud.on { color: var(--ink); }
-#pick .aloud.on .waves { display: block; }
-#pick .aloud.live { color: var(--ink); }
-#pick .aloud.live svg { display: none; }
-#pick .aloud.live .bars { display: flex; align-items: center; justify-content: center; gap: 2px; width: 15px; height: 12px; }
-#pick .bars i { width: 2px; height: 100%; border-radius: 1px; background: currentColor; animation: talk .9s ease-in-out infinite alternate; }
-#pick .bars i:nth-child(1) { animation-delay: -.3s; }
-#pick .bars i:nth-child(2) { animation-delay: -.8s; }
-#pick .bars i:nth-child(3) { animation-delay: -.55s; }
-@keyframes talk { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
 #pick .dot { color: var(--soft); }
 
 /* always-on passive context meter along the top border (no tap popup) */
@@ -422,7 +407,6 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 .composer .tools .mic[aria-disabled="true"] { opacity: .4; cursor: default; }
 .composer .tools .mic[aria-disabled="true"]:hover, .composer .tools .mic[aria-disabled="true"]:active { background: transparent; color: var(--mid); }
 .composer .tools .mic.busy { opacity: 1; cursor: default; color: transparent; }
-.composer .tools .mic.cut { box-shadow: inset 0 0 0 1.5px var(--frame); color: var(--ink); }
 .composer .tools .mic.busy svg { visibility: hidden; }
 .composer .tools .mic.busy::before { content: ""; position: absolute; width: 18px; height: 18px; border-radius: 50%; background: conic-gradient(from var(--turn), transparent 22%, var(--mid)); -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); mask: radial-gradient(closest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); animation: spin .9s linear infinite; }
 .composer .tools .send { background: var(--ink); color: var(--paper); }
@@ -441,8 +425,7 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .composer .tools .attach svg, #pick .rule::before { transition: none; }
-  .composer .tools .mic.busy::before, #pick .bars i { animation: none; }
-  #pick .bars i:nth-child(2) { transform: scaleY(.5); }
+  .composer .tools .mic.busy::before { animation: none; }
 }
 .mine, .down { width: 30px; height: 26px; display: grid; place-items: center; border-radius: 7px; background: var(--block); }
 .mine { position: fixed; top: calc(var(--head) + 6px); right: max(20px, env(safe-area-inset-right), 50% - var(--col) / 2); }

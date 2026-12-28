@@ -22,7 +22,6 @@ export const SHEETS = `<svg viewBox="0 0 16 16" width="15" height="15"><rect x="
 export const CHECK  = `<svg viewBox="0 0 16 16" width="15" height="15"><path d="M3 8.5l3.2 3L13 4.5"/></svg>`;
 const REMOVE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>`;
 const PLAY_SVG = `<svg class="go" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg><svg class="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>`;
-const ALOUD_SVG = `<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12.5 19V5L7.5 9.5z"/><path class="waves" d="M16 9a4.2 4.2 0 0 1 0 6M18.8 6.2a8.2 8.2 0 0 1 0 11.6"/></svg><span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>`;
 
 const MARKS: Record<Md.Line["s"], string> = { " ": "", "-": "del", "+": "add" };
 
@@ -310,9 +309,7 @@ function images_html(names: string[]): string {
 
 const MODES = ["standard", "conversation"] as const;
 
-export type Aloud = { show: boolean; on: boolean; live: boolean };
-
-export function pick_html(knobs: View.Knob[], talk: View.Talk | null, aloud: Aloud = { show: false, on: false, live: false }): string[] {
+export function pick_html(knobs: View.Knob[], talk: View.Talk | null): string[] {
   const knob = (move: string, hint: string, text: string, rows: string) =>
     `<button type="button"${hint === "" ? "" : ` title="${esc(hint)}"`} data-knob="${move}" popovertarget="pick-${move}" aria-haspopup="menu"><span>${esc(text)}</span></button>` +
     `<div id="pick-${move}" class="choices" popover role="menu" aria-label="${move[0].toUpperCase() + move.slice(1)}">${rows}</div>`;
@@ -321,9 +318,7 @@ export function pick_html(knobs: View.Knob[], talk: View.Talk | null, aloud: Alo
     const here = is_talk === (k === 1);
     return `<button type="button" role="menuitemradio" aria-checked="${here}"${here ? " autofocus" : act_html({ $: "Talk", on: k === 1 })}>${name}</button>`;
   };
-  const aloud_label = aloud.live ? "Stop reading" : aloud.on ? "Auto-play on (click to turn off)" : "Auto-play off (click to turn on)";
-  const aloud_btn = !aloud.show ? "" : `<button type="button" class="aloud${aloud.on ? " on" : ""}${aloud.live ? " live" : ""}" aria-pressed="${aloud.on}" title="${aloud_label}" aria-label="${aloud_label}">${ALOUD_SVG}</button>`;
-  const how = `<div class="side how">${knob("mode", "", MODES[is_talk ? 1 : 0], MODES.map(mode).join(""))}${aloud_btn}</div>`;
+  const how = `<div class="side how">${knob("mode", "", MODES[is_talk ? 1 : 0], MODES.map(mode).join(""))}</div>`;
   const used = talk === null ? 0 : View.talk_percent(talk);
   const ratio = talk === null ? 0 : talk.input > 0 ? talk.tokens / talk.input : talk.used;
   const heat = ratio >= 0.8 ? " hot" : ratio >= 0.5 ? " warm" : "";

@@ -72,7 +72,7 @@ type Body = { fh: fs.promises.FileHandle; size: number };
 
 // note: the app's own message that starts a turn (go-on, restarted),
 // which only that turn's requests say, never kept (#223)
-type Msg = { id: number; end: number; note?: string; date?: string; aloud?: true };
+type Msg = { id: number; end: number; note?: string; date?: string };
 
 type Talk = Run<Pending, Msg>;
 
@@ -444,8 +444,8 @@ namespace Chat {
   // in the order they came, a message whose skill is read from its device
   // no later than the next; cmd: the command or skill the page took its
   // first word for (#203)
-  export function say(chat: Chat, id: string, sizes: number[], body: Body, cmd: string | null, aloud = false): Promise<Answer> {
-    const run = chat.says.then(() => Chat.say_one(chat, id, sizes, body, cmd, aloud));
+  export function say(chat: Chat, id: string, sizes: number[], body: Body, cmd: string | null): Promise<Answer> {
+    const run = chat.says.then(() => Chat.say_one(chat, id, sizes, body, cmd));
     chat.says = run.catch(() => {});
     return run;
   }
@@ -458,7 +458,7 @@ namespace Chat {
       || Owner.act_get(id) !== null;
   }
 
-  export async function say_one(chat: Chat, id: string, sizes: number[], body: Body, cmd: string | null, aloud = false): Promise<Answer> {
+  export async function say_one(chat: Chat, id: string, sizes: number[], body: Body, cmd: string | null): Promise<Answer> {
     if (Main.resuming !== null) {
       await Main.resuming;
       if (Main.chats.get(chat.id) !== chat) {
@@ -496,7 +496,7 @@ namespace Chat {
     if (Chat.archived(chat)) {
       return { error: Chat.name(chat) + " is archived: restore it in Settings to message it." };
     }
-    const why = await Run.take(chat.main, { kind: "user", text: led.text, images: pics, act: id, ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }), ...(aloud ? { aloud: true as const } : {}) });
+    const why = await Run.take(chat.main, { kind: "user", text: led.text, images: pics, act: id, ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }) });
     if (why === null && chat.mem.draft !== "") {
       Chat.draft_set(chat, "", "", true);
     }
@@ -575,7 +575,7 @@ namespace Chat {
     if (save) {
       Memory.save(chat.mem);
     }
-    return post.aloud === true ? { ...msg, aloud: true as const } : msg;
+    return msg;
   }
 
   export function queued(chat: Chat, run: Run<Pending, Msg>): void {
@@ -714,7 +714,6 @@ namespace Chat {
     const rev = typeof msg.rev === "string" && /^\d+$/.test(msg.rev) ? Number(msg.rev) : null;
     const tab = typeof msg.tab === "string" ? msg.tab : "";
     const send = msg.send === "true" || msg.send === "1" || msg.send === true;
-    const aloud = msg.aloud === "true" || msg.aloud === "1" || msg.aloud === true;
     if (tab !== "") {
       for (const s of [...chat.recording]) {
         if (s.data.tab === tab) {
@@ -725,11 +724,11 @@ namespace Chat {
     chat.transcribing += 1;
     Chat.mark(chat, id, { ans: { going: true } });
     Chat.change(chat);
-    void Chat.transcribe_bg(chat, type, body, at, rev, send, aloud);
+    void Chat.transcribe_bg(chat, type, body, at, rev, send);
     return { going: true };
   }
 
-  export async function transcribe_bg(chat: Chat, type: string, body: Body, at: number | null, rev: number | null, send = false, aloud = false): Promise<void> {
+  export async function transcribe_bg(chat: Chat, type: string, body: Body, at: number | null, rev: number | null, send = false): Promise<void> {
     try {
       const text = await Audio.transcribe(body, type, OpenAI.transcribe);
       if (Main.chats.get(chat.id) !== chat) {
@@ -770,7 +769,7 @@ namespace Chat {
               Chat.draft_insert(chat, text, at, rev);
               Chat.all(chat, { $: "note", text: "Draft changed while transcribing; inserted text instead of sending." });
             } else {
-              const why = await Run.take(chat.main, { kind: "user", text: led.text, images: pics, ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }), ...(aloud ? { aloud: true as const } : {}) });
+              const why = await Run.take(chat.main, { kind: "user", text: led.text, images: pics, ...(led.lead === undefined ? {} : { lead: led.lead }), ...(led.cmds === undefined ? {} : { cmds: led.cmds }) });
               if (why === null) {
                 if (chat.draft_rev === rev) {
                   Chat.draft_set(chat, "", "", true, 0);
@@ -1201,8 +1200,7 @@ namespace Chat {
     const was_stopped = chat.stopped;
     const text = (was_stopped ? STOPPED_TOLD + "\n\n" : "") + says.map((say) => AskAI.labeled(say)).join("\n\n");
     const turn_date = kept.reduce<string | null>((d, m) => (m.note === undefined ? Memory.at(mem, m.end - 1).date : m.date ?? d), null) ?? (mem.count > 0 ? Memory.at(mem, mem.count - 1).date : null);
-    const aloud_turn = kept.some((m) => m.aloud === true);
-    const turn = Prompts.prompt("turn") + (turn_date === null ? "" : " " + Memory.clock(turn_date)) + (aloud_turn ? "\n" + Prompts.prompt("turn-aloud") : "");
+    const turn = Prompts.prompt("turn") + (turn_date === null ? "" : " " + Memory.clock(turn_date));
     chat.stopped = false;
     const server = Tools.at(chat.tools, chat.who);
     chat.eye = Chat.eye(mem, from);
@@ -3625,8 +3623,7 @@ namespace Chat {
           if (typeof msg.sizes !== "string") {
             throw new Error("A say has no sizes.");
           }
-          const aloud = msg.aloud === "true" || msg.aloud === "1" || msg.aloud === true;
-          return await Chat.say(chat, id, msg.sizes.split(",").filter(Boolean).map(Number), body, typeof msg.cmd === "string" ? msg.cmd : null, aloud);
+          return await Chat.say(chat, id, msg.sizes.split(",").filter(Boolean).map(Number), body, typeof msg.cmd === "string" ? msg.cmd : null);
         }
         case "import": {
           Agy.drop(chat.id, chat.who);
