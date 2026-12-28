@@ -30,11 +30,11 @@ type Pin = {
   el      : HTMLElement;
   of      : string | null;
   ref     : string | null;
+  row_a   : string | null;
+  fold_a  : string | null;
   msg_a   : string | null;
   top     : number;
   opening : boolean;
-  waiting : boolean;
-  until   : number;
 };
 type Back = { at: { a: number; top: number } | null; y: number | null; away: Away | null; caret: [number, number]; focus: boolean };
 
@@ -1073,21 +1073,12 @@ function chat(): void {
     if (LOG.hidden) {
       return;
     }
-    const layout_changed = ROWS_EL.offsetHeight !== SCROLL.rows_h || TAIL_EL.offsetHeight !== SCROLL.tail_h;
     if (SCROLL.pin !== null) {
-      if (performance.now() > SCROLL.pin.until) {
-        pin_clear();
-      } else if (layout_changed) {
-        pin_apply();
-        return;
-      } else if (Math.abs(LOG.scrollTop - SCROLL.y) >= 1) {
-        pin_clear();
-      } else {
-        return;
-      }
+      pin_apply();
+      return;
     }
     if (!NATIVE_ANCHOR && (ROWS_EL.offsetHeight !== SCROLL.rows_h || TAIL_EL.offsetHeight !== SCROLL.tail_h)) {
-      anchor_keep(false);
+      anchor_keep();
     }
     const scrolled = Math.abs(LOG.scrollTop - SCROLL.y) >= 1;
     if (at_end()) {
@@ -1129,7 +1120,7 @@ function chat(): void {
       LAST_LOG_W = lw;
       classify_wraps(true);
     }
-    anchor_keep(true);
+    anchor_keep();
   });
   keep.observe(LOG);
   keep.observe(FLOW_EL);
@@ -1150,25 +1141,26 @@ function chat(): void {
     }
     const sel = getSelection();
     if (sel !== null && !sel.isCollapsed && sum.contains(sel.focusNode)) {
+      ev.preventDefault();
       return;
     }
+    const parent_mem = details.parentElement?.closest<HTMLElement>("details.mem") ?? null;
     if (details.classList.contains("mem") && sum.dataset.act !== undefined) {
       ev.preventDefault();
       ev.stopPropagation();
       const action = JSON.parse(sum.dataset.act) as View.Act;
       const opening = action.$ === "Open";
       const ref = action.$ === "Open" || action.$ === "Shut" ? action.ref : null;
-      const waiting = opening && ref !== null && !v.kids.has(ref);
       pin_set({
         kind    : "mem",
         el      : sum,
         of      : null,
         ref,
+        row_a   : details.dataset.a ?? null,
+        fold_a  : parent_mem?.dataset.a ?? null,
         msg_a   : null,
         top     : sum.getBoundingClientRect().top,
         opening,
-        waiting,
-        until   : performance.now() + (waiting ? 15000 : 1200),
       });
       act(action);
       return;
@@ -1183,11 +1175,11 @@ function chat(): void {
         el      : anchor_el,
         of      : null,
         ref     : null,
+        row_a   : null,
+        fold_a  : parent_mem?.dataset.a ?? null,
         msg_a   : msg?.dataset.a ?? null,
         top     : anchor_el.getBoundingClientRect().top,
         opening,
-        waiting : false,
-        until   : performance.now() + 450,
       });
       details.open = opening;
       pin_apply();
@@ -1197,17 +1189,16 @@ function chat(): void {
       ev.preventDefault();
       const opening = !details.open;
       const of = details.dataset.of ?? null;
-      const waiting = opening && details.dataset.stub !== undefined;
       pin_set({
         kind    : "details",
         el      : sum,
         of,
         ref     : null,
+        row_a   : details.dataset.a ?? null,
+        fold_a  : parent_mem?.dataset.a ?? null,
         msg_a   : null,
         top     : sum.getBoundingClientRect().top,
         opening,
-        waiting,
-        until   : performance.now() + (waiting ? 15000 : 450),
       });
       details.open = opening;
       if (opening) {
@@ -1978,6 +1969,12 @@ function pin_clear(): void {
 }
 
 function pin_target(pin: Pin): HTMLElement | null {
+  if (pin.el.isConnected) {
+    return pin.el;
+  }
+  const scope = pin.fold_a !== null
+    ? `#log details.mem[data-a="${CSS.escape(pin.fold_a)}"] > .full > `
+    : `#log .flow > :is(.rows, .tail) > `;
   if (pin.kind === "mem" && pin.ref !== null) {
     const want_act = JSON.stringify({ $: pin.opening ? "Shut" : "Open", ref: pin.ref });
     const exact = document.querySelector<HTMLElement>(`#log details.mem > summary[data-act="${CSS.escape(want_act)}"]`);
@@ -1992,30 +1989,35 @@ function pin_target(pin: Pin): HTMLElement | null {
       return alt;
     }
   }
-  if (pin.kind === "details" && pin.of !== null) {
-    const live = document.querySelector<HTMLElement>(`#log details.line[data-of="${CSS.escape(pin.of)}"] > summary`);
+  if (pin.kind === "details") {
+    if (pin.row_a !== null) {
+      const by_a = document.querySelector<HTMLElement>(`${scope}details.line[data-a="${CSS.escape(pin.row_a)}"] > summary`);
+      if (by_a !== null) {
+        pin.el = by_a;
+        return by_a;
+      }
+    }
+    if (pin.of !== null) {
+      const by_of = document.querySelector<HTMLElement>(`${scope}details.line[data-of="${CSS.escape(pin.of)}"] > summary`);
+      if (by_of !== null) {
+        pin.el = by_of;
+        return by_of;
+      }
+    }
+  }
+  if (pin.kind === "more" && pin.msg_a !== null) {
+    const live = document.querySelector<HTMLElement>(`${scope}.msg[data-a="${CSS.escape(pin.msg_a)}"]`);
     if (live !== null) {
       pin.el = live;
       return live;
     }
   }
-  if (pin.kind === "more" && !pin.el.isConnected && pin.msg_a !== null) {
-    const live = document.querySelector<HTMLElement>(`#log .msg[data-a="${CSS.escape(pin.msg_a)}"]`);
-    if (live !== null) {
-      pin.el = live;
-      return live;
-    }
-  }
-  return pin.el.isConnected ? pin.el : null;
+  return null;
 }
 
 function pin_apply(): boolean {
   const pin = SCROLL.pin;
   if (pin === null || LOG.hidden) {
-    return false;
-  }
-  if (performance.now() > pin.until) {
-    pin_clear();
     return false;
   }
   const target = pin_target(pin);
@@ -2028,21 +2030,21 @@ function pin_apply(): boolean {
     LOG.scrollTop += delta;
   }
   SCROLL.y = LOG.scrollTop;
-  end_set(at_end());
+  const bottom = at_end();
+  if (!pin.opening && bottom) {
+    pin_clear();
+    end_set(true);
+    spot_sync();
+    mine_show();
+    return true;
+  }
+  end_set(bottom);
   spot_sync();
   mine_show();
-  if (pin.waiting) {
-    const hydrated = (pin.kind === "details" && target.parentElement instanceof HTMLDetailsElement && target.parentElement.dataset.stub === undefined)
-      || (pin.kind === "mem" && pin.ref !== null && v.kids.has(pin.ref));
-    if (hydrated) {
-      pin.waiting = false;
-      pin.until = performance.now() + 450;
-    }
-  }
   return true;
 }
 
-function anchor_keep(_from_ro: boolean): void {
+function anchor_keep(): void {
   if (LOG.hidden) {
     return;
   }
@@ -3028,12 +3030,16 @@ function attrs_set(was: Element, now: Element): void {
     OPENED.add(now_of);
     opened_keep();
   }
-  const mine = (a: Attr) => (a.name === "open" && (was_of === now_of || promoted)) || (a.name === "style" && was.matches("iframe.page"));
+  const is_mem = was.classList.contains("mem") || now.classList.contains("mem");
+  const mine = (a: Attr) => (a.name === "open" && !is_mem && (was_of === now_of || promoted)) || (a.name === "style" && was.matches("iframe.page"));
   for (const a of [...was.attributes].filter((a) => !mine(a) && !now.hasAttribute(a.name))) {
     was.removeAttribute(a.name);
   }
   for (const a of [...now.attributes].filter((a) => was.getAttribute(a.name) !== a.value)) {
     was.setAttribute(a.name, a.value);
+  }
+  if (was instanceof HTMLDetailsElement && is_mem) {
+    was.open = now.hasAttribute("open");
   }
 }
 
@@ -3129,7 +3135,7 @@ function paint(): void {
     return;
   }
   if (ROWS_EL.offsetHeight !== SCROLL.rows_h || TAIL_EL.offsetHeight !== SCROLL.tail_h) {
-    anchor_keep(false);
+    anchor_keep();
   }
   const follow = SCROLL.stick && SCROLL.end;
   const at = !follow && (P.rows || !NATIVE_ANCHOR) ? anchor() : null;
