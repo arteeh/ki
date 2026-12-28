@@ -481,16 +481,20 @@ export function notify_html(notify: Notify): string {
 // the title of a card that holds one model, and what it's for (its
 // controls' names, its modal's title)
 const ONE: Record<string, string> = {
-  compactor : "Model",
-  voice     : "Model",
-  tts       : "Model",
-  tts_voice : "Voice",
+  compactor      : "Model",
+  voice_provider : "Provider",
+  voice          : "Model",
+  tts_provider   : "Provider",
+  tts            : "Model",
+  tts_voice      : "Voice",
 };
 export const ONE_FOR: Record<string, string> = {
-  compactor : "Compactor",
-  voice     : "Dictation",
-  tts       : "Speech",
-  tts_voice : "Speech voice",
+  compactor      : "Compactor",
+  voice_provider : "Dictation",
+  voice          : "Dictation",
+  tts_provider   : "Speech",
+  tts            : "Speech",
+  tts_voice      : "Speech voice",
 };
 
 export const SUBS: Array<{ title: string; provider: SubProvider }> = [
@@ -548,40 +552,27 @@ export function settings_html(page: Page): string {
   const none = page.none === null ? "" : `<p class="why bad">${esc(page.none).replace(/`([^`]+)`/g, "<code>$1</code>")}.</p>`;
   const thinking = all.get("thinking");
   const general = `<section class="general"><h2>General</h2>${thinking === undefined ? "" : switch_html(thinking, "Show thinking", thinking.value === "on")}<div class="notify-slot"></div></section>`;
-  const providers = `<h3>Providers</h3><div class="cards providers-cards">${provider_cards_html(page, all)}</div><button type="button" class="madd prov-add">+ Add provider</button>`;
+  const providers = `<h3>Providers</h3><div class="cards providers-cards">${provider_cards_html(page, all)}</div><button type="button" class="madd prov-add">Add provider</button>`;
   const profiles = `<h3>Profiles</h3>${page.profiles_env ? `<p class="meta">Set by KI_PROFILES</p>` : ""}<div class="set profiles" data-key="profiles"><div class="field"></div><p class="err"></p></div>`;
   const comp = all.get("compactor");
   const compactor = comp === undefined ? "" : `<h3>Compactor</h3><div class="card">${one_html(comp)}</div>`;
-  return error + none + `<form class="settings" autocomplete="off">` + general + section_html("Models", providers + profiles + compactor) + dictation_html(page, all) + speech_html(page, all) + `</form>`;
+  return error + none + `<form class="settings" autocomplete="off">` + general + section_html("Models", providers + profiles + compactor) + dictation_html(all) + speech_html(all) + `</form>`;
 }
 
-export function voice_provider_options_html(apis: ApiProviderView[], selected: string): string {
-  if (apis.length === 0) {
-    return `<option value="" disabled selected>No API providers configured</option>`;
-  }
-  return apis.map((p) => `<option value="${esc(p.id)}"${p.id === selected ? " selected" : ""}>${esc(p.name)}</option>`).join("");
-}
-
-function dictation_html(page: Page, all: Map<string, Row>): string {
+function dictation_html(all: Map<string, Row>): string {
   const vp = all.get("voice_provider");
   const voice = all.get("voice");
   const zdr = all.get("voice_zdr");
-  const sel = vp?.value || page.api_providers[0]?.id || "";
-  const env = vp?.from === "env";
-  const prov_field = vp === undefined ? "" : `<div class="set" data-key="voice_provider"><div class="one-head"><label for="set-voice_provider">Provider</label>${env ? `<span class="meta">Set by ${esc(vp.env)}</span>` : from_html(vp)}</div><div class="field"><select id="set-voice_provider" name="voice_provider"${env || page.api_providers.length === 0 ? " disabled" : ""}>${voice_provider_options_html(page.api_providers, sel)}</select></div><p class="err"></p></div>`;
-  const card = prov_field + (voice === undefined ? "" : one_html(voice)) + (zdr === undefined ? "" : switch_html(zdr, "Zero Data Retention", zdr.value !== "off"));
+  const card = (vp === undefined ? "" : one_html(vp)) + (voice === undefined ? "" : one_html(voice)) + (zdr === undefined ? "" : switch_html(zdr, "Zero Data Retention", zdr.value !== "off"));
   return `<section class="dictation"><h2>Dictation</h2><div class="card">${card}</div></section>`;
 }
 
-function speech_html(page: Page, all: Map<string, Row>): string {
+function speech_html(all: Map<string, Row>): string {
   const tp = all.get("tts_provider");
   const tts = all.get("tts");
   const tv = all.get("tts_voice");
   const zdr = all.get("tts_zdr");
-  const sel = tp?.value || page.api_providers[0]?.id || "";
-  const env = tp?.from === "env";
-  const prov_field = tp === undefined ? "" : `<div class="set" data-key="tts_provider"><div class="one-head"><label for="set-tts_provider">Provider</label>${env ? `<span class="meta">Set by ${esc(tp.env)}</span>` : from_html(tp)}</div><div class="field"><select id="set-tts_provider" name="tts_provider"${env || page.api_providers.length === 0 ? " disabled" : ""}>${voice_provider_options_html(page.api_providers, sel)}</select></div><p class="err"></p></div>`;
-  const card = prov_field + (tts === undefined ? "" : one_html(tts)) + (tv === undefined ? "" : one_html(tv)) + (zdr === undefined ? "" : switch_html(zdr, "Zero Data Retention", zdr.value === "on"));
+  const card = (tp === undefined ? "" : one_html(tp)) + (tts === undefined ? "" : one_html(tts)) + (tv === undefined ? "" : one_html(tv)) + (zdr === undefined ? "" : switch_html(zdr, "Zero Data Retention", zdr.value === "on"));
   return `<section class="speech"><h2>Speech</h2><div class="card">${card}</div></section>`;
 }
 
@@ -592,10 +583,11 @@ function one_html(r: Row): string {
 
 export type One = { text: string; small: string; off: boolean; efforts: string[]; effort: string; effort_locked?: boolean };
 
-export function one_field_html(key: string, o: One | null, locked: boolean): string {
+export function one_field_html(key: string, o: One | null, locked: boolean, empty_label = "Not set"): string {
   const name = ONE_FOR[key] ?? key;
-  const shown = o === null ? `<span class="none">Not set</span>` : `<span${o.off ? ` class="off"` : ""}>${esc(o.text)}${o.small === "" ? "" : ` <small>${esc(o.small)}</small>`}</span>`;
-  const said = name + " model: " + (o === null ? "Not set" : o.text + (o.small === "" ? "" : " " + o.small));
+  const noun = key === "voice_provider" || key === "tts_provider" ? "provider" : key === "tts_voice" ? "voice" : "model";
+  const shown = o === null ? `<span class="none">${esc(empty_label)}</span>` : `<span${o.off ? ` class="off"` : ""}>${esc(o.text)}${o.small === "" ? "" : ` <small>${esc(o.small)}</small>`}</span>`;
+  const said = name + " " + noun + ": " + (o === null ? empty_label : o.text + (o.small === "" ? "" : " " + o.small));
   const field = `<button type="button" class="one-pick" data-one="${esc(key)}" aria-label="${esc(said)}"${locked ? " disabled" : ""}>${shown}<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>`;
   const seg = (part: string, all: string[], on: string, off: boolean) => (all.length < 2 ? "" : `<div class="seg" role="radiogroup" aria-label="${esc(name + " " + part.toLowerCase())}">${all.map((x) => `<label><input type="radio" name="${esc(key)}.${part.toLowerCase()}" value="${esc(x)}"${x === on ? " checked" : ""}${off ? " disabled" : ""}><span>${esc(x)}</span></label>`).join("")}</div>`);
   return field + (o === null ? "" : seg("Effort", o.efforts, o.effort, locked || o.effort_locked === true));
@@ -631,7 +623,7 @@ export function profiles_html(profiles: Array<{ name: string; items: Array<{ val
   const one = (p: (typeof profiles)[number], i: number) =>
     `<div class="card prof" data-i="${i}"><div class="name"><input class="pname" enterkeyhint="done" data-i="${i}" value="${esc(p.name)}" aria-label="Name" placeholder="Profile name" maxlength="60" spellcheck="false" autocapitalize="off"${locked ? " disabled" : ""}>${del(i)}</div>${mlist_html("p:" + i, p.items, locked)}<p class="warn" role="status">${esc(p.warn)}</p></div>`;
   const cards = profiles.length === 0 ? "" : `<div class="cards">${profiles.map(one).join("")}</div>`;
-  return cards + (locked ? "" : `<button type="button" class="chip pnew">Add profile</button>`);
+  return cards + (locked ? "" : `<button type="button" class="madd pnew">Add profile</button>`);
 }
 
 function switch_html(r: Row, name: string, on: boolean): string {

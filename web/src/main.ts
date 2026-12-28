@@ -4732,11 +4732,11 @@ function settings_draw(page: Page, seq: number): void {
   const default_api_provider = (): ApiProviderView | null =>
     page.api_providers.find((p) => p.id === "openrouter-api") ?? page.api_providers.find((p) => p.openrouter) ?? page.api_providers[0] ?? null;
   const selected_voice_provider = (): ApiProviderView | null => {
-    const sel = form.querySelector<HTMLSelectElement>(`select[name="voice_provider"]`)?.value ?? row("voice_provider")?.value ?? "";
+    const sel = field("voice_provider")?.value ?? row("voice_provider")?.value ?? "";
     return sel !== "" ? (api_of(sel) ?? null) : default_api_provider();
   };
   const selected_tts_provider = (): ApiProviderView | null => {
-    const sel = form.querySelector<HTMLSelectElement>(`select[name="tts_provider"]`)?.value ?? row("tts_provider")?.value ?? "";
+    const sel = field("tts_provider")?.value ?? row("tts_provider")?.value ?? "";
     return sel !== "" ? (api_of(sel) ?? null) : default_api_provider();
   };
   const sub_off = (provider: SubProvider, m: string): string | undefined =>
@@ -4823,6 +4823,16 @@ function settings_draw(page: Page, seq: number): void {
 
   const one_of = (key: string, value: string): [Html.One | null, string] => {
     const none = { small: "", off: false, efforts: [], effort: "" };
+    if (key === "voice_provider" || key === "tts_provider") {
+      if (page.api_providers.length === 0) {
+        return [null, ""];
+      }
+      const ap = value !== "" ? (api_of(value) ?? null) : default_api_provider();
+      if (ap === null) {
+        return [{ ...none, text: value, off: true }, "Provider not found."];
+      }
+      return [{ ...none, text: ap.name, small: ap.enabled ? "" : "Disabled", off: !ap.enabled }, ""];
+    }
     if (key === "voice") {
       const vp = selected_voice_provider();
       if (vp === null) {
@@ -4942,7 +4952,13 @@ function settings_draw(page: Page, seq: number): void {
         continue;
       }
       const [one, why] = one_of(key, val);
-      const html = Html.one_field_html(key, one, row(key)?.from === "env" || (key === "voice" && vp === null) || ((key === "tts" || key === "tts_voice") && tp === null));
+      const is_prov_key = key === "voice_provider" || key === "tts_provider";
+      const empty_label = is_prov_key && page.api_providers.length === 0 ? "No API providers configured" : "Not set";
+      const locked_one = row(key)?.from === "env"
+        || (is_prov_key && page.api_providers.length === 0)
+        || (key === "voice" && vp === null)
+        || ((key === "tts" || key === "tts_voice") && tp === null);
+      const html = Html.one_field_html(key, one, locked_one, empty_label);
       if (drawn.get(key) !== html) {
         drawn.set(key, html);
         find(el, ".onewrap", HTMLElement).innerHTML = html;
@@ -5023,14 +5039,6 @@ function settings_draw(page: Page, seq: number): void {
     for (const p of page.api_providers) {
       blocks_drawn.delete(p.id);
     }
-    for (const sk of ["voice_provider", "tts_provider"] as const) {
-      const sel = form.querySelector<HTMLSelectElement>(`select[name="${sk}"]`);
-      if (sel !== null) {
-        const cur = row(sk)?.value || (sk === "voice_provider" ? selected_voice_provider()?.id : selected_tts_provider()?.id) || "";
-        sel.innerHTML = Html.voice_provider_options_html(page.api_providers, cur);
-        sel.disabled = row(sk)?.from === "env" || page.api_providers.length === 0;
-      }
-    }
     blocks_draw();
     profs_draw();
     warning();
@@ -5097,17 +5105,7 @@ function settings_draw(page: Page, seq: number): void {
       const on = Html.list(row("providers")?.value ?? "");
       for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="providers"]`)) b.checked = on.includes(b.value);
     }
-    for (const sk of ["voice_provider", "tts_provider"] as const) {
-      if (!dirty.has(sk)) {
-        const sel = form.querySelector<HTMLSelectElement>(`select[name="${sk}"]`);
-        const r = row(sk);
-        if (sel !== null && r !== undefined) {
-          sel.innerHTML = Html.voice_provider_options_html(page.api_providers, r.value || (sk === "voice_provider" ? selected_voice_provider()?.id : selected_tts_provider()?.id) || "");
-          sel.disabled = r.from === "env" || page.api_providers.length === 0;
-        }
-      }
-    }
-    for (const k of ["compactor", "voice", "tts", "tts_voice"] as const) {
+    for (const k of ["compactor", "voice_provider", "voice", "tts_provider", "tts", "tts_voice"] as const) {
       const input = field(k);
       const r = row(k);
       if (input !== null && r !== undefined && !dirty.has(k)) {
@@ -5155,9 +5153,6 @@ function settings_draw(page: Page, seq: number): void {
     } else if (key === "tts_zdr") {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="tts_zdr"]`);
       if (box_el !== null) box_el.checked = row("tts_zdr")?.value === "on";
-    } else if (key === "voice_provider" || key === "tts_provider") {
-      const sel = form.querySelector<HTMLSelectElement>(`select[name="${key}"]`);
-      if (sel !== null) sel.value = row(key)?.value || (key === "voice_provider" ? selected_voice_provider()?.id : selected_tts_provider()?.id) || "";
     } else if (key === "thinking") {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
       if (box_el !== null) box_el.checked = row("thinking")?.value === "on";
@@ -5171,7 +5166,7 @@ function settings_draw(page: Page, seq: number): void {
     } else if (key === "profiles") {
       profs.splice(0, profs.length, ...profs_of(page.profiles));
       profs_draw();
-    } else if (key === "compactor" || key === "voice" || key === "tts" || key === "tts_voice") {
+    } else if (key === "compactor" || key === "voice_provider" || key === "voice" || key === "tts_provider" || key === "tts" || key === "tts_voice") {
       const input = field(key);
       if (input !== null) input.value = row(key)?.value ?? "";
     }
@@ -5465,14 +5460,6 @@ function settings_draw(page: Page, seq: number): void {
   form.onsubmit = (ev) => ev.preventDefault();
   form.onchange = (ev) => {
     const target = ev.target;
-    if (target instanceof HTMLSelectElement && (target.name === "voice_provider" || target.name === "tts_provider")) {
-      save(target.name, target.value, target.closest<HTMLElement>(".set") ?? undefined);
-      if (target.name === "tts_provider") Tts.tts_cache_clear();
-      const ap = api_of(target.value);
-      if (ap !== undefined && ap.openrouter) void fetch_provider_models(ap.id);
-      warning();
-      return;
-    }
     if (!(target instanceof HTMLInputElement)) return;
     if (target.classList.contains("voice-text") || target.classList.contains("tts-text") || target.classList.contains("tts-voice-text")) {
       const k = target.classList.contains("voice-text") ? "voice" : target.classList.contains("tts-text") ? "tts" : "tts_voice";
@@ -5660,13 +5647,13 @@ function settings_draw(page: Page, seq: number): void {
           deleting_providers.delete(id);
           if (b.isConnected) b.disabled = false;
         });
-    } else if (b?.classList.contains("madd")) {
-      choose(key);
-    } else if (b?.classList.contains("one-pick")) {
-      choose_one(b.dataset.one ?? "");
     } else if (b?.classList.contains("pnew")) {
       profs.push({ id: "", name: "", list: [] });
       changed("p:" + (profs.length - 1), `.pname[data-i="${profs.length - 1}"]`);
+    } else if (b?.classList.contains("madd") && key !== "") {
+      choose(key);
+    } else if (b?.classList.contains("one-pick")) {
+      choose_one(b.dataset.one ?? "");
     } else if (b?.classList.contains("pdel")) {
       profs.splice(i, 1);
       changed("p:" + i, ".pnew");
@@ -5678,6 +5665,7 @@ function settings_draw(page: Page, seq: number): void {
       const k = el.dataset.key ?? "";
       const f = field(k);
       if (f !== null) f.value = row(k)?.def ?? "";
+      if (k === "tts_provider" || k === "tts" || k === "tts_voice") Tts.tts_cache_clear();
       save(k, null, el);
       warning();
     }
@@ -5916,6 +5904,26 @@ function settings_draw(page: Page, seq: number): void {
   };
   const choose_one = (key: string) => {
     const input = must(field(key), "one");
+    if (key === "voice_provider" || key === "tts_provider") {
+      if (page.api_providers.length === 0) return;
+      const cur_ap = key === "voice_provider" ? selected_voice_provider() : selected_tts_provider();
+      const items: Item[] = page.api_providers.map((p) => ({
+        value : p.id,
+        text  : p.name,
+        small : p.enabled ? p.url : p.url + " · Disabled",
+        taken : p.id === cur_ap?.id ? "Chosen" : "",
+      }));
+      modal("Choose provider · " + (Html.ONE_FOR[key] ?? key), items, "No API providers configured.", (value) => {
+        input.value = value;
+        if (key === "tts_provider") Tts.tts_cache_clear();
+        save(key, value, input.closest<HTMLElement>(".set") ?? undefined);
+        const ap = api_of(value);
+        if (ap !== undefined && ap.openrouter) void fetch_provider_models(ap.id);
+        warning();
+        form.querySelector<HTMLElement>(`.one-pick[data-one="${key}"]`)?.focus();
+      });
+      return;
+    }
     if (key === "voice") {
       const vp = selected_voice_provider();
       if (vp === null || !vp.openrouter) return;
