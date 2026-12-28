@@ -308,31 +308,57 @@ function images_html(names: string[]): string {
 }
 
 const MODES = ["standard", "conversation"] as const;
+const MODE_ONE_SVG = `<svg class="one" viewBox="0 0 24 24"><path d="M6.5 4.5h11a3 3 0 0 1 3 3v6.5a3 3 0 0 1-3 3H11.5L7 20.5V17h-.5a3 3 0 0 1-3-3V7.5a3 3 0 0 1 3-3z"/></svg>`;
+const MODE_TWO_SVG = `<svg class="two" viewBox="0 0 24 24"><path d="M5 3.5h8.5A2.5 2.5 0 0 1 16 6v4.5a2.5 2.5 0 0 1-2.5 2.5H9l-3.5 3v-3H5a2.5 2.5 0 0 1-2.5-2.5V6A2.5 2.5 0 0 1 5 3.5z"/><path d="M19.5 9a2.5 2.5 0 0 1 2 2.45V15.5A2.5 2.5 0 0 1 19 18h-.5v3L15 18h-2.5a2.5 2.5 0 0 1-2.2-1.3"/></svg>`;
+const MODE_IC_ONE = `<svg class="ic" viewBox="0 0 24 24"><path d="M6.5 4.5h11a3 3 0 0 1 3 3v6.5a3 3 0 0 1-3 3H11.5L7 20.5V17h-.5a3 3 0 0 1-3-3V7.5a3 3 0 0 1 3-3z"/></svg>`;
+const MODE_IC_TWO = `<svg class="ic" viewBox="0 0 24 24"><path d="M5 3.5h8.5A2.5 2.5 0 0 1 16 6v4.5a2.5 2.5 0 0 1-2.5 2.5H9l-3.5 3v-3H5a2.5 2.5 0 0 1-2.5-2.5V6A2.5 2.5 0 0 1 5 3.5z"/><path d="M19.5 9a2.5 2.5 0 0 1 2 2.45V15.5A2.5 2.5 0 0 1 19 18h-.5v3L15 18h-2.5a2.5 2.5 0 0 1-2.2-1.3"/></svg>`;
+const MENU_CHK = `<svg class="chk" viewBox="0 0 24 24"><path d="M5 13l4.5 4.5L19 7.5"/></svg>`;
 
-export function pick_html(knobs: View.Knob[], talk: View.Talk | null): string[] {
-  const knob = (move: string, hint: string, text: string, rows: string) =>
-    `<button type="button"${hint === "" ? "" : ` title="${esc(hint)}"`} data-knob="${move}" popovertarget="pick-${move}" aria-haspopup="menu"><span>${esc(text)}</span></button>` +
-    `<div id="pick-${move}" class="choices" popover role="menu" aria-label="${move[0].toUpperCase() + move.slice(1)}">${rows}</div>`;
-  const is_talk = talk?.talk === true;
-  const mode = (name: string, k: number) => {
-    const here = is_talk === (k === 1);
-    return `<button type="button" role="menuitemradio" aria-checked="${here}"${here ? " autofocus" : act_html({ $: "Talk", on: k === 1 })}>${name}</button>`;
-  };
-  const how = `<div class="side how">${knob("mode", "", MODES[is_talk ? 1 : 0], MODES.map(mode).join(""))}</div>`;
-  const used = talk === null ? 0 : View.talk_percent(talk);
-  const ratio = talk === null ? 0 : talk.input > 0 ? talk.tokens / talk.input : talk.used;
-  const heat = ratio >= 0.8 ? " hot" : ratio >= 0.5 ? " warm" : "";
-  const rule = `<span class="rule${heat}" style="--used:${used}%" role="meter" aria-valuenow="${used}" aria-valuemin="0" aria-valuemax="100" aria-label="Context"></span>`;
-  const dot = `<span class="dot">·</span>`;
-  const parts = knobs.map((k) => k.choices.length === 0 ? `<span class="knob" title="${esc(k.hint)}">${esc(k.text)}</span>` : knob(k.move, k.hint, k.text, k.choices.map(choice_html).join("")));
-  const who = parts.length === 0 ? "" : `<div class="side who">${parts.join(dot)}</div>`;
-  return [how, rule, ...(who === "" ? [] : [who])];
+function choice_groups_html(choices: View.Choice[]): string {
+  const groups: Array<{ head: string | null; items: View.Choice[] }> = [];
+  for (const c of choices) {
+    if (c.provider !== null || groups.length === 0) {
+      groups.push({ head: c.provider, items: [c] });
+    } else {
+      groups[groups.length - 1].items.push(c);
+    }
+  }
+  return groups.map((g) => {
+    const head = g.head === null ? "" : `<div class="head">${esc(g.head)}</div>`;
+    const items = g.items.map((c) => {
+      const act = c.here ? " autofocus" : act_html({ $: "Move", move: c.move, to: c.to });
+      return `<button type="button" role="menuitemradio" aria-checked="${c.here}"${act}><span class="lbl">${esc(c.text)}</span>${MENU_CHK}</button>`;
+    }).join("");
+    return `<div class="group">${head}${items}</div>`;
+  }).join("");
 }
 
-function choice_html(c: View.Choice): string {
-  const head = c.provider === null ? "" : `<p>${esc(c.provider)}</p>`;
-  const act  = c.here ? " autofocus" : act_html({ $: "Move", move: c.move, to: c.to });
-  return `${head}<button type="button" role="menuitemradio" aria-checked="${c.here}"${act}>${esc(c.text)}</button>`;
+export function pick_html(knobs: View.Knob[], talk: View.Talk | null): string[] {
+  const is_talk = talk?.talk === true;
+  const mode_name = MODES[is_talk ? 1 : 0];
+  const mode_items = MODES.map((name, k) => {
+    const here = is_talk === (k === 1);
+    const ic = k === 0 ? MODE_IC_ONE : MODE_IC_TWO;
+    return `<button type="button" role="menuitemradio" aria-checked="${here}"${here ? " autofocus" : act_html({ $: "Talk", on: k === 1 })}>${ic}<span class="lbl">${name}</span>${MENU_CHK}</button>`;
+  }).join("");
+  const out: string[] = [
+    `<button type="button" class="chip knob" data-knob="mode" data-mode="${mode_name}" popovertarget="pick-mode" aria-haspopup="menu" aria-label="Mode: ${mode_name}" title="Mode: ${mode_name}">${MODE_ONE_SVG}${MODE_TWO_SVG}<span class="slot"><span class="reserve" aria-hidden="true">conversation</span><span class="val">${mode_name}</span></span></button>`,
+    `<div id="pick-mode" class="choices" popover role="menu" aria-label="Mode"><div class="group">${mode_items}</div></div>`,
+  ];
+  for (const k of knobs) {
+    const inner = k.move === "effort"
+      ? `<span class="slot"><span class="reserve" aria-hidden="true">medium</span><span class="val">${esc(k.text)}</span></span><span class="abbr" aria-hidden="true">${esc(k.text.slice(0, 1))}</span>`
+      : `<span class="val">${esc(k.text)}</span>`;
+    const label = (k.move === "model" ? "Model: " : "Effort: ") + k.text;
+    const hint = k.hint === "" ? label : k.hint;
+    if (k.choices.length === 0) {
+      out.push(`<span class="chip knob static" data-knob="${k.move}" title="${esc(hint)}">${inner}</span>`);
+    } else {
+      out.push(`<button type="button" class="chip knob" data-knob="${k.move}" popovertarget="pick-${k.move}" aria-haspopup="menu" title="${esc(hint)}" aria-label="${esc(label)}">${inner}</button>`);
+      out.push(`<div id="pick-${k.move}" class="choices" popover role="menu" aria-label="${k.move[0].toUpperCase() + k.move.slice(1)}">${choice_groups_html(k.choices)}</div>`);
+    }
+  }
+  return out;
 }
 
 export function mcp_html(plugs: View.Plug[]): string[] {

@@ -107,9 +107,9 @@ const ROWS_EL = $("#log .rows");
 const TAIL_EL = $("#log .tail");
 
 const COMP = $(".composer", HTMLFormElement);
-const BOX = $(".composer .field:not(.twin)", HTMLElement);
-const TWIN = $(".composer .twin", HTMLElement);
-const TOOLS = $(".composer .tools", HTMLElement);
+const BAR = $(".composer .bar", HTMLElement);
+const RING = must(COMP.querySelector<SVGSVGElement>(".ring"), ".ring");
+const BOX = $(".composer .field", HTMLElement);
 
 const UPS = new Map<HTMLElement, XMLHttpRequest>();
 
@@ -906,6 +906,25 @@ function chat(): void {
       menu.addEventListener("toggle", () => here.setAttribute("autofocus", ""), { once: true });
     }
   }, true);
+  $("#pick").addEventListener("toggle", (ev) => {
+    const menu = ev.target as HTMLElement;
+    if (menu.classList.contains("choices") && ev.newState === "open") {
+      place(menu.previousElementSibling as HTMLElement);
+    }
+  }, true);
+  COMP.addEventListener("click", (ev) => {
+    if ((ev.target === COMP || ev.target === BAR) && !composer_locked() && P.rec === null) {
+      BOX.focus();
+      const s = getSelection();
+      if (s !== null) {
+        s.selectAllChildren(BOX);
+        s.collapseToEnd();
+      }
+      BOX.scrollTop = BOX.scrollHeight;
+    }
+  });
+  BOX.addEventListener("scroll", field_edges, { passive: true });
+  void document.fonts?.ready.then(() => ring_fit());
   $("header button.who").onclick = () => go("/a/" + v.agent + "/edit");
   $("header .brain").onclick = () => go("/tree?a=" + v.agent);
   $("header .back").onclick = () => go(up_to());
@@ -984,7 +1003,7 @@ function chat(): void {
   $(".mine").onclick = mine;
   $(".down").onclick = down;
   const keep = new ResizeObserver(() => {
-    composer_fit();
+    ring_fit();
     flow_snap();
     pick_place();
     anchor_keep(true);
@@ -994,6 +1013,8 @@ function chat(): void {
   keep.observe(ROWS_EL);
   keep.observe(TAIL_EL);
   keep.observe($("footer"), { box: "border-box" });
+  keep.observe(COMP, { box: "border-box" });
+  keep.observe(BOX);
   const record_toggle = (target: EventTarget | null) => {
     if (!(target instanceof Element) || target.closest("a, button") !== null) {
       return;
@@ -1384,40 +1405,189 @@ function click(ev: MouseEvent): void {
   }
 }
 
+const MENU_MIN: Record<string, number> = { "pick-mode": 148, "pick-model": 196, "pick-effort": 110 };
+
 function place(knob: HTMLElement): void {
-  const menu = $("#pick-" + knob.dataset.knob);
-  const box = knob.getBoundingClientRect();
-  const { clientWidth: w, clientHeight: h } = document.documentElement;
-  const right_side = knob.closest(".who") !== null;
-  const left = right_side ? null : Math.max(10, box.left);
-  const right = Math.max(10, w - box.right);
-  menu.style.left = left === null ? "auto" : left + "px";
-  menu.style.right = left === null ? right + "px" : "auto";
-  menu.style.bottom = h - box.top + 6 + "px";
-  menu.style.maxWidth = (left === null ? w - right : w - left) - 10 + "px";
-  menu.style.maxHeight = Math.max(120, box.top - 16) + "px";
+  const menu = document.getElementById("pick-" + (knob.dataset.knob ?? ""));
+  if (menu === null || !menu.matches(":popover-open")) {
+    return;
+  }
+  const b = knob.getBoundingClientRect();
+  const pane = $("footer").getBoundingClientRect();
+  const edge = 8;
+  const gap = 4;
+  const left = Math.max(0, pane.left) + edge;
+  const right = Math.min(window.innerWidth, pane.right) - edge;
+  const top = edge;
+  menu.style.minWidth = Math.round(Math.max(b.width, MENU_MIN[menu.id] ?? 140)) + "px";
+  menu.style.maxHeight = Math.max(100, b.top - gap - top) + "px";
+  menu.style.maxWidth = Math.min(300, Math.max(140, right - left)) + "px";
+  const w = menu.offsetWidth;
+  const right_side = knob.dataset.knob === "model" || knob.dataset.knob === "effort";
+  const ideal = b.width <= 42 ? b.left + b.width / 2 - w / 2 : right_side ? b.right - w : b.left;
+  const x = Math.max(left, Math.min(ideal, right - w));
+  menu.style.left = Math.round(x) + "px";
+  menu.style.right = "auto";
+  menu.style.top = Math.round(Math.max(top, b.top - menu.offsetHeight - gap)) + "px";
+  menu.style.bottom = "auto";
+  const rel = Math.max(12, Math.min(w - 12, b.left + b.width / 2 - x));
+  menu.style.setProperty("--ox", Math.round(rel) + "px");
 }
 
-function composer_fit(): void {
-  if (LOG.hidden || COMP.offsetWidth === 0) {
+const RING_MS = 500;
+const RING_STATE = { agent: "", w: 0, h: 0, r: 0, len: 0, s: 0, p0: 0, p1: 0, m0: 0, t0: 0, raf: 0, ready: false, pct: 0 };
+
+function ring_reduced(): boolean {
+  return matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function ring_paint(s: number): void {
+  RING_STATE.s = s;
+  const shown = s > 0.15;
+  RING.classList.toggle("none", !shown);
+  const gap = (RING_STATE.len + 100).toFixed(2);
+  const dash = shown ? `${s.toFixed(2)} ${gap}` : `0 ${gap}`;
+  for (const p of RING.children) {
+    (p as SVGPathElement).style.strokeDasharray = dash;
+  }
+}
+
+function ring_vel(now: number): number {
+  if (RING_STATE.raf === 0) return 0;
+  const u = Math.max(0, Math.min(1, (now - RING_STATE.t0) / RING_MS));
+  if (u >= 1) return 0;
+  return (6 * u * u - 6 * u) * (RING_STATE.p0 - RING_STATE.p1) + (3 * u * u - 4 * u + 1) * RING_STATE.m0;
+}
+
+function ring_step(now: number): void {
+  const u = Math.max(0, Math.min(1, (now - RING_STATE.t0) / RING_MS));
+  const u2 = u * u;
+  const u3 = u2 * u;
+  const s = (2 * u3 - 3 * u2 + 1) * RING_STATE.p0 + (u3 - 2 * u2 + u) * RING_STATE.m0 + (-2 * u3 + 3 * u2) * RING_STATE.p1;
+  ring_paint(s);
+  if (u < 1) {
+    RING_STATE.raf = requestAnimationFrame(ring_step);
+  } else {
+    RING_STATE.raf = 0;
+    ring_paint(RING_STATE.p1);
+  }
+}
+
+function ring_go(from: number, to: number, v_in: number, snap: boolean): void {
+  if (snap || ring_reduced() || Math.abs(to - from) < 0.05) {
+    if (RING_STATE.raf !== 0) {
+      cancelAnimationFrame(RING_STATE.raf);
+      RING_STATE.raf = 0;
+    }
+    RING_STATE.p0 = RING_STATE.p1 = to;
+    RING_STATE.m0 = 0;
+    ring_paint(to);
     return;
   }
-  const rec_here = P.rec !== null && P.rec.agent === v.agent;
-  const blank = Box.box_blank();
-  if (blank) {
-    COMP.classList.toggle("foot", false);
+  const delta = to - from;
+  const m0 = v_in * delta > 0 ? Math.sign(delta) * Math.min(Math.abs(v_in), Math.abs(delta) * 2.4) : 0;
+  RING_STATE.p0 = from;
+  RING_STATE.p1 = to;
+  RING_STATE.m0 = m0;
+  RING_STATE.t0 = performance.now();
+  ring_paint(from);
+  if (RING_STATE.raf === 0) {
+    RING_STATE.raf = requestAnimationFrame(ring_step);
+  }
+}
+
+function ring_update(snap = false): void {
+  if (LOG.hidden || !document.body.classList.contains("chat")) {
+    RING_STATE.ready = false;
     return;
   }
-  TWIN.innerHTML = BOX.innerHTML;
-  const end = TWIN.appendChild(document.createElement("span"));
-  end.textContent = "\u200b";
-  const room = TOOLS.offsetLeft - BOX.offsetLeft - 16;
-  const multi = TWIN.offsetHeight > 40;
-  const max_h = parseFloat(getComputedStyle(BOX).maxHeight) || Infinity;
-  const tall = TWIN.offsetHeight > max_h;
-  const foot = multi || rec_here || tall || end.offsetLeft > room;
-  COMP.classList.toggle("foot", foot);
-  TWIN.textContent = "";
+  const { width: w, height: h } = COMP.getBoundingClientRect();
+  if (w <= 0 || h <= 0) {
+    RING_STATE.ready = false;
+    return;
+  }
+  if (RING_STATE.agent !== v.agent) {
+    RING_STATE.agent = v.agent;
+    RING_STATE.ready = false;
+  }
+  const pct = v.talk === null ? 0 : View.talk_percent(v.talk);
+  const ratio = v.talk === null ? 0 : v.talk.input > 0 ? v.talk.tokens / v.talk.input : v.talk.used;
+  RING_STATE.pct = pct;
+  RING.classList.toggle("warm", ratio >= 0.5 && ratio < 0.8);
+  RING.classList.toggle("hot", ratio >= 0.8);
+  RING.setAttribute("aria-valuenow", String(pct));
+
+  const i = 1;
+  const x = w - i;
+  const y = h - i;
+  const rad = parseFloat(getComputedStyle(COMP).borderTopLeftRadius) || 17;
+  const r = Math.max(0, Math.min(rad - i, y / 2, x / 2));
+  const c = w / 2;
+  const arc = (ax: number, ay: number, sweep: number) => `A${r} ${r} 0 0 ${sweep} ${ax} ${ay}`;
+  const paths = [
+    `M${c} ${y}H${x - r}${arc(x, y - r, 0)}V${i + r}${arc(x - r, i, 0)}H${c}`,
+    `M${c} ${y}H${i + r}${arc(i, y - r, 1)}V${i + r}${arc(i + r, i, 1)}H${c}`,
+  ];
+  const resized = Math.abs(w - RING_STATE.w) >= 0.5 || Math.abs(h - RING_STATE.h) >= 0.5 || Math.abs(r - RING_STATE.r) >= 0.5;
+  let len = RING_STATE.len;
+  if (resized || !RING_STATE.ready) {
+    const kids = RING.children;
+    kids[0].setAttribute("d", paths[0]);
+    kids[1].setAttribute("d", paths[1]);
+    len = (kids[0] as SVGPathElement).getTotalLength();
+  }
+  const target = pct <= 0 ? 0 : pct >= 100 ? len + 1 : len * (pct / 100);
+  if (!RING_STATE.ready) {
+    RING_STATE.w = w;
+    RING_STATE.h = h;
+    RING_STATE.r = r;
+    RING_STATE.len = len;
+    RING_STATE.ready = true;
+    ring_go(target, target, 0, true);
+    return;
+  }
+  let cur = RING_STATE.s;
+  let vel = ring_vel(performance.now());
+  if (resized) {
+    const dw = w - RING_STATE.w;
+    const dh = h - RING_STATE.h;
+    if (Math.abs(dw) < 0.5 && Math.abs(dh) >= 0.5) {
+      if (pct >= 100 && cur >= RING_STATE.len - 0.5) {
+        cur = len + 1;
+      } else {
+        const q = (Math.PI / 2) * RING_STATE.r;
+        const side_end = Math.max(0, RING_STATE.w / 2 - i - RING_STATE.r) + q + Math.max(0, RING_STATE.h - 2 * i - 2 * RING_STATE.r);
+        if (cur >= side_end + q) {
+          cur = Math.max(0, Math.min(len, cur + dh));
+        } else if (cur > side_end && q > 0) {
+          cur = Math.max(0, Math.min(len, cur + ((cur - side_end) / q) * dh));
+        } else {
+          cur = Math.max(0, Math.min(len, cur));
+        }
+      }
+    } else if (RING_STATE.len > 0) {
+      cur = Math.max(0, Math.min(len + 1, cur * (len / RING_STATE.len)));
+      vel = 0;
+    }
+    RING_STATE.w = w;
+    RING_STATE.h = h;
+    RING_STATE.r = r;
+    RING_STATE.len = len;
+  }
+  if (!resized && Math.abs(target - RING_STATE.p1) < 0.05 && (RING_STATE.raf !== 0 || Math.abs(target - RING_STATE.s) < 0.05)) {
+    return;
+  }
+  ring_go(cur, target, vel, snap);
+}
+
+function field_edges(): void {
+  BOX.classList.toggle("above", BOX.scrollTop > 1);
+  BOX.classList.toggle("below", BOX.scrollTop + BOX.clientHeight < BOX.scrollHeight - 1);
+}
+
+function ring_fit(): void {
+  ring_update();
+  field_edges();
 }
 
 function roam(ev: KeyboardEvent): void {
@@ -2891,8 +3061,12 @@ function bars(): void {
   const locked = composer_locked();
   const mic_why = locked && !rec_here ? (mic_wait ? "Transcribing" : "Another device is dictating") : null;
   const show_stop = stop && !rec_here;
+  const send_ready = show_stop || rec_here || (!Box.box_blank() && !locked);
   send.classList.toggle("stop", show_stop);
+  send.classList.toggle("ready", send_ready);
+  send.classList.toggle("idle", !send_ready);
   send.disabled = locked && !show_stop && !rec_here;
+  send.setAttribute("aria-disabled", String(!send_ready));
   const send_label = show_stop ? "Stop" : rec_here ? "Stop and send" : "Send";
   send.setAttribute("aria-label", send_label);
   send.title = send_label;
@@ -2923,7 +3097,7 @@ function bars(): void {
   COMP.classList.toggle("rec", rec_here);
   COMP.classList.toggle("locked", locked && !rec_here);
   Box.box_editable(!locked && !rec_here);
-  composer_fit();
+  ring_fit();
   const knob = (document.activeElement as HTMLElement | null)?.dataset?.knob;
   markup($("#pick"), Html.pick_html(View.view_pick(v), v.talk));
   if (knob !== undefined) {
