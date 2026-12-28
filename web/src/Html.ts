@@ -21,7 +21,7 @@ const TALL = 4000;
 export const SHEETS = `<svg viewBox="0 0 16 16" width="15" height="15"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M10.5 3.5v-.2A1.8 1.8 0 0 0 8.7 1.5H4.3A1.8 1.8 0 0 0 2.5 3.3v4.4a1.8 1.8 0 0 0 1.8 1.8h.2"/></svg>`;
 export const CHECK  = `<svg viewBox="0 0 16 16" width="15" height="15"><path d="M3 8.5l3.2 3L13 4.5"/></svg>`;
 const REMOVE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>`;
-const PLAY_SVG = `<svg class="go" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg><svg class="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>`;
+const TTS_CTRLS_SVG = (id: number) => `<div class="tts-ctrls" data-state="idle"><button type="button" class="play-btn" data-play="${id}" title="Play" aria-label="Play"><svg class="ic-play" viewBox="0 0 24 24"><path d="M6.5 4.5v15L19 12z"/></svg><svg class="ic-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1.2"/><rect x="14" y="4.5" width="4" height="15" rx="1.2"/></svg><svg class="prog" viewBox="0 0 30 30"><path d="M15 1.5 H20 A8.5 8.5 0 0 1 28.5 10 V20 A8.5 8.5 0 0 1 20 28.5 H10 A8.5 8.5 0 0 1 1.5 20 V10 A8.5 8.5 0 0 1 10 1.5 Z"/></svg></button><button type="button" class="restart-btn" data-restart="${id}" title="Restart" aria-label="Restart" tabindex="-1" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button></div>`;
 
 const MARKS: Record<Md.Line["s"], string> = { " ": "", "-": "del", "+": "add" };
 
@@ -234,10 +234,20 @@ function row_make(row: View.Row): string {
         const head = `<summary><span class="ic">${face_html(mate?.picture ?? "")}</span><b>${esc(mate?.name ?? row.who)}</b><span class="arg">${esc(gist)}</span></summary>`;
         return `<details class="msg tool line agent${queued}"${at}>${head}<div class="full">${body}${pics}</div></details>`;
       }
-      const play_row = TTS_ON && row.kind === "reply" && row.id !== null ? `<div class="play-row"><button type="button" class="play" data-play="${row.id}" title="Play" aria-label="Play">${PLAY_SVG}</button></div>` : "";
+      if (row.kind === "reply") {
+        const tts_ctrls = TTS_ON && row.id !== null ? TTS_CTRLS_SVG(row.id) : "";
+        const msg_open = `<div class="msg reply${queued}"${who}>`;
+        const msg_html = `${msg_open}${fold}${pics}</div>`;
+        if (!tall && row.call === null) {
+          parts_keep(msg_html, msg_open + "</div>", [...blocks, ...(pics === "" ? [] : [pics])]);
+        }
+        const wrap_open = `<div class="reply-wrap"${at}>`;
+        const html = `${wrap_open}${msg_html}${tts_ctrls}</div>`;
+        return parts_keep(html, wrap_open + "</div>", [msg_html, ...(tts_ctrls === "" ? [] : [tts_ctrls])]);
+      }
       const open = `<div class="msg ${row.kind}${queued}"${at}${who}>`;
-      const html = `${open}${fold}${pics}${play_row}</div>`;
-      return tall || row.call !== null ? html : parts_keep(html, open + "</div>", [...blocks, ...(pics === "" ? [] : [pics]), ...(play_row === "" ? [] : [play_row])]);
+      const html = `${open}${fold}${pics}</div>`;
+      return tall || row.call !== null ? html : parts_keep(html, open + "</div>", [...blocks, ...(pics === "" ? [] : [pics])]);
     }
     case "Cap": {
       if (row.wait === true) {

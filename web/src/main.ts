@@ -1071,6 +1071,7 @@ function chat(): void {
     ring_fit();
     flow_snap();
     pick_place();
+    classify_wraps();
     anchor_keep(true);
   });
   keep.observe(LOG);
@@ -1424,7 +1425,7 @@ function act(a: View.Act): void {
 
 function click(ev: MouseEvent): void {
   const target = ev.target as HTMLElement;
-  const el = target.closest<HTMLElement>("[data-act], [data-copy], [data-go], [data-knob], [data-play], .choices > button, .imp");
+  const el = target.closest<HTMLElement>("[data-act], [data-copy], [data-go], [data-knob], [data-play], [data-restart], .choices > button, .imp");
   const sel = getSelection();
   const pic = Viewer.viewer_pic(target);
   if (pic !== null && !(ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) && (sel === null || sel.isCollapsed)) {
@@ -1440,10 +1441,21 @@ function click(ev: MouseEvent): void {
   }
   if (el.dataset.play !== undefined) {
     const id = Number(el.dataset.play);
-    const msg_el = el.closest<HTMLElement>(".msg.reply");
+    const wrap = el.closest<HTMLElement>(".reply-wrap");
+    if (wrap !== null) classify_wrap(wrap);
     const raw = v.whole.get(id)?.text ?? "";
     if (raw.trim() !== "") {
-      Tts.tts_play(v.agent, id, raw, v.tts_max ?? 4000, msg_el, () => draw(), (msg) => toast(msg));
+      Tts.tts_play(v.agent, id, raw, v.tts_max ?? 4000, wrap, () => draw(), (msg) => toast(msg));
+    }
+    return;
+  }
+  if (el.dataset.restart !== undefined) {
+    const id = Number(el.dataset.restart);
+    const wrap = el.closest<HTMLElement>(".reply-wrap");
+    if (wrap !== null) classify_wrap(wrap);
+    const raw = v.whole.get(id)?.text ?? "";
+    if (raw.trim() !== "") {
+      Tts.tts_restart(v.agent, id, raw, v.tts_max ?? 4000, wrap, () => draw(), (msg) => toast(msg));
     }
     return;
   }
@@ -3497,8 +3509,42 @@ function sched_draw(): void {
   markup(SCHED_BODY, Html.timers_html(v.timers, SCHED_OPEN_TOOLS, SCHED_EXPANDED));
 }
 
+const OBSERVED_REPLIES = new WeakSet<Element>();
+const REPLY_RO = new ResizeObserver((entries) => {
+  for (const entry of entries) {
+    const wrap = entry.target.closest<HTMLElement>(".reply-wrap");
+    if (wrap !== null) classify_wrap(wrap);
+  }
+});
+
+function classify_wrap(wrap: HTMLElement): void {
+  const bubble = wrap.querySelector<HTMLElement>(":scope > .msg.reply");
+  if (bubble === null) return;
+  if (!OBSERVED_REPLIES.has(bubble)) {
+    OBSERVED_REPLIES.add(bubble);
+    REPLY_RO.observe(bubble);
+  }
+  const h = bubble.offsetHeight;
+  const is_short = h > 0 && h < 64;
+  wrap.classList.toggle("short", is_short);
+  if (is_short) {
+    const is_narrow = LOG.clientWidth < 560;
+    const need = is_narrow ? 62 : 70;
+    wrap.classList.toggle("tight", wrap.clientWidth - bubble.offsetWidth < need);
+  } else {
+    wrap.classList.remove("tight");
+  }
+}
+
+function classify_wraps(): void {
+  for (const wrap of LOG.querySelectorAll<HTMLElement>(".reply-wrap")) {
+    classify_wrap(wrap);
+  }
+}
+
 function tts_rebind(): void {
-  Tts.tts_rebind(v.agent, (msg_id) => ROWS_EL.querySelector<HTMLElement>(`.msg.reply[data-a="${msg_id}"]`));
+  classify_wraps();
+  Tts.tts_rebind(v.agent, (msg_id) => ROWS_EL.querySelector<HTMLElement>(`.reply-wrap[data-a="${msg_id}"]`));
 }
 
 function chat_to(agent: string): void {

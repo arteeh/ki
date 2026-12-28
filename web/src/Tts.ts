@@ -1,5 +1,5 @@
 // Browser TTS playback engine: on-demand single-reply chunked pipelining,
-// bounded ephemeral audio cache, and mobile audio unlock.
+// Play / Pause / Resume / Restart, immediate chunk + reply caches, and mobile unlock.
 
 import { Speech } from "../../Speech.ts";
 
@@ -12,6 +12,8 @@ const CHUNK_MAX       = 650;
 // 48-byte silent mono 44.1 kHz 16-bit PCM WAV for synchronous mobile audio unlock
 const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
+type PlayState = "idle" | "playing" | "paused";
+
 type Slot = {
   text    : string;
   weight  : number;
@@ -21,18 +23,21 @@ type Slot = {
 };
 
 type Session = {
-  agent     : string;
-  msg_id    : number;
-  cache_key : string | null;
-  slots     : Slot[];
-  at        : number;
-  abort     : AbortController;
-  playing   : boolean;
-  url       : string | null;
-  raf       : number;
-  el        : HTMLElement | null;
-  on_change : () => void;
-  on_error  : (msg: string) => void;
+  agent          : string;
+  msg_id         : number;
+  cache_key      : string | null;
+  slots          : Slot[];
+  at             : number;
+  state          : "playing" | "paused";
+  abort          : AbortController;
+  playing        : boolean;
+  url            : string | null;
+  raf            : number;
+  el             : HTMLElement | null;
+  resume_wait    : (() => void) | null;
+  interrupt_play : (() => void) | null;
+  on_change      : () => void;
+  on_error       : (msg: string) => void;
 };
 
 type CacheEntry = { blobs: Blob[]; bytes: number };
@@ -206,25 +211,41 @@ function start_fetch(s: Session, slot: Slot): void {
     });
 }
 
-function clear_el(el: HTMLElement | null): void {
+function apply_el(el: HTMLElement | null, state: PlayState, pct: number): void {
   if (el === null) return;
-  el.classList.remove("reading");
-  el.style.removeProperty("--read");
-  const btn = el.querySelector<HTMLButtonElement>(".play");
-  if (btn !== null) {
-    btn.title = "Play";
-    btn.setAttribute("aria-label", "Play");
+  const ctrls = el.querySelector<HTMLElement>(".tts-ctrls");
+  const msg = el.querySelector<HTMLElement>(":scope > .msg.reply");
+  const play_btn = el.querySelector<HTMLButtonElement>(".play-btn");
+  const restart_btn = el.querySelector<HTMLButtonElement>(".restart-btn");
+  if (ctrls !== null) {
+    ctrls.dataset.state = state;
   }
-}
-
-function apply_el(el: HTMLElement | null, pct: number): void {
-  if (el === null) return;
-  el.classList.add("reading");
-  el.style.setProperty("--read", pct.toFixed(1) + "%");
-  const btn = el.querySelector<HTMLButtonElement>(".play");
-  if (btn !== null) {
-    btn.title = "Stop";
-    btn.setAttribute("aria-label", "Stop");
+  if (msg !== null) {
+    msg.classList.toggle("reading", state === "playing" || state === "paused");
+  }
+  if (play_btn !== null) {
+    const label = state === "playing" ? "Pause" : state === "paused" ? "Resume" : "Play";
+    play_btn.title = label;
+    play_btn.setAttribute("aria-label", label);
+    const path = play_btn.querySelector<SVGPathElement>("svg.prog path");
+    if (path !== null) {
+      if (state === "idle") {
+        path.style.removeProperty("stroke-dasharray");
+      } else {
+        const len = path.getTotalLength();
+        const frac = Math.min(1, Math.max(0, pct / 100));
+        path.style.strokeDasharray = `${(frac * len).toFixed(2)} ${(len + 2).toFixed(2)}`;
+      }
+    }
+  }
+  if (restart_btn !== null) {
+    if (state === "idle") {
+      restart_btn.tabIndex = -1;
+      restart_btn.setAttribute("aria-hidden", "true");
+    } else {
+      restart_btn.tabIndex = 0;
+      restart_btn.removeAttribute("aria-hidden");
+    }
   }
 }
 
@@ -234,11 +255,11 @@ export function tts_rebind(agent: string, find_el: (msg_id: number) => HTMLEleme
   }
   const el = find_el(ACTIVE.msg_id);
   if (ACTIVE.el !== el) {
-    clear_el(ACTIVE.el);
+    apply_el(ACTIVE.el, "idle", 0);
     ACTIVE.el = el;
-    if (el !== null) {
-      apply_el(el, progress_of(ACTIVE));
-    }
+  }
+  if (el !== null) {
+    apply_el(el, ACTIVE.state, progress_of(ACTIVE));
   }
 }
 
@@ -250,7 +271,7 @@ function progress_of(s: Session): number {
     total += slot.weight;
     if (i < s.at) {
       done += slot.weight;
-    } else if (i === s.at && AUDIO !== null && Number.isFinite(AUDIO.duration) && AUDIO.duration > 0) {
+    } else if (i === s.at && AUDIO !== null && s.url !== null && Number.isFinite(AUDIO.duration) && AUDIO.duration > 0) {
       done += slot.weight * Math.min(1, AUDIO.currentTime / AUDIO.duration);
     }
   }
@@ -259,9 +280,12 @@ function progress_of(s: Session): number {
 }
 
 function tick_progress(s: Session): void {
-  if (ACTIVE !== s) return;
+  if (ACTIVE !== s || s.state !== "playing") {
+    s.raf = 0;
+    return;
+  }
   if (s.el !== null && s.el.isConnected) {
-    apply_el(s.el, progress_of(s));
+    apply_el(s.el, "playing", progress_of(s));
   }
   s.raf = requestAnimationFrame(() => tick_progress(s));
 }
@@ -284,6 +308,11 @@ async function pump(s: Session): Promise<void> {
   const el = audio_el();
   try {
     while (ACTIVE === s) {
+      if (s.state === "paused") {
+        await new Promise<void>((resolve) => { s.resume_wait = resolve; });
+        s.resume_wait = null;
+        if (ACTIVE !== s) return;
+      }
       if (s.at >= s.slots.length) {
         cache_completed(s);
         finish_session(s);
@@ -301,6 +330,11 @@ async function pump(s: Session): Promise<void> {
       if (ACTIVE !== s) {
         return;
       }
+      if (s.state === "paused") {
+        await new Promise<void>((resolve) => { s.resume_wait = resolve; });
+        s.resume_wait = null;
+        if (ACTIVE !== s) return;
+      }
       if (blob === null) {
         s.at += 1;
         continue;
@@ -311,9 +345,10 @@ async function pump(s: Session): Promise<void> {
       }
       const url = URL.createObjectURL(blob);
       s.url = url;
-      const play_res = await new Promise<{ ok: true } | { ok: false; error: string }>((resolve) => {
+      const play_res = await new Promise<{ ok: true; interrupted?: true } | { ok: false; error: string }>((resolve) => {
         let settled = false;
         const cleanup = () => {
+          s.interrupt_play = null;
           if (el.onended === on_end) el.onended = null;
           if (el.onerror === on_err) el.onerror = null;
           if (s.url === url) {
@@ -332,6 +367,16 @@ async function pump(s: Session): Promise<void> {
           settled = true;
           cleanup();
           resolve(ACTIVE === s ? { ok: false, error: "Could not play audio." } : { ok: true });
+        };
+        s.interrupt_play = () => {
+          if (settled) return;
+          settled = true;
+          el.onended = null;
+          el.onerror = null;
+          el.pause();
+          el.removeAttribute("src");
+          cleanup();
+          resolve({ ok: true, interrupted: true });
         };
         el.onended = on_end;
         el.onerror = on_err;
@@ -362,7 +407,9 @@ async function pump(s: Session): Promise<void> {
         s.on_error(play_res.error);
         return;
       }
-      s.at += 1;
+      if (play_res.interrupted !== true) {
+        s.at += 1;
+      }
     }
   } finally {
     s.playing = false;
@@ -372,7 +419,8 @@ async function pump(s: Session): Promise<void> {
 function finish_session(s: Session): void {
   if (ACTIVE !== s) return;
   cancelAnimationFrame(s.raf);
-  clear_el(s.el);
+  s.raf = 0;
+  apply_el(s.el, "idle", 0);
   if (s.url !== null) {
     URL.revokeObjectURL(s.url);
     s.url = null;
@@ -389,8 +437,15 @@ export function tts_stop(): void {
   ACTIVE = null;
   s.abort.abort();
   cancelAnimationFrame(s.raf);
-  clear_el(s.el);
-  if (AUDIO !== null) {
+  s.raf = 0;
+  if (s.resume_wait !== null) {
+    const w = s.resume_wait;
+    s.resume_wait = null;
+    w();
+  }
+  if (s.interrupt_play !== null) {
+    s.interrupt_play();
+  } else if (AUDIO !== null) {
     AUDIO.onended = null;
     AUDIO.onerror = null;
     AUDIO.pause();
@@ -400,7 +455,86 @@ export function tts_stop(): void {
     URL.revokeObjectURL(s.url);
     s.url = null;
   }
+  apply_el(s.el, "idle", 0);
   s.on_change();
+}
+
+function pause_session(s: Session): void {
+  if (ACTIVE !== s || s.state !== "playing") {
+    return;
+  }
+  s.state = "paused";
+  cancelAnimationFrame(s.raf);
+  s.raf = 0;
+  if (AUDIO !== null && s.url !== null) {
+    AUDIO.pause();
+  }
+  apply_el(s.el, "paused", progress_of(s));
+  s.on_change();
+}
+
+function resume_session(s: Session): void {
+  if (ACTIVE !== s || s.state !== "paused") {
+    return;
+  }
+  s.state = "playing";
+  apply_el(s.el, "playing", progress_of(s));
+  if (s.resume_wait !== null) {
+    const w = s.resume_wait;
+    s.resume_wait = null;
+    w();
+  } else if (AUDIO !== null && s.url !== null) {
+    const p = AUDIO.play();
+    if (p !== undefined) {
+      void p.catch((err: unknown) => {
+        if (ACTIVE !== s) return;
+        const name = err instanceof Error ? err.name : "";
+        const msg = name === "NotAllowedError"
+          ? "Audio playback was blocked by the browser. Tap Play to listen."
+          : "Could not play audio.";
+        tts_stop();
+        s.on_error(msg);
+      });
+    }
+  }
+  if (s.raf === 0) {
+    s.raf = requestAnimationFrame(() => tick_progress(s));
+  }
+  s.on_change();
+}
+
+export function tts_restart(
+  agent: string,
+  msg_id: number,
+  text: string,
+  max_chars: number,
+  el: HTMLElement | null,
+  on_change: () => void,
+  on_error: (msg: string) => void,
+): void {
+  tts_unlock();
+  if (ACTIVE !== null && ACTIVE.agent === agent && ACTIVE.msg_id === msg_id) {
+    const s = ACTIVE;
+    s.el = el;
+    s.state = "playing";
+    s.at = 0;
+    cancelAnimationFrame(s.raf);
+    s.raf = 0;
+    if (s.resume_wait !== null) {
+      const w = s.resume_wait;
+      s.resume_wait = null;
+      w();
+    }
+    if (s.interrupt_play !== null) {
+      s.interrupt_play();
+    }
+    apply_el(s.el, "playing", 0);
+    s.raf = requestAnimationFrame(() => tick_progress(s));
+    s.on_change();
+    void pump(s);
+    return;
+  }
+  tts_play(agent, msg_id, text, max_chars, el, on_change, on_error);
 }
 
 export function tts_play(
@@ -414,7 +548,12 @@ export function tts_play(
 ): void {
   tts_unlock();
   if (ACTIVE !== null && ACTIVE.agent === agent && ACTIVE.msg_id === msg_id) {
-    tts_stop();
+    ACTIVE.el = el;
+    if (ACTIVE.state === "playing") {
+      pause_session(ACTIVE);
+    } else {
+      resume_session(ACTIVE);
+    }
     return;
   }
   tts_stop();
@@ -449,18 +588,21 @@ export function tts_play(
     msg_id,
     cache_key,
     slots,
-    at        : 0,
-    abort     : new AbortController(),
-    playing   : false,
-    url       : null,
-    raf       : 0,
+    at             : 0,
+    state          : "playing",
+    abort          : new AbortController(),
+    playing        : false,
+    url            : null,
+    raf            : 0,
     el,
+    resume_wait    : null,
+    interrupt_play : null,
     on_change,
     on_error,
   };
   cache_completed(s);
   ACTIVE = s;
-  apply_el(el, 0);
+  apply_el(el, "playing", 0);
   s.on_change();
   s.raf = requestAnimationFrame(() => tick_progress(s));
   void pump(s);
