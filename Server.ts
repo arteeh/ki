@@ -3246,7 +3246,7 @@ namespace Chat {
     const queue: Queued[] = run.queue.filter(({ q }) => q.kind !== "note").map(({ q }) => ({ kind: q.kind, text: shown(q.text.slice(q.lead ?? 0)), ...(q.from === undefined ? {} : { from: q.from }) }));
     const sent = run.sent.flatMap(({ m }) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k));
     const bg = Tools.bg(chat.tools, (agent) => agent === chat.who);
-    return { $: "state", agent: chat.id, busy: run.busy || Chat.has_deferred_turn(chat), wait: Chat.waits(chat), pick: chat.pick, ...config.OFFER, importing, limit: run.limit, queue, sent, sums: Chat.sums(chat), again: chat.mem.again, timers, mcp, talk, bg, draft: chat.mem.draft, draft_rev: chat.draft_rev, recording: [...chat.recording].map((s) => s.data.tab), transcribing: chat.transcribing > 0, build: BUILD, thinking: config.THINKING, voice: config.voice_ready(), tts: config.tts_ready(), tts_max: config.tts_max_chars_active(), skills: Tools.slashes(chat.tools) };
+    return { $: "state", agent: chat.id, busy: run.busy || Chat.has_deferred_turn(chat), wait: Chat.waits(chat), pick: chat.pick, ...config.OFFER, importing, limit: run.limit, queue, sent, sums: Chat.sums(chat), again: chat.mem.again, timers, mcp, talk, bg, draft: chat.mem.draft, draft_rev: chat.draft_rev, recording: [...chat.recording].map((s) => s.data.tab), transcribing: chat.transcribing > 0, build: BUILD, thinking: config.THINKING, voice: config.voice_ready(), tts: config.tts_ready(), tts_max: config.tts_max_chars_active(), tts_key: config.tts_fingerprint(), skills: Tools.slashes(chat.tools) };
   }
 
   export function sums(chat: Chat): Sums | null {

@@ -1215,6 +1215,14 @@ export function tts_max_chars_active(): number {
   return prov === null || TTS === "" ? 4000 : tts_max_chars(prov, TTS);
 }
 
+export function tts_fingerprint(): string {
+  const prov = config_tts_provider();
+  const ready = tts_ready();
+  const fmt = prov === null || TTS === "" ? "" : tts_format(prov, TTS);
+  const raw = JSON.stringify([ready ? 1 : 0, prov?.id ?? "", prov?.url ?? "", TTS, TTS_VOICE, fmt, TTS_ZDR ? 1 : 0, tts_max_chars_active()]);
+  return crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
+}
+
 export function config_reload(): void {
   const file = config_file();
   const keys = config_keys(keys_read(), config_api_providers(file));

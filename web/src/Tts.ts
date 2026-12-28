@@ -26,6 +26,9 @@ type Session = {
   agent          : string;
   msg_id         : number;
   cache_key      : string | null;
+  epoch          : number;
+  gen            : number;
+  play_token     : number;
   slots          : Slot[];
   at             : number;
   state          : "playing" | "paused";
@@ -34,6 +37,7 @@ type Session = {
   url            : string | null;
   raf            : number;
   el             : HTMLElement | null;
+  wake_wait      : (() => void) | null;
   resume_wait    : (() => void) | null;
   interrupt_play : (() => void) | null;
   on_change      : () => void;
@@ -47,6 +51,7 @@ let CACHE_BYTES = 0;
 
 const CHUNK_CACHE = new Map<string, Blob>();
 let CHUNK_CACHE_BYTES = 0;
+let CACHE_EPOCH = 0;
 
 let ACTIVE: Session | null = null;
 let AUDIO: HTMLAudioElement | null = null;
@@ -61,7 +66,7 @@ function audio_el(): HTMLAudioElement {
 }
 
 function tts_unlock(): void {
-  if (UNLOCKED) {
+  if (UNLOCKED || ACTIVE !== null) {
     return;
   }
   const el = audio_el();
@@ -70,10 +75,10 @@ function tts_unlock(): void {
     const p = el.play();
     if (p !== undefined) {
       void p.then(() => {
+        UNLOCKED = true;
         if (ACTIVE === null) {
           el.pause();
         }
-        UNLOCKED = true;
       }).catch(() => {});
     }
   } catch {}
@@ -93,8 +98,8 @@ function cache_get(key: string): Blob[] | null {
   return hit.blobs;
 }
 
-function cache_put(key: string, blobs: Blob[]): void {
-  if (blobs.length === 0) {
+function cache_put(key: string, blobs: Blob[], epoch: number): void {
+  if (epoch !== CACHE_EPOCH || blobs.length === 0) {
     return;
   }
   const bytes = blobs.reduce((sum, b) => sum + b.size, 0);
@@ -129,8 +134,8 @@ function chunk_cache_get(text: string): Blob | null {
   return hit;
 }
 
-function chunk_cache_put(text: string, blob: Blob): void {
-  if (blob.size === 0 || blob.size > CACHE_MAX_BYTES) {
+function chunk_cache_put(text: string, blob: Blob, epoch: number): void {
+  if (epoch !== CACHE_EPOCH || blob.size === 0 || blob.size > CACHE_MAX_BYTES) {
     return;
   }
   const prev = CHUNK_CACHE.get(text);
@@ -152,6 +157,7 @@ function chunk_cache_put(text: string, blob: Blob): void {
 }
 
 export function tts_cache_clear(): void {
+  CACHE_EPOCH += 1;
   CACHE.clear();
   CACHE_BYTES = 0;
   CHUNK_CACHE.clear();
@@ -187,19 +193,22 @@ function start_fetch(s: Session, slot: Slot): void {
     cache_completed(s);
     return;
   }
+  const epoch = s.epoch;
   slot.pending = fetch_chunk(slot.text, s.abort.signal)
     .then((blob) => {
+      slot.pending = null;
+      if (s.abort.signal.aborted) {
+        return null;
+      }
       if (blob !== null) {
-        chunk_cache_put(slot.text, blob);
+        chunk_cache_put(slot.text, blob, epoch);
       }
       slot.blob = blob;
       slot.done = true;
-      slot.pending = null;
       cache_completed(s);
       return blob;
     })
     .catch((err: unknown) => {
-      slot.done = true;
       slot.pending = null;
       if (s.abort.signal.aborted || ACTIVE !== s) {
         return null;
@@ -214,37 +223,40 @@ function start_fetch(s: Session, slot: Slot): void {
 function apply_el(el: HTMLElement | null, state: PlayState, pct: number): void {
   if (el === null) return;
   const ctrls = el.querySelector<HTMLElement>(".tts-ctrls");
-  const msg = el.querySelector<HTMLElement>(":scope > .msg.reply");
   const play_btn = el.querySelector<HTMLButtonElement>(".play-btn");
-  const restart_btn = el.querySelector<HTMLButtonElement>(".restart-btn");
-  if (ctrls !== null) {
+  const state_changed = ctrls !== null && ctrls.dataset.state !== state;
+  if (state_changed) {
     ctrls.dataset.state = state;
-  }
-  if (msg !== null) {
-    msg.classList.toggle("reading", state === "playing" || state === "paused");
-  }
-  if (play_btn !== null) {
-    const label = state === "playing" ? "Pause" : state === "paused" ? "Resume" : "Play";
-    play_btn.title = label;
-    play_btn.setAttribute("aria-label", label);
-    const path = play_btn.querySelector<SVGPathElement>("svg.prog path");
-    if (path !== null) {
+    if (play_btn !== null) {
+      const label = state === "playing" ? "Pause" : state === "paused" ? "Resume" : "Play";
+      play_btn.title = label;
+      play_btn.setAttribute("aria-label", label);
+    }
+    const restart_btn = el.querySelector<HTMLButtonElement>(".restart-btn");
+    if (restart_btn !== null) {
       if (state === "idle") {
-        path.style.removeProperty("stroke-dasharray");
+        restart_btn.tabIndex = -1;
+        restart_btn.setAttribute("aria-hidden", "true");
       } else {
-        const len = path.getTotalLength();
-        const frac = Math.min(1, Math.max(0, pct / 100));
-        path.style.strokeDasharray = `${(frac * len).toFixed(2)} ${(len + 2).toFixed(2)}`;
+        restart_btn.tabIndex = 0;
+        restart_btn.removeAttribute("aria-hidden");
       }
     }
   }
-  if (restart_btn !== null) {
-    if (state === "idle") {
-      restart_btn.tabIndex = -1;
-      restart_btn.setAttribute("aria-hidden", "true");
-    } else {
-      restart_btn.tabIndex = 0;
-      restart_btn.removeAttribute("aria-hidden");
+  if (play_btn !== null) {
+    const path = play_btn.querySelector<SVGPathElement>("svg.prog path");
+    if (path !== null) {
+      if (state === "idle") {
+        if (path.style.strokeDashoffset !== "") {
+          path.style.removeProperty("stroke-dashoffset");
+        }
+      } else {
+        const clamped = Math.min(100, Math.max(0, pct));
+        const next_off = (100 - clamped).toFixed(2);
+        if (path.style.strokeDashoffset !== next_off) {
+          path.style.strokeDashoffset = next_off;
+        }
+      }
     }
   }
 }
@@ -284,34 +296,53 @@ function tick_progress(s: Session): void {
     s.raf = 0;
     return;
   }
-  if (s.el !== null && s.el.isConnected) {
-    apply_el(s.el, "playing", progress_of(s));
-  }
+  apply_el(s.el, "playing", progress_of(s));
   s.raf = requestAnimationFrame(() => tick_progress(s));
 }
 
 function cache_completed(s: Session): void {
-  if (s.cache_key === null) return;
-  const blobs: Blob[] = [];
-  for (const slot of s.slots) {
-    if (!slot.done) return;
-    if (slot.blob !== null) blobs.push(slot.blob);
+  if (s.cache_key === null || s.abort.signal.aborted || s.epoch !== CACHE_EPOCH) {
+    return;
   }
-  cache_put(s.cache_key, blobs);
+  if (!s.slots.every((slot) => slot.done)) {
+    return;
+  }
+  const blobs = s.slots.map((slot) => slot.blob).filter((b): b is Blob => b !== null);
+  if (blobs.length > 0) {
+    cache_put(s.cache_key, blobs, s.epoch);
+  }
+  s.cache_key = null;
+}
+
+function wait_for_slot(s: Session, pending: Promise<Blob | null>): Promise<Blob | null> {
+  return new Promise<Blob | null>((resolve) => {
+    let settled = false;
+    const finish = (blob: Blob | null) => {
+      if (settled) return;
+      settled = true;
+      if (s.wake_wait === on_wake) s.wake_wait = null;
+      resolve(blob);
+    };
+    const on_wake = () => finish(null);
+    s.wake_wait = on_wake;
+    void pending.then(finish, () => finish(null));
+  });
 }
 
 async function pump(s: Session): Promise<void> {
-  if (ACTIVE !== s || s.playing) {
+  if (s.playing) {
     return;
   }
   s.playing = true;
   const el = audio_el();
   try {
     while (ACTIVE === s) {
+      const gen = s.gen;
       if (s.state === "paused") {
         await new Promise<void>((resolve) => { s.resume_wait = resolve; });
         s.resume_wait = null;
         if (ACTIVE !== s) return;
+        if (s.gen !== gen) continue;
       }
       if (s.at >= s.slots.length) {
         cache_completed(s);
@@ -319,21 +350,28 @@ async function pump(s: Session): Promise<void> {
         return;
       }
       const cur = s.slots[s.at];
-      if (!cur.done) {
+      if (!cur.done && cur.pending === null) {
         start_fetch(s, cur);
       }
       const next = s.slots[s.at + 1];
       if (next !== undefined && !next.done && next.pending === null) {
         start_fetch(s, next);
       }
-      const blob = cur.done ? cur.blob : await cur.pending;
+      const blob = cur.done ? cur.blob : cur.pending !== null ? await wait_for_slot(s, cur.pending) : null;
       if (ACTIVE !== s) {
         return;
+      }
+      if (s.gen !== gen || s.slots[s.at] !== cur) {
+        continue;
       }
       if (s.state === "paused") {
         await new Promise<void>((resolve) => { s.resume_wait = resolve; });
         s.resume_wait = null;
         if (ACTIVE !== s) return;
+        if (s.gen !== gen || s.slots[s.at] !== cur) continue;
+      }
+      if (!cur.done) {
+        continue;
       }
       if (blob === null) {
         s.at += 1;
@@ -345,6 +383,7 @@ async function pump(s: Session): Promise<void> {
       }
       const url = URL.createObjectURL(blob);
       s.url = url;
+      const token = ++s.play_token;
       const play_res = await new Promise<{ ok: true; interrupted?: true } | { ok: false; error: string }>((resolve) => {
         let settled = false;
         const cleanup = () => {
@@ -383,20 +422,33 @@ async function pump(s: Session): Promise<void> {
         el.src = url;
         const p = el.play();
         if (p !== undefined) {
-          void p.catch((err: unknown) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            if (ACTIVE !== s) {
-              resolve({ ok: true });
-              return;
-            }
-            const name = err instanceof Error ? err.name : "";
-            const msg = name === "NotAllowedError"
-              ? "Audio playback was blocked by the browser. Tap Play to listen."
-              : "Could not play audio.";
-            resolve({ ok: false, error: msg });
-          });
+          void p.then(
+            () => {
+              UNLOCKED = true;
+            },
+            (err: unknown) => {
+              if (settled) return;
+              if (ACTIVE !== s) {
+                settled = true;
+                cleanup();
+                resolve({ ok: true });
+                return;
+              }
+              if (token !== s.play_token) {
+                return;
+              }
+              const name = err instanceof Error ? err.name : "";
+              if (name === "AbortError") {
+                return;
+              }
+              settled = true;
+              cleanup();
+              const msg = name === "NotAllowedError"
+                ? "Audio playback was blocked by the browser. Tap Play to listen."
+                : "Could not play audio.";
+              resolve({ ok: false, error: msg });
+            },
+          );
         }
       });
       if (ACTIVE !== s) {
@@ -407,9 +459,10 @@ async function pump(s: Session): Promise<void> {
         s.on_error(play_res.error);
         return;
       }
-      if (play_res.interrupted !== true) {
-        s.at += 1;
+      if (play_res.interrupted === true || s.gen !== gen) {
+        continue;
       }
+      s.at += 1;
     }
   } finally {
     s.playing = false;
@@ -435,9 +488,15 @@ export function tts_stop(): void {
   }
   const s = ACTIVE;
   ACTIVE = null;
+  s.play_token += 1;
   s.abort.abort();
   cancelAnimationFrame(s.raf);
   s.raf = 0;
+  if (s.wake_wait !== null) {
+    const w = s.wake_wait;
+    s.wake_wait = null;
+    w();
+  }
   if (s.resume_wait !== null) {
     const w = s.resume_wait;
     s.resume_wait = null;
@@ -484,17 +543,24 @@ function resume_session(s: Session): void {
     s.resume_wait = null;
     w();
   } else if (AUDIO !== null && s.url !== null) {
+    const token = ++s.play_token;
     const p = AUDIO.play();
     if (p !== undefined) {
-      void p.catch((err: unknown) => {
-        if (ACTIVE !== s) return;
-        const name = err instanceof Error ? err.name : "";
-        const msg = name === "NotAllowedError"
-          ? "Audio playback was blocked by the browser. Tap Play to listen."
-          : "Could not play audio.";
-        tts_stop();
-        s.on_error(msg);
-      });
+      void p.then(
+        () => {
+          UNLOCKED = true;
+        },
+        (err: unknown) => {
+          if (ACTIVE !== s || token !== s.play_token) return;
+          const name = err instanceof Error ? err.name : "";
+          if (name === "AbortError") return;
+          const msg = name === "NotAllowedError"
+            ? "Audio playback was blocked by the browser. Tap Play to listen."
+            : "Could not play audio.";
+          tts_stop();
+          s.on_error(msg);
+        },
+      );
     }
   }
   if (s.raf === 0) {
@@ -512,14 +578,20 @@ export function tts_restart(
   on_change: () => void,
   on_error: (msg: string) => void,
 ): void {
-  tts_unlock();
   if (ACTIVE !== null && ACTIVE.agent === agent && ACTIVE.msg_id === msg_id) {
     const s = ACTIVE;
     s.el = el;
     s.state = "playing";
     s.at = 0;
+    s.gen += 1;
+    s.play_token += 1;
     cancelAnimationFrame(s.raf);
     s.raf = 0;
+    if (s.wake_wait !== null) {
+      const w = s.wake_wait;
+      s.wake_wait = null;
+      w();
+    }
     if (s.resume_wait !== null) {
       const w = s.resume_wait;
       s.resume_wait = null;
@@ -546,7 +618,6 @@ export function tts_play(
   on_change: () => void,
   on_error: (msg: string) => void,
 ): void {
-  tts_unlock();
   if (ACTIVE !== null && ACTIVE.agent === agent && ACTIVE.msg_id === msg_id) {
     ACTIVE.el = el;
     if (ACTIVE.state === "playing") {
@@ -583,10 +654,14 @@ export function tts_play(
   if (slots.length === 0) {
     return;
   }
+  tts_unlock();
   const s: Session = {
     agent,
     msg_id,
     cache_key,
+    epoch          : CACHE_EPOCH,
+    gen            : 0,
+    play_token     : 0,
     slots,
     at             : 0,
     state          : "playing",
@@ -595,6 +670,7 @@ export function tts_play(
     url            : null,
     raf            : 0,
     el,
+    wake_wait      : null,
     resume_wait    : null,
     interrupt_play : null,
     on_change,

@@ -264,7 +264,14 @@ function draft_from_server(agent: string, text: string, rev: number, by?: string
 }
 
 const NATIVE_ANCHOR = CSS.supports("overflow-anchor", "auto");
-const FLOW_TOP = 24;
+let LAST_TTS_STATE: string | null = null;
+let LAST_TTS_PAGE_SIG: string | null = null;
+let LAST_LOG_W = 0;
+
+function tts_invalidate(): void {
+  Tts.tts_stop();
+  Tts.tts_cache_clear();
+}
 
 const SCROLL = {
   end   : true,
@@ -1101,7 +1108,11 @@ function chat(): void {
     ring_fit();
     flow_snap();
     pick_place();
-    classify_wraps();
+    const lw = LOG.clientWidth;
+    if (lw !== LAST_LOG_W) {
+      LAST_LOG_W = lw;
+      classify_wraps(true);
+    }
     anchor_keep(true);
   });
   keep.observe(LOG);
@@ -2078,7 +2089,7 @@ function flow_snap(): void {
   const pad = frac < 1 / 128 ? 0 : Math.ceil(raw) - raw;
   if (Math.abs(pad - SCROLL.pad) >= 1 / 128) {
     SCROLL.pad = pad;
-    FLOW_EL.style.paddingTop = (FLOW_TOP + pad) + "px";
+    FLOW_EL.style.setProperty("--flow-pad", pad === 0 ? "0px" : pad + "px");
   }
 }
 
@@ -2441,6 +2452,11 @@ function hear_now(msg: View.Server): void {
   }
   P.rows ||= msg.$ === "state" ? JSON.stringify(v.sent) !== sent : msg.$ !== "delta" && msg.$ !== "live" && msg.$ !== "draft";
   if (msg.$ === "state") {
+    const tts_sig = JSON.stringify([v.tts ?? false, v.tts_max ?? 4000, v.tts_key ?? ""]);
+    if (LAST_TTS_STATE !== null && LAST_TTS_STATE !== tts_sig) {
+      tts_invalidate();
+    }
+    LAST_TTS_STATE = tts_sig;
     if (msg.agent === undefined || msg.agent === v.agent) {
       draft_from_state(v.agent, v.draft, v.draft_rev);
     }
@@ -3043,15 +3059,19 @@ function nodes_set(was: Element, now: Element): void {
 
 // a message made by its parts has each part's markup known, so its first
 // change changes only the part that changed (#192)
+function markup_seed(el: Element, html: string): void {
+  MARKUP.set(el, html);
+  const kids = Html.parts_of(html)?.kids;
+  if (kids !== undefined && kids.length === el.children.length) {
+    [...el.children].forEach((kid, k) => markup_seed(kid, kids[k]));
+  }
+}
+
 function html_parse(html: string): Element {
   const made = document.createElement("template");
   made.innerHTML = html;
   const child = must(made.content.firstElementChild, "an element in " + html.slice(0, 40));
-  MARKUP.set(child, html);
-  const kids = Html.parts_of(html)?.kids;
-  if (kids !== undefined && kids.length === child.children.length) {
-    [...child.children].forEach((kid, k) => MARKUP.set(kid, kids[k]));
-  }
+  markup_seed(child, html);
   return child;
 }
 
@@ -3573,6 +3593,9 @@ function composer_switch(from: string, to: string): void {
     sessionStorage.setItem(kept("draft." + from), Box.box_text());
     draft_flush(from);
   }
+  if (from !== "" && from !== to) {
+    Tts.tts_stop();
+  }
   P.composer = to;
   mic_stop();
   P.after = null;
@@ -3608,39 +3631,58 @@ function sched_draw(): void {
 
 const OBSERVED_REPLIES = new WeakSet<Element>();
 const REPLY_RO = new ResizeObserver((entries) => {
+  const wraps: HTMLElement[] = [];
   for (const entry of entries) {
     const wrap = entry.target.closest<HTMLElement>(".reply-wrap");
-    if (wrap !== null) classify_wrap(wrap);
+    if (wrap !== null) wraps.push(wrap);
   }
+  classify_batch(wraps);
 });
 
-function classify_wrap(wrap: HTMLElement): void {
-  const bubble = wrap.querySelector<HTMLElement>(":scope > .msg.reply");
-  if (bubble === null) return;
-  if (!OBSERVED_REPLIES.has(bubble)) {
-    OBSERVED_REPLIES.add(bubble);
-    REPLY_RO.observe(bubble);
+function classify_batch(wraps: readonly HTMLElement[]): void {
+  if (wraps.length === 0) return;
+  const log_w = LOG.clientWidth;
+  const need = log_w < 560 ? 62 : 70;
+  const measurements: Array<{ wrap: HTMLElement; is_short: boolean; is_tight: boolean }> = [];
+  for (const wrap of wraps) {
+    const bubble = wrap.querySelector<HTMLElement>(":scope > .msg.reply");
+    if (bubble === null) continue;
+    if (!OBSERVED_REPLIES.has(bubble)) {
+      OBSERVED_REPLIES.add(bubble);
+      REPLY_RO.observe(bubble);
+    }
+    const h = bubble.offsetHeight;
+    const is_short = h > 0 && h < 64;
+    const is_tight = is_short && wrap.clientWidth - bubble.offsetWidth < need;
+    measurements.push({ wrap, is_short, is_tight });
   }
-  const h = bubble.offsetHeight;
-  const is_short = h > 0 && h < 64;
-  wrap.classList.toggle("short", is_short);
-  if (is_short) {
-    const is_narrow = LOG.clientWidth < 560;
-    const need = is_narrow ? 62 : 70;
-    wrap.classList.toggle("tight", wrap.clientWidth - bubble.offsetWidth < need);
-  } else {
-    wrap.classList.remove("tight");
+  for (const m of measurements) {
+    m.wrap.classList.toggle("short", m.is_short);
+    m.wrap.classList.toggle("tight", m.is_tight);
   }
 }
 
-function classify_wraps(): void {
+function classify_wrap(wrap: HTMLElement): void {
+  classify_batch([wrap]);
+}
+
+function classify_wraps(all = false): void {
+  const list: HTMLElement[] = [];
   for (const wrap of LOG.querySelectorAll<HTMLElement>(".reply-wrap")) {
-    classify_wrap(wrap);
+    if (all) {
+      list.push(wrap);
+    } else {
+      const bubble = wrap.querySelector<HTMLElement>(":scope > .msg.reply");
+      if (bubble !== null && !OBSERVED_REPLIES.has(bubble)) {
+        list.push(wrap);
+      }
+    }
   }
+  classify_batch(list);
 }
 
 function tts_rebind(): void {
-  classify_wraps();
+  classify_wraps(false);
   Tts.tts_rebind(v.agent, (msg_id) => ROWS_EL.querySelector<HTMLElement>(`.reply-wrap[data-a="${msg_id}"]`));
 }
 
@@ -5392,10 +5434,31 @@ function settings_draw(page: Page, seq: number): void {
     }
     warning();
   };
+  const page_tts_sig = (p: Page): string => {
+    const get_val = (k: string) => p.settings.find((r) => r.key === k)?.value ?? "";
+    const tp = get_val("tts_provider").trim();
+    const model = get_val("tts").trim();
+    const voice = get_val("tts_voice").trim();
+    const zdr = get_val("tts_zdr");
+    const prov = (tp !== "" ? p.api_providers.find((x) => x.id === tp) : undefined)
+      ?? (tp === "" ? (p.api_providers.find((x) => x.enabled && x.openrouter) ?? p.api_providers.find((x) => x.enabled)) : undefined);
+    const fmt_list = prov !== undefined ? p.lists.tts[prov.id]?.find((m) => m.id === model)?.formats ?? [] : [];
+    const fmt = fmt_list.length > 0 ? (fmt_list.includes("mp3") ? "mp3" : fmt_list.includes("wav") ? "wav" : fmt_list[0]) : "mp3";
+    return JSON.stringify([tp, model, voice, zdr, fmt, prov === undefined ? null : [prov.id, prov.url, prov.enabled, prov.openrouter, prov.has_key]]);
+  };
+  const sync_tts_sig = (p: Page) => {
+    const sig = page_tts_sig(p);
+    if (LAST_TTS_PAGE_SIG !== null && LAST_TTS_PAGE_SIG !== sig) {
+      tts_invalidate();
+    }
+    LAST_TTS_PAGE_SIG = sig;
+  };
+  sync_tts_sig(page);
   const apply_page = (next: Page, skip_key = "") => {
     const previous = page;
     preserve_lists(previous, next);
     page = next;
+    sync_tts_sig(page);
     remember_profiles();
     sync(previous, skip_key);
   };
@@ -5464,6 +5527,7 @@ function settings_draw(page: Page, seq: number): void {
       const previous = page;
       preserve_lists(previous, next);
       page = next;
+      sync_tts_sig(page);
       remember_profiles();
       if (Array.isArray(value)) {
         for (const p of value) {
@@ -5686,7 +5750,7 @@ function settings_draw(page: Page, seq: number): void {
       const hidden = field(k);
       if (hidden !== null) {
         hidden.value = target.value.trim();
-        if (k !== "voice") Tts.tts_cache_clear();
+        if (k !== "voice") tts_invalidate();
         save(k, hidden.value, target.closest<HTMLElement>(".set") ?? undefined);
         warning();
       }
@@ -5749,7 +5813,7 @@ function settings_draw(page: Page, seq: number): void {
     }
     const key = target.name;
     if (!key) return;
-    if (key === "tts_zdr") Tts.tts_cache_clear();
+    if (key === "tts_zdr") tts_invalidate();
     save(key, key === "providers" ? sub_on().join(",") : target.type === "checkbox" ? target.checked ? "on" : "off" : target.value.trim(), target.closest<HTMLElement>(".set") ?? undefined);
     if (key === "providers") profs_draw();
     warning();
@@ -5885,7 +5949,7 @@ function settings_draw(page: Page, seq: number): void {
       const k = el.dataset.key ?? "";
       const f = field(k);
       if (f !== null) f.value = row(k)?.def ?? "";
-      if (k === "tts_provider" || k === "tts" || k === "tts_voice") Tts.tts_cache_clear();
+      if (k === "tts_provider" || k === "tts" || k === "tts_voice") tts_invalidate();
       save(k, null, el);
       warning();
     }
@@ -6135,7 +6199,7 @@ function settings_draw(page: Page, seq: number): void {
       }));
       modal("Choose provider · " + (Html.ONE_FOR[key] ?? key), items, "No API providers configured.", (value) => {
         input.value = value;
-        if (key === "tts_provider") Tts.tts_cache_clear();
+        if (key === "tts_provider") tts_invalidate();
         save(key, value, input.closest<HTMLElement>(".set") ?? undefined);
         const ap = api_of(value);
         if (ap !== undefined && ap.openrouter) void fetch_provider_models(ap.id);
@@ -6178,7 +6242,7 @@ function settings_draw(page: Page, seq: number): void {
       };
       modal("Choose model · Speech", source, tts_zdr() ? NO_ZDR : NONE, (value) => {
         input.value = value;
-        Tts.tts_cache_clear();
+        tts_invalidate();
         save("tts", input.value, input.closest<HTMLElement>(".set") ?? undefined);
         ones_draw();
         form.querySelector<HTMLElement>(`.one-pick[data-one="tts"]`)?.focus();
@@ -6203,7 +6267,7 @@ function settings_draw(page: Page, seq: number): void {
       };
       modal("Choose voice · Speech", source, "Type a custom voice ID or leave default.", (value) => {
         input.value = value === "__clear__" ? "" : value;
-        Tts.tts_cache_clear();
+        tts_invalidate();
         save("tts_voice", input.value, input.closest<HTMLElement>(".set") ?? undefined);
         ones_draw();
         form.querySelector<HTMLElement>(`.one-pick[data-one="tts_voice"]`)?.focus();
