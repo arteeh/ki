@@ -318,10 +318,13 @@ function images_html(names: string[]): string {
 }
 
 const MODES = ["standard", "conversation"] as const;
-const MODE_ONE_SVG = `<svg class="one" viewBox="0 0 24 24"><path d="M6.5 4.5h11a3 3 0 0 1 3 3v6.5a3 3 0 0 1-3 3H11.5L7 20.5V17h-.5a3 3 0 0 1-3-3V7.5a3 3 0 0 1 3-3z"/></svg>`;
-const MODE_TWO_SVG = `<svg class="two" viewBox="0 0 24 24"><path d="M5 3.5h8.5A2.5 2.5 0 0 1 16 6v4.5a2.5 2.5 0 0 1-2.5 2.5H9l-3.5 3v-3H5a2.5 2.5 0 0 1-2.5-2.5V6A2.5 2.5 0 0 1 5 3.5z"/><path d="M19.5 9a2.5 2.5 0 0 1 2 2.45V15.5A2.5 2.5 0 0 1 19 18h-.5v3L15 18h-2.5a2.5 2.5 0 0 1-2.2-1.3"/></svg>`;
-const MODE_IC_ONE = `<svg class="ic" viewBox="0 0 24 24"><path d="M6.5 4.5h11a3 3 0 0 1 3 3v6.5a3 3 0 0 1-3 3H11.5L7 20.5V17h-.5a3 3 0 0 1-3-3V7.5a3 3 0 0 1 3-3z"/></svg>`;
-const MODE_IC_TWO = `<svg class="ic" viewBox="0 0 24 24"><path d="M5 3.5h8.5A2.5 2.5 0 0 1 16 6v4.5a2.5 2.5 0 0 1-2.5 2.5H9l-3.5 3v-3H5a2.5 2.5 0 0 1-2.5-2.5V6A2.5 2.5 0 0 1 5 3.5z"/><path d="M19.5 9a2.5 2.5 0 0 1 2 2.45V15.5A2.5 2.5 0 0 1 19 18h-.5v3L15 18h-2.5a2.5 2.5 0 0 1-2.2-1.3"/></svg>`;
+const MODE_ONE_PATHS = `<path d="M6.5 4.5h11a3 3 0 0 1 3 3v6.5a3 3 0 0 1-3 3H11.5L7 20.5V17h-.5a3 3 0 0 1-3-3V7.5a3 3 0 0 1 3-3z"/>`;
+const MODE_TWO_PATHS = `<path d="M5 3.5h8.5A2.5 2.5 0 0 1 16 6v4.5a2.5 2.5 0 0 1-2.5 2.5H9l-3.5 3v-3H5a2.5 2.5 0 0 1-2.5-2.5V6A2.5 2.5 0 0 1 5 3.5z"/><path d="M19.5 9a2.5 2.5 0 0 1 2 2.45V15.5A2.5 2.5 0 0 1 19 18h-.5v3L15 18h-2.5a2.5 2.5 0 0 1-2.2-1.3"/>`;
+const mode_svg = (cls: string, paths: string) => `<svg class="${cls}" viewBox="0 0 24 24">${paths}</svg>`;
+const MODE_ONE_SVG = mode_svg("one", MODE_ONE_PATHS);
+const MODE_TWO_SVG = mode_svg("two", MODE_TWO_PATHS);
+const MODE_IC_ONE  = mode_svg("ic", MODE_ONE_PATHS);
+const MODE_IC_TWO  = mode_svg("ic", MODE_TWO_PATHS);
 const MENU_CHK = `<svg class="chk" viewBox="0 0 24 24"><path d="M5 13l4.5 4.5L19 7.5"/></svg>`;
 
 function choice_groups_html(choices: View.Choice[]): string {
@@ -753,7 +756,8 @@ export function one_field_html(key: string, o: One | null, locked: boolean, empt
   const name = ONE_FOR[key] ?? key;
   const noun = key === "voice_provider" || key === "tts_provider" ? "provider" : key === "tts_voice" ? "voice" : "model";
   const shown = o === null ? `<span class="none">${esc(empty_label)}</span>` : `<span${o.off ? ` class="off"` : ""}>${esc(o.text)}${o.small === "" ? "" : ` <small>${esc(o.small)}</small>`}</span>`;
-  const said = name + " " + noun + ": " + (o === null ? empty_label : o.text + (o.small === "" ? "" : " " + o.small));
+  const label = name.toLowerCase().endsWith(" " + noun) ? name : name + " " + noun;
+  const said = label + ": " + (o === null ? empty_label : o.text + (o.small === "" ? "" : " " + o.small));
   const field = `<button type="button" class="one-pick" data-one="${esc(key)}" aria-label="${esc(said)}"${locked ? " disabled" : ""}>${shown}<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>`;
   const seg = (part: string, all: string[], on: string, off: boolean) => (all.length < 2 ? "" : `<div class="seg" role="radiogroup" aria-label="${esc(name + " " + part.toLowerCase())}">${all.map((x) => `<label><input type="radio" name="${esc(key)}.${part.toLowerCase()}" value="${esc(x)}"${x === on ? " checked" : ""}${off ? " disabled" : ""}><span>${esc(x)}</span></label>`).join("")}</div>`);
   return field + (o === null ? "" : seg("Effort", o.efforts, o.effort, locked || o.effort_locked === true));

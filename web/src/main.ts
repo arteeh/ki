@@ -894,11 +894,6 @@ function chat(): void {
     }
     submit();
   };
-  COMP.addEventListener("click", (ev) => {
-    if (ev.target === COMP && !composer_locked() && P.rec === null) {
-      Box.box_focus();
-    }
-  });
   $(".attach").onclick = () => {
     if (P.rec !== null && P.rec.agent === v.agent) {
       mic_discard();
@@ -936,7 +931,7 @@ function chat(): void {
   }, true);
   COMP.addEventListener("click", (ev) => {
     if ((ev.target === COMP || ev.target === BAR) && !composer_locked() && P.rec === null) {
-      BOX.focus();
+      Box.box_focus();
       const s = getSelection();
       if (s !== null) {
         s.selectAllChildren(BOX);
@@ -1501,7 +1496,7 @@ function act(a: View.Act): void {
 
 function click(ev: MouseEvent): void {
   const target = ev.target as HTMLElement;
-  const el = target.closest<HTMLElement>("[data-act], [data-copy], [data-go], [data-knob], [data-play], [data-restart], .choices > button, .imp");
+  const el = target.closest<HTMLElement>("[data-act], [data-copy], [data-go], [data-knob], [data-play], [data-restart], .choices button, .imp");
   const sel = getSelection();
   const pic = Viewer.viewer_pic(target);
   if (pic !== null && !(ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) && (sel === null || sel.isCollapsed)) {
@@ -1588,7 +1583,7 @@ function place(knob: HTMLElement): void {
 }
 
 const RING_MS = 500;
-const RING_STATE = { agent: "", w: 0, h: 0, r: 0, len: 0, s: 0, p0: 0, p1: 0, m0: 0, t0: 0, raf: 0, ready: false, pct: 0 };
+const RING_STATE = { agent: "", w: 0, h: 0, r: 0, len: 0, s: 0, p0: 0, p1: 0, m0: 0, t0: 0, raf: 0, ready: false };
 
 function ring_reduced(): boolean {
   return matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1665,7 +1660,6 @@ function ring_update(snap = false): void {
   }
   const pct = v.talk === null ? 0 : View.talk_percent(v.talk);
   const ratio = v.talk === null ? 0 : v.talk.input > 0 ? v.talk.tokens / v.talk.input : v.talk.used;
-  RING_STATE.pct = pct;
   RING.classList.toggle("warm", ratio >= 0.5 && ratio < 0.8);
   RING.classList.toggle("hot", ratio >= 0.8);
   RING.setAttribute("aria-valuenow", String(pct));
@@ -6082,7 +6076,8 @@ function settings_draw(page: Page, seq: number): void {
     const dialog = document.createElement("dialog");
     dialog.className = "models-dialog";
     dialog.setAttribute("aria-labelledby", "add-title");
-    const ph = title.startsWith("Choose provider") ? "Filter providers" : title.startsWith("Choose voice") ? "Search or enter voice ID" : allow_manual ? "Search or enter model ID" : "Filter models";
+    const kind = title.startsWith("Choose provider") ? "providers" : title.startsWith("Choose voice") ? "voices" : "models";
+    const ph = kind === "providers" ? "Filter providers" : kind === "voices" ? "Search or enter voice ID" : allow_manual ? "Search or enter model ID" : "Filter models";
     dialog.innerHTML = `<div class="bar"><h2 id="add-title">${Html.esc(title)}</h2><button class="chip" autofocus>Close</button></div><input type="search" placeholder="${ph}" aria-label="${ph}" enterkeyhint="done"><div class="model-results"></div>`;
     form.after(dialog);
     const search = find(dialog, "input", HTMLInputElement);
@@ -6099,7 +6094,7 @@ function settings_draw(page: Page, seq: number): void {
     };
     const show = () => {
       if (state === "loading") {
-        choices.innerHTML = `<p class="muted" role="status" aria-live="polite">Loading models…</p>` + manual_btn();
+        choices.innerHTML = `<p class="muted" role="status" aria-live="polite">Loading ${kind}…</p>` + manual_btn();
         return;
       }
       if (state === "error") {
@@ -6110,7 +6105,7 @@ function settings_draw(page: Page, seq: number): void {
       const match = items.filter((m) => (m.text + " " + (m.small ?? "")).toLowerCase().includes(want));
       const rows = match.map((m) => `<button type="button" data-model="${Html.esc(m.value)}"${m.taken ? " disabled" : ""}>${Html.esc(m.text)}${m.small ? ` <small>${Html.esc(m.small)}</small>` : ""}${m.taken ? " · " + m.taken : ""}</button>`).join("");
       const manual = manual_btn();
-      choices.innerHTML = (rows + manual) || `<p>${items.length ? "No matching models." : empty}</p>`;
+      choices.innerHTML = (rows + manual) || `<p>${items.length ? "No matching " + kind + "." : empty}</p>`;
       choices.scrollTop = 0;
     };
     search.oninput = show;
