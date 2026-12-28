@@ -3,6 +3,11 @@
 const CODE_CUE  = "I included a code snippet.";
 const TABLE_CUE = "I included a table.";
 
+const URL_RE = /^(?:https?:\/\/|file:\/\/|mailto:|www\.)/i;
+const BARE_URL_RE = /(?:https?:\/\/|file:\/\/|mailto:)[^\s<>)\]]+/gi;
+const AUTOLINK_RE = /<(?:https?:\/\/|file:\/\/|mailto:)[^>\s]+>/gi;
+const REF_DEF_RE = /^\s*\[[^\]]+\]:\s*(?:<[^>]+>|(?:https?:\/\/|file:\/\/|mailto:|\/|\.{1,2}\/|#)\S*)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/i;
+
 function is_table_sep(line: string): boolean {
   const s = line.trim();
   return s.includes("|") && /^\|?(?:\s*:?-+:?\s*\|)+\s*(?::?-+:?\s*\|?)?$/.test(s);
@@ -13,64 +18,255 @@ function is_table_row(line: string): boolean {
   return s.includes("|") && s.replace(/[|\s:-]/g, "").length > 0;
 }
 
-function clean_url(raw: string): string {
-  try {
-    return new URL(raw).hostname.replace(/^www\./, "");
-  } catch {
-    return "";
-  }
+function is_sha(s: string): boolean {
+  return /^[0-9a-f]{7,40}$/.test(s) && /[0-9]/.test(s) && /[a-f]/.test(s);
 }
 
-function strip_md_links(s: string): string {
+// Find matching `]` for `[` at `open`, balancing nested brackets and skipping inline code.
+function match_bracket(s: string, open: number): number {
+  let depth = 0;
+  let i = open;
+  while (i < s.length) {
+    if (s[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (s[i] === "`") {
+      let ticks = 0;
+      while (i + ticks < s.length && s[i + ticks] === "`") ticks++;
+      const end = s.indexOf("`".repeat(ticks), i + ticks);
+      if (end !== -1) {
+        i = end + ticks;
+        continue;
+      }
+    }
+    if (s[i] === "[") depth++;
+    else if (s[i] === "]") {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return -1;
+}
+
+// Find matching `)` for `(` at `open`, balancing nested parentheses.
+function match_paren(s: string, open: number): number {
+  let depth = 0;
+  let i = open;
+  while (i < s.length) {
+    if (s[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (s[i] === "(") depth++;
+    else if (s[i] === ")") {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return -1;
+}
+
+function strip_md_links(s: string, state: { stripped_url: boolean }): string {
   let out = "";
   let i = 0;
   while (i < s.length) {
+    // Preserve inline code spans untouched during link scanning
+    if (s[i] === "`") {
+      let ticks = 0;
+      while (i + ticks < s.length && s[i + ticks] === "`") ticks++;
+      const end = s.indexOf("`".repeat(ticks), i + ticks);
+      if (end !== -1) {
+        out += s.slice(i, end + ticks);
+        i = end + ticks;
+        continue;
+      }
+    }
+
     const bang = s[i] === "!" && s[i + 1] === "[";
     if (bang || s[i] === "[") {
-      const start = bang ? i + 2 : i + 1;
-      const close = s.indexOf("]", start);
-      if (close !== -1 && s[close + 1] === "(") {
-        let j = close + 2;
-        let depth = 1;
-        while (j < s.length && depth > 0) {
-          if (s[j] === "\\") {
-            j += 2;
+      const open = bang ? i + 1 : i;
+      const close = match_bracket(s, open);
+      if (close !== -1) {
+        const next = s[close + 1];
+        // Inline link/embed: ![alt](url) or [label](url)
+        if (next === "(") {
+          const end = match_paren(s, close + 1);
+          if (end !== -1) {
+            state.stripped_url = true;
+            if (!bang) {
+              const inner = strip_md_links(s.slice(open + 1, close), state).trim();
+              const plain = inner.replace(/^`+|`+$/g, "").trim();
+              if (plain !== "" && !URL_RE.test(plain)) {
+                out += inner;
+              }
+            }
+            i = end + 1;
             continue;
           }
-          if (s[j] === "(") depth++;
-          else if (s[j] === ")") depth--;
-          j++;
         }
-        if (depth === 0) {
-          const label = s.slice(start, close);
-          out += bang ? label.trim() : label;
-          i = j;
-          continue;
+        // Reference link/embed: ![alt][ref], [label][ref], [label][]
+        const prev_ch = i > 0 ? s[i - 1] : "";
+        const word_before = /[A-Za-z0-9_]/.test(prev_ch);
+        if (next === "[" && (bang || !word_before)) {
+          const ref_end = s.indexOf("]", close + 2);
+          if (ref_end !== -1 && !s.slice(close + 2, ref_end).includes("[")) {
+            state.stripped_url = true;
+            if (!bang) {
+              const inner = strip_md_links(s.slice(open + 1, close), state).trim();
+              const plain = inner.replace(/^`+|`+$/g, "").trim();
+              if (plain !== "" && !URL_RE.test(plain)) {
+                out += inner;
+              }
+            }
+            i = ref_end + 1;
+            continue;
+          }
         }
       }
     }
+
     out += s[i];
     i++;
   }
   return out;
 }
 
+// Strip raw HTML tags outside inline code, and neutralize tag brackets inside inline code
+// before unwrapping backticks so Speech.clean() stays strictly idempotent.
+function strip_html_and_unwrap_code(s: string, state: { stripped_url: boolean }): string {
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === "`") {
+      let ticks = 0;
+      while (i + ticks < s.length && s[i + ticks] === "`") ticks++;
+      const close = s.indexOf("`".repeat(ticks), i + ticks);
+      if (close !== -1) {
+        let code = s.slice(i + ticks, close);
+        code = code.replace(AUTOLINK_RE, () => { state.stripped_url = true; return ""; });
+        code = code.replace(BARE_URL_RE, () => { state.stripped_url = true; return ""; });
+        code = code.replace(/<\/?([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^<>]*)?\/?>/g, "$1");
+        out += code;
+        i = close + ticks;
+        continue;
+      }
+    }
+    const next_tick = s.indexOf("`", i);
+    const end = next_tick === -1 ? s.length : next_tick;
+    let plain = s.slice(i, end);
+    plain = plain.replace(AUTOLINK_RE, () => { state.stripped_url = true; return ""; });
+    plain = plain.replace(BARE_URL_RE, () => { state.stripped_url = true; return ""; });
+    plain = plain.replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/g, "");
+    out += plain;
+    i = end;
+  }
+  return out;
+}
+
+function shorten_path(raw: string): string {
+  const trimmed = raw.replace(/[\\/]+$/, "");
+  if (trimmed === "" || trimmed === "~" || trimmed === "." || trimmed === "..") {
+    return "";
+  }
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? raw;
+}
+
 function clean_line(line: string): string {
   let s = line;
   s = s.replace(/^\s*(?:>\s*)+/, "");
+  const is_heading = /^\s*#{1,6}\s+/.test(s);
   s = s.replace(/^\s*#{1,6}\s+/, "");
+  const is_bullet = /^\s*(?:[-*+]|\d+[.)])\s+/.test(s);
   s = s.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "");
-  s = strip_md_links(s);
-  s = s.replace(/`([^`]+)`/g, "$1");
-  s = s.replace(/<(https?:\/\/[^>\s]+)>/g, (_m, u: string) => clean_url(u));
-  s = s.replace(/https?:\/\/[^\s<>)\]]+/g, (u) => clean_url(u.replace(/[.,;:!?]+$/, "")));
-  s = s.replace(/<\/?[a-zA-Z][^>]*>/g, "");
+
+  const state = { stripped_url: false };
+  s = strip_md_links(s, state);
+  s = strip_html_and_unwrap_code(s, state);
+
+  // Markdown emphasis (before symbol cleanup)
   s = s.replace(/(\*\*|__|~~)(.*?)\1/g, "$2");
   s = s.replace(/(^|[\s(])(\*|_)([^*_\s][^*_]*?)\2(?=$|[\s.,;:!?)\]])/g, "$1$3");
-  s = s.replace(/(?:~?\/[\w.-]+){3,}/g, (p) => p.split("/").pop() ?? p);
-  s = s.replace(/[A-Za-z]:\\(?:[^\\\s]+\\){2,}([^\\\s]+)/g, "$1");
-  s = s.replace(/[*_~`#>|]+/g, " ");
-  return s.replace(/\s+/g, " ").trim();
+
+  // Issue / PR references before path shortening
+  s = s.replace(/(?<![\w/.-])[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#(\d+)\b/g, "issue $1");
+
+  // Line/column suffixes attached to filenames (e.g. Tts.ts:486-491, Server.ts#L10-L25)
+  s = s.replace(/([A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8})(?::\d+(?:-\d+)?(?::\d+)?|#L\d+(?:-L?\d+)?)\b/g, "$1");
+
+  // File paths -> basename (preserve trailing sentence punctuation)
+  const keep_punct = (p: string, fn: (clean: string) => string): string => {
+    const m = /([.,;:!?]+)$/.exec(p);
+    const tail = m ? m[1] : "";
+    const core = tail ? p.slice(0, -tail.length) : p;
+    return fn(core) + tail;
+  };
+  s = s.replace(/(?<![\w])(?:~\/|\.\.?\/|\/[\w.-]+\/)[\w./-]*/g, (p) => keep_punct(p, shorten_path));
+  s = s.replace(/[A-Za-z]:\\(?:[^\\\s]+\\)+([^\\\s]*)/g, (p) => keep_punct(p, shorten_path));
+  s = s.replace(/(?<![\w/.])(?:[\w.-]+\/){2,}[\w.-]*\/?/g, (p) => keep_punct(p, (core) => {
+    const segs = core.replace(/\/+$/, "").split("/");
+    const has_ext = /\.[A-Za-z0-9]{1,8}$/.test(segs[segs.length - 1] ?? "");
+    const trailing = core.endsWith("/");
+    const all_caps_words = segs.every((seg) => /^[A-Z][a-z]+$/.test(seg));
+    if (!has_ext && !trailing && all_caps_words) return core;
+    return shorten_path(core);
+  }));
+  s = s.replace(/(?<![\w/.])[\w.-]+\/([\w.-]+\.[A-Za-z0-9]{1,8})\b/g, "$1");
+
+  // Standalone issue/PR numbers (#123 -> number 123)
+  s = s.replace(/(?<![\w/])#(\d+)\b/g, "number $1");
+
+  // Standalone git commit SHAs and ranges (7-40 lowercase hex with both digit and a-f)
+  s = s.replace(/(?<![A-Za-z0-9_/-])([0-9a-f]{7,40})(?:\.{2,3}([0-9a-f]{7,40}))?(?![A-Za-z0-9_/-])/g, (m, a: string, b?: string) => {
+    if (b !== undefined) {
+      return is_sha(a) && is_sha(b) ? "" : m;
+    }
+    return is_sha(a) ? "" : m;
+  });
+
+  // Natural symbols
+  s = s.replace(/(^|[\s(])~(?=\d)/g, "$1about ");
+  s = s.replace(/(?<=\S)\s*(?:→|->|=>)\s*(?=\S)/g, " to ");
+
+  // Remaining markdown punctuation (preserve # and ordinary brackets)
+  s = s.replace(/[*_~`>|]+/g, " ");
+
+  // Collapse empty/punctuation-only parens and brackets left by stripped URLs/embeds/SHAs
+  let prev = "";
+  while (prev !== s) {
+    prev = s;
+    s = s.replace(/\(\s*(?:[,;·•–—-]\s*)*\)/g, "");
+    s = s.replace(/\[\s*(?:[,;·•–—-]\s*)*\]/g, "");
+  }
+
+  // Normalize punctuation and whitespace
+  s = s.replace(/\(\s+/g, "(");
+  s = s.replace(/\[\s+/g, "[");
+  s = s.replace(/(?:^|\s),(?=\s|$|[.;:!?)\]])/g, " ");
+  s = s.replace(/\s+([,.;:!?)\]])/g, "$1");
+  s = s.replace(/(?:,\s*){2,}/g, ", ");
+  s = s.replace(/,\s*([.;:!?)\]])/g, "$1");
+  s = s.replace(/\s+/g, " ").trim();
+  s = s.replace(/^[-–—:,;·•]+\s*/, "").trim();
+
+  if (s === "") {
+    return "";
+  }
+
+  // Drop orphaned short label lines when a URL/embed was stripped (e.g. "- Release: https://...")
+  if (state.stripped_url && /^[^.!?\n]{1,40}:$/.test(s)) {
+    return "";
+  }
+
+  // Append spoken pause period on headings and bullet items lacking terminal punctuation
+  if ((is_heading || is_bullet) && !/[.!?:;…]["')\]»”’]*$/.test(s)) {
+    s += ".";
+  }
+
+  return s;
 }
 
 function closing_fence(trimmed: string, ch: string, len: number): boolean {
@@ -126,6 +322,11 @@ export namespace Speech {
     for (let i = 0; i < lines.length; ) {
       const line = lines[i];
       const trimmed = line.trim();
+
+      if (REF_DEF_RE.test(line)) {
+        i += 1;
+        continue;
+      }
 
       const fence = /^(`{3,}|~{3,})/.exec(trimmed);
       if (fence !== null) {
