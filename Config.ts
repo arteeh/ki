@@ -1216,7 +1216,11 @@ export function tts_max_chars_active(): number {
 }
 
 function tts_speed_clamp(raw: string): number {
-  const n = Number(raw.trim());
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return 1;
+  }
+  const n = Number(trimmed);
   if (!Number.isFinite(n)) {
     return 1;
   }

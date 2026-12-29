@@ -28,7 +28,6 @@ type Session = {
   tts_key        : string;
   msg_id         : number;
   cache_key      : string | null;
-  epoch          : number;
   gen            : number;
   play_token     : number;
   slots          : Slot[];
@@ -55,8 +54,6 @@ let CACHE_BYTES = 0;
 
 const CHUNK_CACHE = new Map<string, Blob>();
 let CHUNK_CACHE_BYTES = 0;
-let CACHE_EPOCH = 0;
-
 let ACTIVE: Session | null = null;
 let AUDIO: HTMLAudioElement | null = null;
 let UNLOCKED = false;
@@ -135,8 +132,8 @@ function cache_get(key: string): Blob[] | null {
   return hit.blobs;
 }
 
-function cache_put(key: string, blobs: Blob[], epoch: number): void {
-  if (epoch !== CACHE_EPOCH || blobs.length === 0) {
+function cache_put(key: string, blobs: Blob[]): void {
+  if (blobs.length === 0) {
     return;
   }
   const bytes = blobs.reduce((sum, b) => sum + b.size, 0);
@@ -166,6 +163,9 @@ function chunk_cache_key(tts_key: string, text: string): string {
 }
 
 function chunk_cache_get(tts_key: string, text: string): Blob | null {
+  if (tts_key === "") {
+    return null;
+  }
   const key = chunk_cache_key(tts_key, text);
   const hit = CHUNK_CACHE.get(key);
   if (hit === undefined) {
@@ -176,8 +176,8 @@ function chunk_cache_get(tts_key: string, text: string): Blob | null {
   return hit;
 }
 
-function chunk_cache_put(tts_key: string, text: string, blob: Blob, epoch: number): void {
-  if (epoch !== CACHE_EPOCH || blob.size === 0 || blob.size > CACHE_MAX_BYTES) {
+function chunk_cache_put(tts_key: string, text: string, blob: Blob): void {
+  if (tts_key === "" || blob.size === 0 || blob.size > CACHE_MAX_BYTES) {
     return;
   }
   const key = chunk_cache_key(tts_key, text);
@@ -197,14 +197,6 @@ function chunk_cache_put(tts_key: string, text: string, blob: Blob, epoch: numbe
     }
     CHUNK_CACHE.delete(first);
   }
-}
-
-export function tts_cache_clear(): void {
-  CACHE_EPOCH += 1;
-  CACHE.clear();
-  CACHE_BYTES = 0;
-  CHUNK_CACHE.clear();
-  CHUNK_CACHE_BYTES = 0;
 }
 
 async function fetch_chunk(agent: string, text: string, signal: AbortSignal): Promise<Blob | null> {
@@ -236,7 +228,6 @@ function start_fetch(s: Session, slot: Slot): void {
     cache_completed(s);
     return;
   }
-  const epoch = s.epoch;
   slot.pending = fetch_chunk(s.agent, slot.text, s.abort.signal)
     .then((blob) => {
       slot.pending = null;
@@ -244,7 +235,7 @@ function start_fetch(s: Session, slot: Slot): void {
         return null;
       }
       if (blob !== null) {
-        chunk_cache_put(s.tts_key, slot.text, blob, epoch);
+        chunk_cache_put(s.tts_key, slot.text, blob);
       }
       slot.blob = blob;
       slot.done = true;
@@ -373,7 +364,7 @@ function cache_completed(s: Session): void {
   }
   const blobs = s.slots.map((slot) => slot.blob).filter((b): b is Blob => b !== null);
   if (blobs.length > 0) {
-    cache_put(s.cache_key, blobs, s.epoch);
+    cache_put(s.cache_key, blobs);
   }
   s.cache_key = null;
 }
@@ -683,6 +674,9 @@ export function tts_restart(
   on_change: () => void,
   on_error: (msg: string) => void,
 ): void {
+  if (agent === "" || tts_key === "") {
+    return;
+  }
   if (ACTIVE !== null && ACTIVE.agent === agent && ACTIVE.msg_id === msg_id && ACTIVE.tts_key === tts_key) {
     const s = ACTIVE;
     s.el = el;
@@ -729,6 +723,9 @@ export function tts_play(
   on_change: () => void,
   on_error: (msg: string) => void,
 ): void {
+  if (agent === "" || tts_key === "") {
+    return;
+  }
   if (ACTIVE !== null && ACTIVE.agent === agent && ACTIVE.msg_id === msg_id && ACTIVE.tts_key === tts_key) {
     ACTIVE.el = el;
     if (ACTIVE.state === "loading") {
@@ -774,7 +771,6 @@ export function tts_play(
     tts_key,
     msg_id,
     cache_key,
-    epoch          : CACHE_EPOCH,
     gen            : 0,
     play_token     : 0,
     slots,

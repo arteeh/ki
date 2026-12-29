@@ -313,8 +313,11 @@ export namespace Team {
       if (raw_v === null) {
         tts_voice = "";
       } else if (typeof raw_v === "string") {
+        if (/[\x00-\x1f\x7f]/.test(raw_v)) {
+          return "TTS voice must be at most 200 printable characters.";
+        }
         const trimmed = raw_v.trim();
-        if (trimmed.length > 200 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+        if (trimmed.length > 200) {
           return "TTS voice must be at most 200 printable characters.";
         }
         tts_voice = trimmed;

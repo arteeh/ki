@@ -662,7 +662,7 @@ export function agent_voice_pick_html(voice: string, global_voice: string): stri
   return `<button type="button" class="one-pick" data-one="agent_tts_voice" aria-label="${esc(said)}">${shown}<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>`;
 }
 
-export function agent_html(a: Agent | null, tts: AgentTtsInfo = { openrouter: false, has_model: false, global_voice: "", global_speed: 1 }): string {
+export function agent_html(a: Agent | null, tts: AgentTtsInfo): string {
   const heads = Array.from({ length: 24 }, (_, k) => "head-" + String(k + 1).padStart(2, "0"));
   const own = a !== null && a.picture.startsWith("/media/") ? [a.picture] : [];
   const faces = ["logo"].concat(own, heads).map((f) => face_pick_html(f, f === a?.picture));

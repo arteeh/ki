@@ -86,8 +86,9 @@ type ServerSays = {
   voice?    : boolean;
   tts?      : boolean;
   tts_max?  : number;
-  tts_key?  : string;
-  tts_speed?: number;
+  tts_key?      : string;
+  tts_speed?    : number;
+  tts_speed_own?: boolean;
   build?    : string;
   skills?   : Slash[];
 };
@@ -115,14 +116,17 @@ export function moved_job(text: string): string | undefined {
 }
 
 // what the view holds of one agent's chat
-const CHAT = ["busy", "wait", "importing", "limit", "queue", "sent", "sums", "again", "timers", "talk", "bg", "draft", "draft_rev", "recording", "transcribing", "pick", "mcp", "parts", "turn", "nodes", "whole", "firsts", "open", "kids", "live", "minds", "asides"] as const;
+const CHAT = ["busy", "wait", "importing", "limit", "queue", "sent", "sums", "again", "timers", "talk", "bg", "draft", "draft_rev", "recording", "transcribing", "pick", "mcp", "tts_key", "tts_speed", "tts_speed_own", "parts", "turn", "nodes", "whole", "firsts", "open", "kids", "live", "minds", "asides"] as const;
 type Chat = { [K in (typeof CHAT)[number]]: View[K] };
 
 // agent: the agent whose chat is wanted; on: whose chat the server sends
 // the link now, as its last state said ("" before its first); held: whose
 // chat the view holds, "" for none yet, kept over a reconnect (#114); kept:
 // the one it held before the last switch, shown again on a switch back
-export type View = State & {
+export type View = Omit<State, "tts_key" | "tts_speed" | "tts_speed_own"> & {
+  tts_key      : string | undefined;
+  tts_speed    : number | undefined;
+  tts_speed_own: boolean;
   agent : string;
   on    : string;
   held  : string;
@@ -821,6 +825,9 @@ export function view_new(agent: string): View {
     again     : null,
     timers    : [],
     mcp       : [],
+    tts_key   : undefined,
+    tts_speed : undefined,
+    tts_speed_own: false,
     talk      : null,
     bg        : [],
     draft     : "",
@@ -993,6 +1000,15 @@ function view_heard(v: View, msg: Server): Client[] {
     case "state": {
       const { $, agent, replaced, ...state } = msg;
       Object.assign(v, state);
+      if (msg.tts_key === undefined) {
+        v.tts_key = undefined;
+      }
+      if (msg.tts_speed === undefined) {
+        v.tts_speed = undefined;
+      }
+      if (msg.tts_speed_own === undefined) {
+        v.tts_speed_own = false;
+      }
       // what came live that no message kept, once the turn is done (#204)
       if (!v.busy) {
         v.minds.clear();
@@ -1072,9 +1088,9 @@ export function view_copy(v: View, from: number, agent = v.agent): Server[] {
     return items.length > 0 ? [[at, items]] : [];
   }));
   const dims = copy_dims(v.dims, agent, Object.values(whole), c.live);
-  const { busy, wait, sums, again, importing, limit, queue, sent, pick, timers, mcp, talk, bg, draft, draft_rev } = c;
-  const { providers, provider_names, profiles, catalog, efforts, voice, tts, tts_max, tts_key, tts_speed, skills } = v;
-  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, providers, provider_names, profiles, catalog, efforts, timers, mcp, talk, bg, draft, draft_rev, recording: [], transcribing: false, voice, tts, tts_max, tts_key, tts_speed, skills };
+  const { busy, wait, sums, again, importing, limit, queue, sent, pick, timers, mcp, talk, bg, draft, draft_rev, tts_key, tts_speed, tts_speed_own } = c;
+  const { providers, provider_names, profiles, catalog, efforts, voice, tts, tts_max, skills } = v;
+  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, providers, provider_names, profiles, catalog, efforts, timers, mcp, talk, bg, draft, draft_rev, recording: [], transcribing: false, voice, tts, tts_max, ...(tts_key === undefined ? {} : { tts_key }), ...(tts_speed === undefined ? {} : { tts_speed }), ...(tts_speed_own === undefined ? {} : { tts_speed_own }), skills };
   return [{ $: "state", agent, ...state }, { $: "know", nodes, whole, notes, ...(Object.keys(dims).length > 0 ? { dims } : {}) }, { $: "view", parts, turn: c.turn }, { $: "live", live: c.live }];
 }
 
@@ -1123,7 +1139,7 @@ export function view_adopt(v: View, copy: Server[]): void {
   if (v.held !== "" || made.held !== v.agent) {
     return;
   }
-  for (const k of [...CHAT, "providers", "provider_names", "profiles", "catalog", "efforts", "voice", "tts", "tts_max", "tts_key", "tts_speed", "skills"] as const) {
+  for (const k of [...CHAT, "providers", "provider_names", "profiles", "catalog", "efforts", "voice", "tts", "tts_max", "skills"] as const) {
     Object.assign(v, { [k]: made[k] });
   }
   v.held = v.agent;
