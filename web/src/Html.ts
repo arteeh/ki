@@ -556,15 +556,47 @@ export function timers_html(timers: Timer.Timer[], open_tools: Set<string>, expa
   });
 }
 
-// an agent as its settings page reads and saves it
-export type Agent = { id: string; name: string; about: string; picture: string; prompt: string; archived: number; temp?: number };
+export function format_speed(rate: number): string {
+  return String(rate) + "×";
+}
 
-export function agent_html(a: Agent | null): string {
+// an agent as its settings page reads and saves it
+export type Agent = { id: string; name: string; about: string; picture: string; prompt: string; archived: number; temp?: number; tts_voice?: string; tts_speed?: number | null };
+
+export type AgentTtsInfo = {
+  openrouter   : boolean;
+  has_model    : boolean;
+  global_voice : string;
+  global_speed : number;
+};
+
+export function agent_voice_pick_html(voice: string, global_voice: string): string {
+  const def = global_voice !== "" ? "Default (" + global_voice + ")" : "Default (none)";
+  const shown = voice === "" ? `<span class="none">${esc(def)}</span>` : `<span>${esc(voice)}</span>`;
+  const said = "TTS voice: " + (voice === "" ? def : voice);
+  return `<button type="button" class="one-pick" data-one="agent_tts_voice" aria-label="${esc(said)}">${shown}<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>`;
+}
+
+export function agent_html(a: Agent | null, tts: AgentTtsInfo = { openrouter: false, has_model: false, global_voice: "", global_speed: 1 }): string {
   const heads = Array.from({ length: 24 }, (_, k) => "head-" + String(k + 1).padStart(2, "0"));
   const own = a !== null && a.picture.startsWith("/media/") ? [a.picture] : [];
   const faces = ["logo"].concat(own, heads).map((f) => face_pick_html(f, f === a?.picture));
   const upload = `<button type="button" class="chip upload">Upload a picture</button><input type="file" class="upfile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>`;
   const set = (key: string, name: string, about: string, control: string) => `<div class="set" data-key="${key}"><label for="ag-${key}">${esc(name)}${about === "" ? "" : `<small>${esc(about)}</small>`}</label><div class="field">${control}</div><p class="err"></p></div>`;
+  const def_voice = tts.global_voice !== "" ? "Default (" + tts.global_voice + ")" : "Default (none)";
+  const cur_voice = (a?.tts_voice ?? "").trim();
+  const voice_ctrl = tts.openrouter && tts.has_model
+    ? `<input type="hidden" name="tts_voice" value="${esc(cur_voice)}"><div class="onewrap">${agent_voice_pick_html(cur_voice, tts.global_voice)}</div>`
+    : `<input id="ag-tts_voice" name="tts_voice" maxlength="200" value="${esc(cur_voice)}" placeholder="${esc(def_voice)}" spellcheck="false" autocapitalize="off">`;
+  const voice_row = tts.openrouter && tts.has_model
+    ? `<div class="set one" data-key="tts_voice"><div class="one-head"><span>Voice</span></div>${voice_ctrl}<p class="err"></p></div>`
+    : set("tts_voice", "Voice", "", voice_ctrl);
+  const inheriting = a === null || a.tts_speed === null || a.tts_speed === undefined;
+  const eff_speed = inheriting ? tts.global_speed : (a.tts_speed as number);
+  const speed_label = format_speed(eff_speed) + (inheriting ? " (default)" : "");
+  const speed_pct = (((eff_speed - 0.5) / 1.5) * 100).toFixed(2) + "%";
+  const speed_row = `<div class="set speed" data-key="tts_speed"><div class="one-head"><label for="ag-tts_speed">Speed</label><span class="speed-val">${esc(speed_label)}</span></div><div class="field"><input id="ag-tts_speed" class="speed-range" type="range" name="tts_speed" min="0.5" max="2" step="0.25" value="${eff_speed}" style="--at:${speed_pct}" aria-valuetext="${esc(speed_label)}"></div><p class="err"></p></div>`;
+  const tts_sec = section_html("Text to speech", voice_row + speed_row);
   const history = a === null ? "" : section_html("History", `<div class="item"><p>Import history<small>Past Claude and ChatGPT chats, into its memory.</small></p><button type="button" class="chip imp">Import</button></div>`);
   const archive = a === null ? "" : section_html("Archive", `<div class="item"><p>Archive ${esc(a.name)}<small>Settings can restore it.</small></p><button type="button" class="chip red archive">Archive</button></div>`);
   // an agent saves as it's edited (#125); a new one is made with Create
@@ -575,6 +607,7 @@ export function agent_html(a: Agent | null): string {
       set("name", "Name", "", `<input id="ag-name" name="name" maxlength="24" value="${esc(a?.name ?? "")}" spellcheck="false">`)
       + set("about", "Description", "For the chat list and the other agents.", `<input id="ag-about" name="about" maxlength="120" value="${esc(a?.about ?? "")}">`)
       + set("prompt", "Instructions", "Who it is and what it does.", `<div class="prompt-box"><div class="prompt-head${a === null || a.name.trim() === "" ? " empty" : ""}">${esc(a === null || a.name.trim() === "" ? "You are …" : "You are " + a.name.trim() + ".")}</div><textarea id="ag-prompt" name="prompt" rows="6" spellcheck="true">${esc(a?.prompt ?? "")}</textarea></div>`))
+    + tts_sec
     + create + `</form>` + history + archive;
 }
 
@@ -659,11 +692,11 @@ const ONE: Record<string, string> = {
 };
 export const ONE_FOR: Record<string, string> = {
   compactor      : "Compactor",
-  voice_provider : "Dictation",
-  voice          : "Dictation",
-  tts_provider   : "Speech",
-  tts            : "Speech",
-  tts_voice      : "Speech voice",
+  voice_provider : "STT",
+  voice          : "STT",
+  tts_provider   : "TTS",
+  tts            : "TTS",
+  tts_voice      : "TTS voice",
 };
 
 export const SUBS: Array<{ title: string; provider: SubProvider }> = [
@@ -725,24 +758,35 @@ export function settings_html(page: Page): string {
   const profiles = `<h3>Profiles</h3>${page.profiles_env ? `<p class="meta">Set by KI_PROFILES</p>` : ""}<div class="set profiles" data-key="profiles"><div class="field"></div><p class="err"></p></div>`;
   const comp = all.get("compactor");
   const compactor = comp === undefined ? "" : `<h3>Compactor</h3><div class="card">${one_html(comp)}</div>`;
-  return error + none + `<form class="settings" autocomplete="off">` + general + section_html("Models", providers + profiles + compactor) + dictation_html(all) + speech_html(all) + `</form>`;
+  return error + none + `<form class="settings" autocomplete="off">` + general + section_html("Models", providers + profiles + compactor) + stt_html(all) + tts_html(all) + `</form>`;
 }
 
-function dictation_html(all: Map<string, Row>): string {
+function stt_html(all: Map<string, Row>): string {
   const vp = all.get("voice_provider");
   const voice = all.get("voice");
   const zdr = all.get("voice_zdr");
   const card = (vp === undefined ? "" : one_html(vp)) + (voice === undefined ? "" : one_html(voice)) + (zdr === undefined ? "" : switch_html(zdr, "Zero Data Retention", zdr.value !== "off"));
-  return `<section class="dictation"><h2>Dictation</h2><div class="card">${card}</div></section>`;
+  return `<section class="stt"><h2>Speech to text</h2><div class="card">${card}</div></section>`;
 }
 
-function speech_html(all: Map<string, Row>): string {
+function tts_speed_html(r: Row): string {
+  const raw = Number(r.value);
+  const val = Number.isFinite(raw) ? Math.round(Math.min(2, Math.max(0.5, raw)) * 4) / 4 : 1;
+  const label = format_speed(val);
+  const pct = (((val - 0.5) / 1.5) * 100).toFixed(2) + "%";
+  const env = r.from === "env" ? `<span class="meta">Set by ${esc(r.env)}</span>` : "";
+  const dis = r.from === "env" ? " disabled" : "";
+  return `<div class="set speed" data-key="${esc(r.key)}"><div class="one-head"><label for="set-${esc(r.key)}">Speed</label><span class="speed-val">${esc(label)}</span>${env}</div><div class="field"><input id="set-${esc(r.key)}" class="speed-range" type="range" name="${esc(r.key)}" min="0.5" max="2" step="0.25" value="${val}" style="--at:${pct}" aria-valuetext="${esc(label)}"${dis}></div><p class="err"></p></div>`;
+}
+
+function tts_html(all: Map<string, Row>): string {
   const tp = all.get("tts_provider");
   const tts = all.get("tts");
   const tv = all.get("tts_voice");
+  const spd = all.get("tts_speed");
   const zdr = all.get("tts_zdr");
-  const card = (tp === undefined ? "" : one_html(tp)) + (tts === undefined ? "" : one_html(tts)) + (tv === undefined ? "" : one_html(tv)) + (zdr === undefined ? "" : switch_html(zdr, "Zero Data Retention", zdr.value === "on"));
-  return `<section class="speech"><h2>Speech</h2><div class="card">${card}</div></section>`;
+  const card = (tp === undefined ? "" : one_html(tp)) + (tts === undefined ? "" : one_html(tts)) + (tv === undefined ? "" : one_html(tv)) + (spd === undefined ? "" : tts_speed_html(spd)) + (zdr === undefined ? "" : switch_html(zdr, "Zero Data Retention", zdr.value === "on"));
+  return `<section class="tts"><h2>Text to speech</h2><div class="card">${card}</div></section>`;
 }
 
 function one_html(r: Row): string {

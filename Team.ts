@@ -15,15 +15,17 @@ export type Agent = {
   unread   : number;
   parent   : string | null;
   ord      : number;
-  temp     : number;
-  mcp      : number;
+  temp      : number;
+  mcp       : number;
+  tts_voice : string;
+  tts_speed : number | null;
 };
 
-type Fields = { name: string; about: string; picture: string; prompt: string };
+type Fields = { name: string; about: string; picture: string; prompt: string; tts_voice: string; tts_speed: number | null };
 
-const SCHEMA = "create table if not exists agents (id text primary key, name text not null, about text not null, picture text not null, prompt text not null default '', archived integer not null default 0, made integer not null, unread integer not null default 0, parent text, ord integer not null default 0, temp integer not null default 0, mcp integer not null default 1)";
+const SCHEMA = "create table if not exists agents (id text primary key, name text not null, about text not null, picture text not null, prompt text not null default '', archived integer not null default 0, made integer not null, unread integer not null default 0, parent text, ord integer not null default 0, temp integer not null default 0, mcp integer not null default 1, tts_voice text not null default '', tts_speed real)";
 
-const USER_VERSION = 2;
+const USER_VERSION = 3;
 
 const NAME  = 24;
 const ABOUT = 120;
@@ -62,6 +64,16 @@ function add_v2_columns(db: Database): void {
   }
 }
 
+function add_v3_columns(db: Database): void {
+  const cols = new Set((db.query("pragma table_info(agents)").all() as Array<{ name: string }>).map((c) => c.name));
+  if (!cols.has("tts_voice")) {
+    db.run("alter table agents add column tts_voice text not null default ''");
+  }
+  if (!cols.has("tts_speed")) {
+    db.run("alter table agents add column tts_speed real");
+  }
+}
+
 function legacy_leader(id: string): boolean {
   try {
     const raw: unknown = JSON.parse(fs.readFileSync(config.DIR + "/agents/" + id + "/view.json", "utf8"));
@@ -90,8 +102,9 @@ export namespace Team {
       db.transaction(() => {
         if (ver < USER_VERSION) {
           add_v2_columns(db);
+          add_v3_columns(db);
         }
-        db.query("insert into agents (id, name, about, picture, prompt, made, parent, ord, temp, mcp) values (?, ?, ?, ?, '', 0, null, 0, 0, 1)").run(id, "Ki", FIRST_ABOUT, LOGO);
+        db.query("insert into agents (id, name, about, picture, prompt, made, parent, ord, temp, mcp, tts_voice, tts_speed) values (?, ?, ?, ?, '', 0, null, 0, 0, 1, '', null)").run(id, "Ki", FIRST_ABOUT, LOGO);
         if (ver < USER_VERSION) {
           db.run("pragma user_version = " + USER_VERSION);
         }
@@ -103,6 +116,9 @@ export namespace Team {
     }
     if (ver < 2) {
       Team.migrate_hierarchy(db);
+    }
+    if (ver < 3) {
+      Team.migrate_tts(db);
     }
     return null;
   }
@@ -144,6 +160,13 @@ export namespace Team {
       for (const row of archived) {
         set_pos.run(null, 0, row.id);
       }
+      db.run("pragma user_version = 2");
+    })();
+  }
+
+  export function migrate_tts(db: Database): void {
+    db.transaction(() => {
+      add_v3_columns(db);
       db.run("pragma user_version = " + USER_VERSION);
     })();
   }
@@ -284,7 +307,30 @@ export namespace Team {
     if (!Team.picture_ok(picture)) {
       return "No picture " + picture + ".";
     }
-    return { name, about, picture, prompt };
+    let tts_voice = was !== null ? was.tts_voice : "";
+    if (given("tts_voice")) {
+      const raw_v = field(x, "tts_voice");
+      if (raw_v === null) {
+        tts_voice = "";
+      } else if (typeof raw_v === "string") {
+        const trimmed = raw_v.trim();
+        if (trimmed.length > 200 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+          return "TTS voice must be at most 200 printable characters.";
+        }
+        tts_voice = trimmed;
+      } else {
+        return "Invalid TTS voice.";
+      }
+    }
+    let tts_speed: number | null = was !== null ? was.tts_speed : null;
+    if (given("tts_speed")) {
+      const parsed = config.tts_speed_parse(field(x, "tts_speed"));
+      if (parsed === "invalid") {
+        return "TTS speed must be between 0.5 and 2 in 0.25 steps.";
+      }
+      tts_speed = parsed;
+    }
+    return { name, about, picture, prompt, tts_voice, tts_speed };
   }
 
   // an agent name (or id) that can legally travel as the local part of agent@peer
@@ -319,7 +365,7 @@ export namespace Team {
     db.transaction(() => {
       const sibs = Team.children(parent).map((a) => a.id);
       const ord = prepend ? 0 : sibs.length;
-      db.query("insert into agents (id, name, about, picture, prompt, made, parent, ord, temp, mcp) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, f.name, f.about, f.picture, f.prompt, Date.now(), parent, ord, temp, mcp);
+      db.query("insert into agents (id, name, about, picture, prompt, made, parent, ord, temp, mcp, tts_voice, tts_speed) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(id, f.name, f.about, f.picture, f.prompt, Date.now(), parent, ord, temp, mcp, f.tts_voice, f.tts_speed);
       const next = prepend ? [id, ...sibs] : [...sibs, id];
       reindex_siblings(db, parent, next);
     })();
@@ -327,7 +373,7 @@ export namespace Team {
   }
 
   export function set(id: string, f: Fields): Agent | null {
-    Owner.open().query("update agents set name = ?, about = ?, picture = ?, prompt = ? where id = ?").run(f.name, f.about, f.picture, f.prompt, id);
+    Owner.open().query("update agents set name = ?, about = ?, picture = ?, prompt = ?, tts_voice = ?, tts_speed = ? where id = ?").run(f.name, f.about, f.picture, f.prompt, f.tts_voice, f.tts_speed, id);
     return Team.get(id);
   }
 

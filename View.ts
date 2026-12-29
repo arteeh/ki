@@ -88,6 +88,7 @@ type ServerSays = {
   tts?      : boolean;
   tts_max?  : number;
   tts_key?  : string;
+  tts_speed?: number;
   build?    : string;
   skills?   : Slash[];
 };
@@ -1073,8 +1074,8 @@ export function view_copy(v: View, from: number, agent = v.agent): Server[] {
   }));
   const dims = copy_dims(v.dims, agent, Object.values(whole), c.live);
   const { busy, wait, sums, again, importing, limit, queue, sent, pick, timers, mcp, talk, bg, draft, draft_rev } = c;
-  const { providers, provider_names, profiles, catalog, efforts, thinking, voice, tts, tts_max, tts_key, skills } = v;
-  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, providers, provider_names, profiles, catalog, efforts, timers, mcp, talk, bg, draft, draft_rev, recording: [], transcribing: false, thinking, voice, tts, tts_max, tts_key, skills };
+  const { providers, provider_names, profiles, catalog, efforts, thinking, voice, tts, tts_max, tts_key, tts_speed, skills } = v;
+  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, providers, provider_names, profiles, catalog, efforts, timers, mcp, talk, bg, draft, draft_rev, recording: [], transcribing: false, thinking, voice, tts, tts_max, tts_key, tts_speed, skills };
   return [{ $: "state", agent, ...state }, { $: "know", nodes, whole, notes, ...(Object.keys(dims).length > 0 ? { dims } : {}) }, { $: "view", parts, turn: c.turn }, { $: "live", live: copy_live(c.live, thinking !== false) }];
 }
 
@@ -1133,7 +1134,7 @@ export function view_adopt(v: View, copy: Server[]): void {
   if (v.held !== "" || made.held !== v.agent) {
     return;
   }
-  for (const k of [...CHAT, "providers", "provider_names", "profiles", "catalog", "efforts", "thinking", "voice", "tts", "tts_max", "tts_key", "skills"] as const) {
+  for (const k of [...CHAT, "providers", "provider_names", "profiles", "catalog", "efforts", "thinking", "voice", "tts", "tts_max", "tts_key", "tts_speed", "skills"] as const) {
     Object.assign(v, { [k]: made[k] });
   }
   v.held = v.agent;

@@ -266,7 +266,6 @@ function draft_from_server(agent: string, text: string, rev: number, by?: string
 }
 
 const NATIVE_ANCHOR = CSS.supports("overflow-anchor", "auto");
-let LAST_TTS_STATE: string | null = null;
 let LAST_TTS_PAGE_SIG: string | null = null;
 let LAST_LOG_W = 0;
 
@@ -1516,7 +1515,8 @@ function click(ev: MouseEvent): void {
     if (wrap !== null) classify_wrap(wrap);
     const raw = v.whole.get(id)?.text ?? "";
     if (raw.trim() !== "") {
-      Tts.tts_play(v.agent, id, raw, v.tts_max ?? 4000, wrap, () => draw(), (msg) => toast(msg));
+      if (v.tts_speed !== undefined) Tts.tts_set_rate(v.tts_speed);
+      Tts.tts_play(v.agent, v.tts_key ?? "", id, raw, v.tts_max ?? 4000, wrap, () => draw(), (msg) => toast(msg));
     }
     return;
   }
@@ -1526,7 +1526,8 @@ function click(ev: MouseEvent): void {
     if (wrap !== null) classify_wrap(wrap);
     const raw = v.whole.get(id)?.text ?? "";
     if (raw.trim() !== "") {
-      Tts.tts_restart(v.agent, id, raw, v.tts_max ?? 4000, wrap, () => draw(), (msg) => toast(msg));
+      if (v.tts_speed !== undefined) Tts.tts_set_rate(v.tts_speed);
+      Tts.tts_restart(v.agent, v.tts_key ?? "", id, raw, v.tts_max ?? 4000, wrap, () => draw(), (msg) => toast(msg));
     }
     return;
   }
@@ -2464,12 +2465,16 @@ function hear_now(msg: View.Server): void {
   }
   P.rows ||= msg.$ === "state" ? JSON.stringify(v.sent) !== sent : msg.$ !== "delta" && msg.$ !== "live" && msg.$ !== "draft";
   if (msg.$ === "state") {
-    const tts_sig = JSON.stringify([v.tts ?? false, v.tts_max ?? 4000, v.tts_key ?? ""]);
-    if (LAST_TTS_STATE !== null && LAST_TTS_STATE !== tts_sig) {
-      tts_invalidate();
-    }
-    LAST_TTS_STATE = tts_sig;
     if (msg.agent === undefined || msg.agent === v.agent) {
+      if (v.tts_speed !== undefined) {
+        Tts.tts_set_rate(v.tts_speed);
+      }
+      const active = Tts.tts_active_info();
+      if (v.tts !== true) {
+        if (active !== null) Tts.tts_stop();
+      } else if (active !== null && active.agent === v.agent && v.tts_key !== undefined && active.tts_key !== v.tts_key) {
+        Tts.tts_stop();
+      }
       draft_from_state(v.agent, v.draft, v.draft_rev);
     }
     renew_due(msg.build);
@@ -3953,12 +3958,142 @@ async function agents(): Promise<{ agents: Html.Agent[] } | 401 | null> {
   return res?.ok ? ((await res.json().catch(() => null)) as { agents: Html.Agent[] } | null) : null;
 }
 
+type ChooserItem = { value: string; text: string; small?: string; taken?: string };
+type ChooserSource = ChooserItem[] | (() => Promise<{ ok: true; items: ChooserItem[] } | { ok: false; error: string }>);
+
+function open_chooser_modal(
+  form: HTMLFormElement,
+  is_active: () => boolean,
+  title: string,
+  source: ChooserSource,
+  empty: string,
+  done: (value: string) => void,
+  allow_manual = false,
+  taken_set?: Set<string>,
+): void {
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const fallback_sel = opener?.classList.contains("madd") && opener.dataset.l
+    ? `.madd[data-l="${CSS.escape(opener.dataset.l)}"]`
+    : opener?.classList.contains("one-pick") && opener.dataset.one
+      ? `.one-pick[data-one="${CSS.escape(opener.dataset.one)}"]`
+      : null;
+  let picked = false;
+  const dialog = document.createElement("dialog");
+  dialog.className = "models-dialog";
+  dialog.setAttribute("aria-labelledby", "add-title");
+  const kind = title.startsWith("Choose provider") ? "providers" : title.startsWith("Choose voice") ? "voices" : "models";
+  const ph = kind === "providers" ? "Filter providers" : kind === "voices" ? "Search or enter voice ID" : allow_manual ? "Search or enter model ID" : "Filter models";
+  dialog.innerHTML = `<div class="bar"><h2 id="add-title">${Html.esc(title)}</h2><button class="chip" autofocus>Close</button></div><input type="search" placeholder="${ph}" aria-label="${ph}" enterkeyhint="done"><div class="model-results"></div>`;
+  form.after(dialog);
+  const search = find(dialog, "input", HTMLInputElement);
+  const choices = find(dialog, ".model-results", HTMLElement);
+  let items: ChooserItem[] = Array.isArray(source) ? source : [];
+  let state: "ready" | "loading" | "error" = Array.isArray(source) ? "ready" : "loading";
+  let err_text = "";
+  const manual_btn = (): string => {
+    if (!allow_manual) return "";
+    const raw = search.value.trim();
+    if (raw === "" || (taken_set?.has(raw) ?? false)) return "";
+    if (items.some((m) => m.value === raw)) return "";
+    return `<button type="button" class="manual-add" data-model="${Html.esc(raw)}">Add “${Html.esc(raw)}”</button>`;
+  };
+  const show = () => {
+    if (state === "loading") {
+      choices.innerHTML = `<p class="muted" role="status" aria-live="polite">Loading ${kind}…</p>` + manual_btn();
+      return;
+    }
+    if (state === "error") {
+      choices.innerHTML = `<p class="err" role="alert">${Html.esc(err_text)}</p>` + manual_btn();
+      return;
+    }
+    const want = search.value.trim().toLowerCase();
+    const match = items.filter((m) => (m.text + " " + (m.small ?? "")).toLowerCase().includes(want));
+    const rows = match.map((m) => `<button type="button" data-model="${Html.esc(m.value)}"${m.taken ? " disabled" : ""}>${Html.esc(m.text)}${m.small ? ` <small>${Html.esc(m.small)}</small>` : ""}${m.taken ? " · " + m.taken : ""}</button>`).join("");
+    const manual = manual_btn();
+    choices.innerHTML = (rows + manual) || `<p>${items.length ? "No matching " + kind + "." : empty}</p>`;
+    choices.scrollTop = 0;
+  };
+  search.oninput = show;
+  search.onkeydown = (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing) {
+      ev.preventDefault();
+      if (allow_manual) {
+        const btn = choices.querySelector<HTMLButtonElement>("button.manual-add");
+        if (btn !== null && !btn.disabled) {
+          btn.click();
+          return;
+        }
+      }
+      search.blur();
+    }
+  };
+  let backdrop_down = false;
+  dialog.onpointerdown = (ev) => { backdrop_down = outside_dialog(dialog, ev); };
+  dialog.onpointercancel = () => { backdrop_down = false; };
+  dialog.addEventListener("cancel", () => { backdrop_down = false; });
+  dialog.onclick = (ev) => {
+    const from_backdrop = backdrop_down;
+    backdrop_down = false;
+    const b = (ev.target as HTMLElement).closest("button");
+    if (b) {
+      if (b.disabled) return;
+      if (b.dataset.model) {
+        picked = true;
+        dialog.close();
+        done(b.dataset.model);
+      } else {
+        dialog.close();
+      }
+      return;
+    }
+    if (from_backdrop && ev.detail !== 0 && outside_dialog(dialog, ev)) dialog.close();
+  };
+  dialog.onclose = () => {
+    backdrop_down = false;
+    dialog.remove();
+    if (picked || !is_active()) return;
+    if (opener !== null && opener.isConnected) opener.focus();
+    else if (fallback_sel !== null) form.querySelector<HTMLElement>(fallback_sel)?.focus();
+  };
+  show();
+  dialog.showModal();
+  if (DESK.matches) search.focus();
+  if (!Array.isArray(source)) {
+    void source().then((res) => {
+      if (!dialog.open || !is_active()) return;
+      if (res.ok) {
+        items = res.items;
+        state = "ready";
+      } else {
+        err_text = res.error;
+        state = "error";
+      }
+      show();
+    });
+  }
+}
+
+function speed_pct(val: number): string {
+  return (((val - 0.5) / 1.5) * 100).toFixed(2) + "%";
+}
+
+function snap_speed(raw: string | number | undefined): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 1;
+  return Math.round(Math.min(2, Math.max(0.5, n)) * 4) / 4;
+}
+
 // new agent (id null) or an agent's settings
 async function agent_page(id: string | null): Promise<void> {
   const seq = ++PAGE_SEQ;
   const el = $("#account");
   el.innerHTML = `<p class="sub">Loading…</p>`;
-  const all = await agents();
+  const [all, cfg_page] = await Promise.all([
+    agents(),
+    fetch("/api/settings", { signal: AbortSignal.timeout(PAGE_WAIT) })
+      .then((r) => (r.ok ? (r.json() as Promise<Page>) : null))
+      .catch(() => null),
+  ]);
   if (seq !== PAGE_SEQ || !FORM.test(location.pathname)) {
     return;
   }
@@ -3990,10 +4125,35 @@ async function agent_page(id: string | null): Promise<void> {
     }
     return;
   }
+  const cfg_val = (k: string) => (cfg_page?.settings.find((r) => r.key === k)?.value ?? "").trim();
+  const tp_id = cfg_val("tts_provider");
+  const tp = cfg_page === null
+    ? null
+    : tp_id !== ""
+      ? (cfg_page.api_providers.find((p) => p.id === tp_id) ?? null)
+      : (cfg_page.api_providers.find((p) => p.id === "openrouter-api") ?? cfg_page.api_providers.find((p) => p.openrouter) ?? cfg_page.api_providers[0] ?? null);
+  const tts_model = cfg_val("tts");
+  const tts_info: Html.AgentTtsInfo = {
+    openrouter   : tp !== null && tp.enabled && tp.openrouter,
+    has_model    : tts_model !== "",
+    global_voice : cfg_val("tts_voice"),
+    global_speed : snap_speed(cfg_val("tts_speed") || "1"),
+  };
   $("header .title").textContent = a?.name ?? "New agent";
-  el.innerHTML = Html.agent_html(a);
+  el.innerHTML = Html.agent_html(a, tts_info);
   const form = find(el, "form", HTMLFormElement);
   const [name, prompt, head] = [find(form, "[name=name]", HTMLInputElement), find(form, "[name=prompt]", HTMLTextAreaElement), find(form, ".prompt-head", HTMLElement)];
+  const speed_range = form.querySelector<HTMLInputElement>("input[name=tts_speed]");
+  const speed_val = form.querySelector<HTMLElement>(".set.speed .speed-val");
+  const speed_draw = (val: number) => {
+    const is_def = Math.abs(val - tts_info.global_speed) < 1e-9;
+    const label = Html.format_speed(val) + (is_def ? " (default)" : "");
+    if (speed_val !== null) speed_val.textContent = label;
+    if (speed_range !== null) {
+      speed_range.style.setProperty("--at", speed_pct(val));
+      speed_range.setAttribute("aria-valuetext", label);
+    }
+  };
   const prefix_draw = () => {
     const trimmed = name.value.trim();
     head.textContent = trimmed === "" ? "You are …" : "You are " + trimmed + ".";
@@ -4010,22 +4170,79 @@ async function agent_page(id: string | null): Promise<void> {
     RENEW.dirty.add(form);
     if (ev.target === name) {
       prefix_draw();
+    } else if (ev.target === speed_range && speed_range !== null) {
+      speed_draw(snap_speed(speed_range.value));
     }
   };
   form.onsubmit = (ev) => {
     ev.preventDefault();
     if (a === null) {
-      void agent_save(form, null, seq, pending);
+      void agent_save(form, null, seq, pending, undefined, tts_info.global_speed);
     } else if (document.activeElement instanceof HTMLElement && form.contains(document.activeElement)) {
       document.activeElement.blur();
     }
   };
+  // OpenRouter voice chooser on agent page
+  form.addEventListener("click", (ev) => {
+    const pick = (ev.target as HTMLElement).closest<HTMLButtonElement>(".one-pick[data-one='agent_tts_voice']");
+    if (pick === null || tp === null || !tts_info.openrouter || !tts_info.has_model) {
+      return;
+    }
+    const hidden = form.querySelector<HTMLInputElement>("input[name=tts_voice]");
+    if (hidden === null) return;
+    const now = hidden.value.trim();
+    const def_label = tts_info.global_voice !== "" ? "Default (" + tts_info.global_voice + ")" : "Default (none)";
+    const source: ChooserSource = async () => {
+      try {
+        const res = await fetch("/api/providers/" + encodeURIComponent(tp.id) + "/models", { signal: AbortSignal.timeout(PAGE_WAIT) });
+        if (res.ok) {
+          const got = (await res.json()) as { tts?: Array<{ id: string; voices?: string[] }> };
+          const hit = (got.tts ?? []).find((m) => m.id === tts_model);
+          const voices = hit?.voices ?? [];
+          const items: ChooserItem[] = [
+            { value: "__clear__", text: def_label, taken: now === "" ? "Chosen" : "" },
+            ...voices.map((v_id): ChooserItem => ({ value: v_id, text: v_id, taken: v_id === now ? "Chosen" : "" })),
+          ];
+          return { ok: true, items };
+        }
+      } catch {}
+      const cached = cfg_page?.lists.tts[tp.id] ?? [];
+      const hit = cached.find((m) => m.id === tts_model);
+      const voices = hit?.voices ?? [];
+      const items: ChooserItem[] = [
+        { value: "__clear__", text: def_label, taken: now === "" ? "Chosen" : "" },
+        ...voices.map((v_id): ChooserItem => ({ value: v_id, text: v_id, taken: v_id === now ? "Chosen" : "" })),
+      ];
+      return { ok: true, items };
+    };
+    open_chooser_modal(
+      form,
+      () => seq === PAGE_SEQ && form.isConnected,
+      "Choose voice · TTS",
+      source,
+      "Type a custom voice ID or leave default.",
+      (value) => {
+        const next_val = value === "__clear__" ? "" : value.trim();
+        hidden.value = next_val;
+        const wrap = form.querySelector<HTMLElement>(".set[data-key='tts_voice'] .onewrap");
+        if (wrap !== null) {
+          wrap.innerHTML = Html.agent_voice_pick_html(next_val, tts_info.global_voice);
+        }
+        RENEW.dirty.add(form);
+        if (a !== null) {
+          void agent_save(form, a, seq, pending, hidden, tts_info.global_speed);
+        }
+        form.querySelector<HTMLElement>(".one-pick[data-one='agent_tts_voice']")?.focus();
+      },
+      true,
+    );
+  });
   // an agent's settings save as they change; a new one waits for Create
   if (a !== null) {
     form.onchange = (ev) => {
       const target = ev.target;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-        void agent_save(form, a, seq, pending, target);
+        void agent_save(form, a, seq, pending, target, tts_info.global_speed);
       }
     };
   }
@@ -4081,32 +4298,46 @@ type AgentSave = {
   id: string | null;
   seq: number;
   key: string;
-  body: Record<string, string | boolean>;
+  body: Record<string, string | number | boolean | null>;
   form: HTMLFormElement;
   pending: { n: number };
 };
 
-const AGENT_FIELDS = new Set(["name", "about", "picture", "prompt"]);
+const AGENT_FIELDS = new Set(["name", "about", "picture", "prompt", "tts_voice", "tts_speed"]);
 
 // one save at a time: new agents post the whole form, existing agents
 // snapshot only the changed field so queued edits survive navigation and
 // never clobber concurrent edits or another page's DOM
 let AGENT_SAVES = Promise.resolve();
 
-function agent_save(form: HTMLFormElement, a: Html.Agent | null, seq: number, pending: { n: number }, target?: HTMLInputElement | HTMLTextAreaElement): Promise<void> {
+function agent_save(form: HTMLFormElement, a: Html.Agent | null, seq: number, pending: { n: number }, target?: HTMLInputElement | HTMLTextAreaElement, global_speed = 1): Promise<void> {
   let key = "";
-  let body: Record<string, string | boolean>;
+  let body: Record<string, string | number | boolean | null>;
   if (a === null) {
     const data = new FormData(form);
     const text = (k: string) => text_of(data.get(k));
-    body = { name: text("name"), about: text("about"), picture: text("picture"), prompt: text("prompt") };
+    const raw_spd = data.get("tts_speed");
+    const spd = typeof raw_spd === "string" ? snap_speed(raw_spd) : global_speed;
+    const tts_speed = Math.abs(spd - global_speed) < 1e-9 ? null : spd;
+    body = { name: text("name"), about: text("about"), picture: text("picture"), prompt: text("prompt"), tts_voice: text("tts_voice").trim(), tts_speed };
     form.querySelectorAll(".err, .save .why").forEach((e) => (e.textContent = ""));
   } else {
     key = target?.name ?? "";
     if (!AGENT_FIELDS.has(key) || target === undefined) {
       return AGENT_SAVES;
     }
-    body = { [key]: target.value };
+    if (key === "tts_speed") {
+      const spd = snap_speed(target.value);
+      const is_def = Math.abs(spd - global_speed) < 1e-9;
+      body = { tts_speed: is_def ? null : spd };
+      if (a.id === v.agent) {
+        Tts.tts_set_rate(spd);
+      }
+    } else if (key === "tts_voice") {
+      body = { tts_voice: target.value.trim() };
+    } else {
+      body = { [key]: target.value };
+    }
     const err = form.querySelector(`.set[data-key="${key}"] .err`) ?? (key === "picture" ? form.querySelector(".up .why") : null);
     if (err !== null) {
       err.textContent = "";
@@ -5053,7 +5284,7 @@ function settings_draw(page: Page, seq: number): void {
     return p.zdr !== false && hit.zdr !== true ? "Not offered: it has no Zero Data Retention endpoint" : undefined;
   };
   const voice_why = (vp: ApiProviderView | null, id: string): string | undefined => {
-    if (vp === null) return "No dictation provider configured";
+    if (vp === null) return "No STT provider configured";
     if (!vp.openrouter) return undefined;
     const stt = page.lists.stt[vp.id] ?? null;
     if (stt === null) return undefined;
@@ -5062,7 +5293,7 @@ function settings_draw(page: Page, seq: number): void {
     return voice_zdr() && hit.zdr !== true ? "Not offered: it has no Zero Data Retention endpoint" : undefined;
   };
   const tts_why = (tp: ApiProviderView | null, id: string): string | undefined => {
-    if (tp === null) return "No speech provider configured";
+    if (tp === null) return "No TTS provider configured";
     if (!tp.openrouter) return undefined;
     const list = page.lists.tts[tp.id] ?? null;
     if (list === null) return undefined;
@@ -5133,10 +5364,10 @@ function settings_draw(page: Page, seq: number): void {
     if (key === "voice") {
       const vp = selected_voice_provider();
       if (vp === null) {
-        return [null, "Add an API provider to use dictation."];
+        return [null, "Add an API provider to use speech to text."];
       }
       if (value === "") {
-        return [null, "No dictation model set."];
+        return [null, "No STT model set."];
       }
       if (!vp.enabled) {
         return [{ ...none, text: value, off: true }, vp.name + " is disabled."];
@@ -5149,7 +5380,7 @@ function settings_draw(page: Page, seq: number): void {
     }
     if (key === "tts") {
       const tp = selected_tts_provider();
-      if (tp === null) return [null, "Add an API provider to use speech."];
+      if (tp === null) return [null, "Add an API provider to use text to speech."];
       if (value === "") return [null, ""];
       if (!tp.enabled) {
         return [{ ...none, text: value, off: true }, tp.name + " is disabled."];
@@ -5216,9 +5447,9 @@ function settings_draw(page: Page, seq: number): void {
         : null;
     const vp = selected_voice_provider();
     const tp = selected_tts_provider();
-    const zdr_set = form.querySelector<HTMLElement>(`.dictation .set[data-key="voice_zdr"]`);
+    const zdr_set = form.querySelector<HTMLElement>(`.stt .set[data-key="voice_zdr"]`);
     if (zdr_set !== null) zdr_set.hidden = vp === null || !vp.openrouter;
-    const tts_zdr_set = form.querySelector<HTMLElement>(`.speech .set[data-key="tts_zdr"]`);
+    const tts_zdr_set = form.querySelector<HTMLElement>(`.tts .set[data-key="tts_zdr"]`);
     if (tts_zdr_set !== null) tts_zdr_set.hidden = tp === null || !tp.openrouter;
     const plain_one = (el: HTMLElement, key: string, val: string, cls: string, label: string, ph: string, warn_empty: string) => {
       const locked = row(key)?.from === "env";
@@ -5237,15 +5468,15 @@ function settings_draw(page: Page, seq: number): void {
       const key = el.dataset.key ?? "";
       const val = field(key)?.value ?? "";
       if (key === "voice" && vp !== null && !vp.openrouter) {
-        plain_one(el, key, val, "voice-text", "Dictation model", "whisper-1", "No dictation model set.");
+        plain_one(el, key, val, "voice-text", "STT model", "whisper-1", "No STT model set.");
         continue;
       }
       if (key === "tts" && tp !== null && !tp.openrouter) {
-        plain_one(el, key, val, "tts-text", "Speech model", "tts-1", "");
+        plain_one(el, key, val, "tts-text", "TTS model", "tts-1", "");
         continue;
       }
       if (key === "tts_voice" && tp !== null && !tp.openrouter) {
-        plain_one(el, key, val, "tts-voice-text", "Speech voice", "Optional (e.g. alloy)", "");
+        plain_one(el, key, val, "tts-voice-text", "TTS voice", "Optional (e.g. alloy)", "");
         continue;
       }
       const [one, why] = one_of(key, val);
@@ -5398,6 +5629,20 @@ function settings_draw(page: Page, seq: number): void {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="tts_zdr"]`);
       if (box_el !== null) box_el.checked = row("tts_zdr")?.value === "on";
     }
+    if (!dirty.has("tts_speed")) {
+      const spd_el = form.querySelector<HTMLInputElement>(`input[name="tts_speed"]`);
+      const r = row("tts_speed");
+      if (spd_el !== null && r !== undefined) {
+        const val = snap_speed(r.value);
+        const label = Html.format_speed(val);
+        spd_el.value = String(val);
+        spd_el.disabled = r.from === "env";
+        spd_el.style.setProperty("--at", speed_pct(val));
+        spd_el.setAttribute("aria-valuetext", label);
+        const out = form.querySelector<HTMLElement>(`.set[data-key="tts_speed"] .speed-val`);
+        if (out !== null) out.textContent = label;
+      }
+    }
     if (!dirty.has("providers")) {
       const on = Html.list(row("providers")?.value ?? "");
       for (const b of form.querySelectorAll<HTMLInputElement>(`input[name="providers"]`)) b.checked = on.includes(b.value);
@@ -5463,6 +5708,17 @@ function settings_draw(page: Page, seq: number): void {
     } else if (key === "profiles") {
       profs.splice(0, profs.length, ...profs_of(page.profiles));
       profs_draw();
+    } else if (key === "tts_speed") {
+      const spd_el = form.querySelector<HTMLInputElement>(`input[name="tts_speed"]`);
+      if (spd_el !== null) {
+        const val = snap_speed(row("tts_speed")?.value);
+        const label = Html.format_speed(val);
+        spd_el.value = String(val);
+        spd_el.style.setProperty("--at", speed_pct(val));
+        spd_el.setAttribute("aria-valuetext", label);
+        const out = form.querySelector<HTMLElement>(`.set[data-key="tts_speed"] .speed-val`);
+        if (out !== null) out.textContent = label;
+      }
     } else if (key === "compactor" || key === "voice_provider" || key === "voice" || key === "tts_provider" || key === "tts" || key === "tts_voice") {
       const input = field(key);
       if (input !== null) input.value = row(key)?.value ?? "";
@@ -5777,6 +6033,17 @@ function settings_draw(page: Page, seq: number): void {
   };
 
   form.onsubmit = (ev) => ev.preventDefault();
+  form.oninput = (ev) => {
+    const target = ev.target;
+    if (target instanceof HTMLInputElement && target.name === "tts_speed") {
+      const val = snap_speed(target.value);
+      const label = Html.format_speed(val);
+      target.style.setProperty("--at", speed_pct(val));
+      target.setAttribute("aria-valuetext", label);
+      const out = form.querySelector<HTMLElement>(`.set[data-key="tts_speed"] .speed-val`);
+      if (out !== null) out.textContent = label;
+    }
+  };
   form.onchange = (ev) => {
     const target = ev.target;
     if (!(target instanceof HTMLInputElement)) return;
@@ -5848,6 +6115,18 @@ function settings_draw(page: Page, seq: number): void {
     }
     const key = target.name;
     if (!key) return;
+    if (key === "tts_speed") {
+      const val = snap_speed(target.value);
+      const label = Html.format_speed(val);
+      target.value = String(val);
+      target.style.setProperty("--at", speed_pct(val));
+      target.setAttribute("aria-valuetext", label);
+      const out = form.querySelector<HTMLElement>(`.set[data-key="tts_speed"] .speed-val`);
+      if (out !== null) out.textContent = label;
+      Tts.tts_set_rate(val);
+      save("tts_speed", String(val), target.closest<HTMLElement>(".set") ?? undefined);
+      return;
+    }
     if (key === "tts_zdr") tts_invalidate();
     save(key, key === "providers" ? sub_on().join(",") : target.type === "checkbox" ? target.checked ? "on" : "off" : target.value.trim(), target.closest<HTMLElement>(".set") ?? undefined);
     if (key === "providers") profs_draw();
@@ -6063,110 +6342,10 @@ function settings_draw(page: Page, seq: number): void {
     return run;
   };
 
-  type Item = { value: string; text: string; small?: string; taken?: string };
-  type ModalSource = Item[] | (() => Promise<{ ok: true; items: Item[] } | { ok: false; error: string }>);
-  const modal = (title: string, source: ModalSource, empty: string, done: (value: string) => void, allow_manual = false, taken_set?: Set<string>) => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const fallback_sel = opener?.classList.contains("madd") && opener.dataset.l
-      ? `.madd[data-l="${CSS.escape(opener.dataset.l)}"]`
-      : opener?.classList.contains("one-pick") && opener.dataset.one
-        ? `.one-pick[data-one="${CSS.escape(opener.dataset.one)}"]`
-        : null;
-    let picked = false;
-    const dialog = document.createElement("dialog");
-    dialog.className = "models-dialog";
-    dialog.setAttribute("aria-labelledby", "add-title");
-    const kind = title.startsWith("Choose provider") ? "providers" : title.startsWith("Choose voice") ? "voices" : "models";
-    const ph = kind === "providers" ? "Filter providers" : kind === "voices" ? "Search or enter voice ID" : allow_manual ? "Search or enter model ID" : "Filter models";
-    dialog.innerHTML = `<div class="bar"><h2 id="add-title">${Html.esc(title)}</h2><button class="chip" autofocus>Close</button></div><input type="search" placeholder="${ph}" aria-label="${ph}" enterkeyhint="done"><div class="model-results"></div>`;
-    form.after(dialog);
-    const search = find(dialog, "input", HTMLInputElement);
-    const choices = find(dialog, ".model-results", HTMLElement);
-    let items: Item[] = Array.isArray(source) ? source : [];
-    let state: "ready" | "loading" | "error" = Array.isArray(source) ? "ready" : "loading";
-    let err_text = "";
-    const manual_btn = (): string => {
-      if (!allow_manual) return "";
-      const raw = search.value.trim();
-      if (raw === "" || (taken_set?.has(raw) ?? false)) return "";
-      if (items.some((m) => m.value === raw)) return "";
-      return `<button type="button" class="manual-add" data-model="${Html.esc(raw)}">Add “${Html.esc(raw)}”</button>`;
-    };
-    const show = () => {
-      if (state === "loading") {
-        choices.innerHTML = `<p class="muted" role="status" aria-live="polite">Loading ${kind}…</p>` + manual_btn();
-        return;
-      }
-      if (state === "error") {
-        choices.innerHTML = `<p class="err" role="alert">${Html.esc(err_text)}</p>` + manual_btn();
-        return;
-      }
-      const want = search.value.trim().toLowerCase();
-      const match = items.filter((m) => (m.text + " " + (m.small ?? "")).toLowerCase().includes(want));
-      const rows = match.map((m) => `<button type="button" data-model="${Html.esc(m.value)}"${m.taken ? " disabled" : ""}>${Html.esc(m.text)}${m.small ? ` <small>${Html.esc(m.small)}</small>` : ""}${m.taken ? " · " + m.taken : ""}</button>`).join("");
-      const manual = manual_btn();
-      choices.innerHTML = (rows + manual) || `<p>${items.length ? "No matching " + kind + "." : empty}</p>`;
-      choices.scrollTop = 0;
-    };
-    search.oninput = show;
-    search.onkeydown = (ev) => {
-      if (ev.key === "Enter" && !ev.isComposing) {
-        ev.preventDefault();
-        if (allow_manual) {
-          const btn = choices.querySelector<HTMLButtonElement>("button.manual-add");
-          if (btn !== null && !btn.disabled) {
-            btn.click();
-            return;
-          }
-        }
-        search.blur();
-      }
-    };
-    let backdrop_down = false;
-    dialog.onpointerdown = (ev) => { backdrop_down = outside_dialog(dialog, ev); };
-    dialog.onpointercancel = () => { backdrop_down = false; };
-    dialog.addEventListener("cancel", () => { backdrop_down = false; });
-    dialog.onclick = (ev) => {
-      const from_backdrop = backdrop_down;
-      backdrop_down = false;
-      const b = (ev.target as HTMLElement).closest("button");
-      if (b) {
-        if (b.disabled) return;
-        if (b.dataset.model) {
-          picked = true;
-          dialog.close();
-          done(b.dataset.model);
-        } else {
-          dialog.close();
-        }
-        return;
-      }
-      if (from_backdrop && ev.detail !== 0 && outside_dialog(dialog, ev)) dialog.close();
-    };
-    dialog.onclose = () => {
-      backdrop_down = false;
-      dialog.remove();
-      if (picked || !active_page()) return;
-      if (opener !== null && opener.isConnected) opener.focus();
-      else if (fallback_sel !== null) form.querySelector<HTMLElement>(fallback_sel)?.focus();
-    };
-    show();
-    dialog.showModal();
-    if (DESK.matches) search.focus();
-    if (!Array.isArray(source)) {
-      void source().then((res) => {
-        if (!dialog.open || !active_page()) return;
-        if (res.ok) {
-          items = res.items;
-          state = "ready";
-        } else {
-          err_text = res.error;
-          state = "error";
-        }
-        show();
-      });
-    }
-  };
+  type Item = ChooserItem;
+  type ModalSource = ChooserSource;
+  const modal = (title: string, source: ModalSource, empty: string, done: (value: string) => void, allow_manual = false, taken_set?: Set<string>) =>
+    open_chooser_modal(form, active_page, title, source, empty, done, allow_manual, taken_set);
 
   const NONE = "No models available. Check the provider connection or enabled models.";
   const NO_ZDR = "No models available with Zero Data Retention.";
@@ -6276,7 +6455,7 @@ function settings_draw(page: Page, seq: number): void {
           .map((m): Item => ({ value: m.id, text: m.id, taken: m.id === now ? "Chosen" : "" }));
         return { ok: true, items: fresh };
       };
-      modal("Choose model · Speech", source, tts_zdr() ? NO_ZDR : NONE, (value) => {
+      modal("Choose model · TTS", source, tts_zdr() ? NO_ZDR : NONE, (value) => {
         input.value = value;
         tts_invalidate();
         save("tts", input.value, input.closest<HTMLElement>(".set") ?? undefined);
@@ -6301,7 +6480,7 @@ function settings_draw(page: Page, seq: number): void {
         ];
         return { ok: true, items };
       };
-      modal("Choose voice · Speech", source, "Type a custom voice ID or leave default.", (value) => {
+      modal("Choose voice · TTS", source, "Type a custom voice ID or leave default.", (value) => {
         input.value = value === "__clear__" ? "" : value;
         tts_invalidate();
         save("tts_voice", input.value, input.closest<HTMLElement>(".set") ?? undefined);

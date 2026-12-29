@@ -249,14 +249,24 @@ export namespace Settings {
       if (config.setting_from(file, key) === "env") {
         return refuse(400, key + " is set by " + config.setting_env_name(key) + " on the server.", key);
       }
-      if (raw === null) {
+      if (key === "tts_speed") {
+        const parsed = config.tts_speed_parse(raw);
+        if (parsed === "invalid") {
+          return refuse(400, "TTS speed must be between 0.5 and 2 in 0.25 steps.", key);
+        }
+        if (parsed === null) {
+          delete next[key];
+        } else {
+          next[key] = String(parsed);
+        }
+      } else if (raw === null) {
         delete next[key];
         if (key === "providers") {
           delete next.vendors;
         }
       } else if (typeof raw === "string" && raw.length <= VALUE && !/[\x00-\x1f\x7f]/.test(raw)) {
         if ((key === "voice_provider" || key === "tts_provider") && raw.trim() !== "" && !apis.some((p) => p.id === raw.trim())) {
-          return refuse(400, key === "voice_provider" ? "Unknown dictation provider." : "Unknown speech provider.", key);
+          return refuse(400, key === "voice_provider" ? "Unknown STT provider." : "Unknown TTS provider.", key);
         }
         next[key] = raw;
         if (key === "providers") {

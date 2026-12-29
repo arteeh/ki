@@ -250,7 +250,7 @@ function race_abort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 export class SpeechLimitError extends Error {
   readonly max_chars: number;
   constructor(max_chars: number) {
-    super("Text exceeds the speech model limit of " + max_chars + " characters.");
+    super("Text exceeds the TTS model limit of " + max_chars + " characters.");
     this.max_chars = max_chars;
   }
 }
@@ -493,10 +493,10 @@ export namespace OpenAI {
     const fail = (message: string, retry: boolean): Error => Object.assign(new Error(message), { retry });
     const prov = config.config_voice_provider();
     if (prov === null) {
-      throw fail("Dictation needs a configured API provider", false);
+      throw fail("STT needs a configured API provider", false);
     }
     if (config.VOICE === "") {
-      throw fail("Dictation needs a model", false);
+      throw fail("STT needs a model", false);
     }
     const key = config.provider_key(prov.id);
     const openrouter = is_openrouter_url(prov.url);
@@ -506,7 +506,7 @@ export namespace OpenAI {
     try {
       if (openrouter) {
         if (key === "") {
-          throw fail("Dictation needs an API key for " + prov.name, false);
+          throw fail("STT needs an API key for " + prov.name, false);
         }
         const data = Buffer.from(await audio.arrayBuffer()).toString("base64");
         const body = {
@@ -551,29 +551,29 @@ export namespace OpenAI {
     return { text: str(get(out, "text")) };
   }
 
-  export async function speak(raw_text: string, signal?: AbortSignal): Promise<TtsOut | null> {
+  export async function speak(raw_text: string, signal?: AbortSignal, voice_override?: string): Promise<TtsOut | null> {
     const cleaned = Speech.clean(raw_text);
     if (cleaned === "") {
       return null;
     }
     const prov = config.config_tts_provider();
     if (prov === null) {
-      throw new Error("Speech needs a configured API provider");
+      throw new Error("TTS needs a configured API provider");
     }
     if (config.TTS === "") {
-      throw new Error("Speech needs a model");
+      throw new Error("TTS needs a model");
     }
     const openrouter = is_openrouter_url(prov.url);
     const key = config.provider_key(prov.id);
     if (openrouter && key === "") {
-      throw new Error("Speech needs an API key for " + prov.name);
+      throw new Error("TTS needs an API key for " + prov.name);
     }
     const format = config.tts_format(prov, config.TTS);
     const max_chars = config.tts_max_chars(prov, config.TTS);
     if (cleaned.length > max_chars) {
       throw new SpeechLimitError(max_chars);
     }
-    const voice = config.TTS_VOICE.trim();
+    const voice = (voice_override !== undefined && voice_override.trim() !== "" ? voice_override : config.TTS_VOICE).trim();
     const zdr = openrouter && config.TTS_ZDR;
     const hash = crypto.createHash("sha256")
       .update(JSON.stringify([prov.url, config.TTS, voice, format, zdr ? 1 : 0, cleaned]))
@@ -610,7 +610,7 @@ export namespace OpenAI {
             signal : AbortSignal.timeout(45e3),
           });
         } catch (err) {
-          throw new Error("Speech failed: " + err_redact(err_why(err), [key]), { cause: err });
+          throw new Error("TTS failed: " + err_redact(err_why(err), [key]), { cause: err });
         }
         if (!res.ok) {
           const err_bytes = await read_bytes(res.body, res.headers.get("content-length"), TTS_ERR_MAX).catch(() => null);
@@ -622,16 +622,16 @@ export namespace OpenAI {
           } catch {
             if (raw.trim() !== "") msg = raw.trim().slice(0, 200);
           }
-          throw new Error("Speech failed: " + err_redact(msg, [key]));
+          throw new Error("TTS failed: " + err_redact(msg, [key]));
         }
         const ct = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
         if (!ct.startsWith("audio/") && ct !== "application/octet-stream") {
           await res.body?.cancel().catch(() => {});
-          throw new Error("Speech failed: unexpected content-type " + (ct || "(none)"));
+          throw new Error("TTS failed: unexpected content-type " + (ct || "(none)"));
         }
         const bytes = await read_bytes(res.body, res.headers.get("content-length"), TTS_AUDIO_MAX);
         if (bytes === null) {
-          throw new Error("Speech audio exceeded maximum size.");
+          throw new Error("TTS audio exceeded maximum size.");
         }
         const copy = new Uint8Array(bytes);
         let type: string;

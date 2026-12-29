@@ -26,6 +26,7 @@ type Made = {
   tts_provider      : string;
   tts               : string;
   tts_voice         : string;
+  tts_speed         : number;
   tts_zdr           : boolean;
   compactor         : Pick;
   compactor_why     : string | null;
@@ -75,6 +76,7 @@ export const SETTINGS: Setting[] = [
   { key: "tts_provider",      def: "",                             server_only: false },
   { key: "tts",               def: "",                             server_only: false },
   { key: "tts_voice",         def: "",                             server_only: false },
+  { key: "tts_speed",         def: "1",                            server_only: false },
   { key: "tts_zdr",           def: "off",                          server_only: false },
   { key: "compactor",         def: "",                             server_only: false },
   { key: "compactor_context", def: "4",                            server_only: true },
@@ -386,6 +388,7 @@ export let   VOICE_ZDR      = MADE.voice_zdr;
 let   TTS_PROVIDER   = MADE.tts_provider;
 export let   TTS            = MADE.tts;
 export let   TTS_VOICE      = MADE.tts_voice;
+export let   TTS_SPEED      = MADE.tts_speed;
 export let   TTS_ZDR        = MADE.tts_zdr;
 export let   AFTER          = MADE.after;
 export let   HOPS           = MADE.hops;
@@ -825,6 +828,7 @@ export function config_make(file: Record<string, unknown>): Made {
     tts_provider      : config_value(file, "tts_provider").trim(),
     tts               : config_value(file, "tts").trim(),
     tts_voice         : config_value(file, "tts_voice").trim(),
+    tts_speed         : tts_speed_clamp(config_value(file, "tts_speed")),
     tts_zdr           : config_value(file, "tts_zdr") === "on",
     compactor         : comp.pick,
     compactor_why     : comp.why,
@@ -1215,11 +1219,32 @@ export function tts_max_chars_active(): number {
   return prov === null || TTS === "" ? 4000 : tts_max_chars(prov, TTS);
 }
 
-export function tts_fingerprint(): string {
+function tts_speed_clamp(raw: string): number {
+  const n = Number(raw.trim());
+  if (!Number.isFinite(n)) {
+    return 1;
+  }
+  const clamped = Math.min(2, Math.max(0.5, n));
+  return Math.round(clamped * 4) / 4;
+}
+
+export function tts_speed_parse(raw: unknown): number | null | "invalid" {
+  if (raw === null || raw === "") {
+    return null;
+  }
+  const n = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw.trim()) : Number.NaN;
+  if (!Number.isFinite(n) || n < 0.5 || n > 2 || Math.abs(Math.round(n * 4) - n * 4) > 1e-9) {
+    return "invalid";
+  }
+  return Math.round(n * 4) / 4;
+}
+
+export function tts_fingerprint(voice_override?: string): string {
   const prov = config_tts_provider();
   const ready = tts_ready();
   const fmt = prov === null || TTS === "" ? "" : tts_format(prov, TTS);
-  const raw = JSON.stringify([ready ? 1 : 0, prov?.id ?? "", prov?.url ?? "", TTS, TTS_VOICE, fmt, TTS_ZDR ? 1 : 0, tts_max_chars_active()]);
+  const voice = (voice_override !== undefined && voice_override.trim() !== "" ? voice_override : TTS_VOICE).trim();
+  const raw = JSON.stringify([ready ? 1 : 0, prov?.id ?? "", prov?.url ?? "", TTS, voice, fmt, TTS_ZDR ? 1 : 0, tts_max_chars_active()]);
   return crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
 }
 
@@ -1246,6 +1271,7 @@ export function config_reload(): void {
   TTS_PROVIDER = made.tts_provider;
   TTS = made.tts;
   TTS_VOICE = made.tts_voice;
+  TTS_SPEED = made.tts_speed;
   TTS_ZDR = made.tts_zdr;
   COMPACTOR = made.compactor;
   COMPACTOR_WHY = made.compactor_why;
