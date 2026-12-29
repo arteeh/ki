@@ -256,6 +256,29 @@ function draft_from_server(agent: string, text: string, rev: number, by?: string
 
 let LAST_TTS_PAGE_SIG: string | null = null;
 let LAST_LOG_W = 0;
+let HEADER_AGENT = "";
+
+function glide_stop(): void {
+  for (const target of [ROWS_EL, TAIL_EL, ...TAIL_EL.children]) {
+    for (const a of target.getAnimations()) {
+      if (a.id === "glide") {
+        a.cancel();
+      }
+    }
+  }
+}
+
+function header_spinner_resync(): void {
+  const header = $("header");
+  const busy = header.querySelector<HTMLElement>(".pic-wrap.busy");
+  if (busy === null) {
+    return;
+  }
+  header.classList.add("spin-reset");
+  void header.offsetWidth;
+  busy.style.setProperty("--spin-delay", ListTree.busy_phase_delay());
+  header.classList.remove("spin-reset");
+}
 
 function tts_invalidate(): void {
   Tts.tts_stop();
@@ -379,6 +402,7 @@ async function boot(): Promise<void> {
   };
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
+      header_spinner_resync();
       awake();
     } else {
       draft_flush(P.composer || v.agent);
@@ -1104,9 +1128,12 @@ function chat(): void {
     const scrollingDown = delta > 0.5;
     const dist = dist_from_bottom();
     SCROLL.y = curY;
-    if (scrollingUp && SCROLL.end && dist > 2) {
-      end_set(false);
-      SCROLL.flushDist = 250;
+    if (scrollingUp) {
+      glide_stop();
+      if (SCROLL.end && dist > 2) {
+        end_set(false);
+        SCROLL.flushDist = 250;
+      }
     }
     if (dist > 2 && SCROLL.end) {
       end_set(false);
@@ -1163,6 +1190,7 @@ function chat(): void {
     if (details.classList.contains("mem") && sum.dataset.act !== undefined) {
       ev.preventDefault();
       ev.stopPropagation();
+      glide_stop();
       const action = JSON.parse(sum.dataset.act) as View.Act;
       const opening = action.$ === "Open";
       if (opening) {
@@ -1181,6 +1209,7 @@ function chat(): void {
     }
     if (details.classList.contains("more")) {
       ev.preventDefault();
+      glide_stop();
       const opening = !details.open;
       if (opening) {
         end_set(false);
@@ -1197,6 +1226,7 @@ function chat(): void {
     }
     if (details.classList.contains("line")) {
       ev.preventDefault();
+      glide_stop();
       const opening = !details.open;
       const of = details.dataset.of ?? null;
       if (opening) {
@@ -2077,6 +2107,9 @@ function resized(): void {
   const at = SCROLL.at;
   const turned = innerWidth !== SCROLL.wide;
   SCROLL.wide = innerWidth;
+  if (turned) {
+    glide_stop();
+  }
   if (!turned || at === null || !at.el.isConnected || SCROLL.end || LOG.hidden) {
     return;
   }
@@ -2736,7 +2769,7 @@ function key_of(open: string, own = true): string {
 // message, else the next of its kind with no message yet, spares too (a row
 // moving from the live tail into the chat), and only what changed in it
 // changes, so a selection in it holds (#192)
-function markup(el: Element, htmls: string[], spares: Element[] | null = null): void {
+function markup(el: Element, htmls: string[], spares: Element[] | null = null): Element[] {
   const had = new Map<string | undefined, Element[]>();
   for (const child of el.children) {
     const html = MARKUP.get(child);
@@ -2771,8 +2804,9 @@ function markup(el: Element, htmls: string[], spares: Element[] | null = null): 
   for (const child of left.filter((x) => spares === null || free.includes(x))) {
     child.remove();
   }
+  const created = kids.filter((k) => !k.isConnected);
   // a tool row the user opened stays open when it is made anew (#121)
-  for (const kid of kids.filter((k) => !k.isConnected && OPENED.size > 0)) {
+  for (const kid of created.filter(() => OPENED.size > 0)) {
     for (const d of [kid, ...kid.querySelectorAll("details.line[data-of]")]) {
       if (d instanceof HTMLDetailsElement && d.dataset.of !== undefined && OPENED.has(d.dataset.of)) {
         d.open = true;
@@ -2808,6 +2842,7 @@ function markup(el: Element, htmls: string[], spares: Element[] | null = null): 
       put(el, kid, at);
     }
   }
+  return created;
 }
 
 // an element put in place; moved, a selection or focus in it is too
@@ -3083,23 +3118,25 @@ function paint_now(): void {
   mine_show();
 }
 
-function render_log_dom(shown: string, redraw_rows: boolean): void {
+function render_log_dom(shown: string, redraw_rows: boolean): { rows_created: Element[]; tail_created: Element[] } {
   const spares = P.drawn === shown ? [...TAIL_EL.children] : null;
   let body_sig = HELD.body_sig;
+  let rows_created: Element[] = [];
   if (redraw_rows) {
     const body_html = View.view_body(v).map(Html.row_html);
     body_sig = body_html.join("\0");
-    markup(ROWS_EL, body_html, spares);
+    rows_created = markup(ROWS_EL, body_html, spares);
     Box.box_sizes(ROWS_EL);
     P.rows = false;
     P.drawn = shown;
   }
   const tail_html = View.view_tail(v).map(Html.row_html);
-  markup(TAIL_EL, tail_html, spares === null ? null : []);
+  const tail_created = markup(TAIL_EL, tail_html, spares === null ? null : []);
   Box.box_sizes(TAIL_EL);
   HELD.body_sig = body_sig;
   HELD.sig = body_sig + "\x01" + tail_html.join("\0");
   tts_rebind();
+  return { rows_created, tail_created };
 }
 
 function flush_in_place(): void {
@@ -3143,6 +3180,7 @@ function flush_in_place(): void {
 function jump_to_live(): void {
   clearTimeout(SCROLL.settle);
   SCROLL.settle = 0;
+  glide_stop();
   HELD.pending = false;
   const redraw_rows = HELD.rows || P.rows || P.drawn !== shown_key();
   HELD.rows = false;
@@ -3158,6 +3196,7 @@ function jump_to_live(): void {
 
 function paint(force_flush = false): void {
   if ($("#log").hidden) {
+    glide_stop();
     P.frame = 0;
     SCROLL.stick = true;
     bars();
@@ -3196,6 +3235,9 @@ function paint(force_flush = false): void {
   }
 
   const switching = shown !== P.shown || P.drawn !== shown;
+  if (switching || force_flush || RENEW.back !== null || SCROLL.jump) {
+    glide_stop();
+  }
   if (switching) {
     clearTimeout(SCROLL.settle);
     SCROLL.settle = 0;
@@ -3203,10 +3245,17 @@ function paint(force_flush = false): void {
     HELD.rows = false;
     SCROLL.flushDist = 250;
   }
+  const animate_live = same_live && v.on === v.agent && !force_flush && RENEW.back === null && !SCROLL.jump;
+  const want_glide = animate_live && follow && !STILL.matches;
+  const old_rows = animate_live ? new Set<Element>(ROWS_EL.children) : null;
+  const ref = want_glide ? (ROWS_EL.lastElementChild ?? TAIL_EL.firstElementChild) : null;
+  const ref_top = ref?.getBoundingClientRect().top ?? 0;
+  const tail_tops = want_glide ? new Map<Element, number>([...TAIL_EL.children].map((c) => [c, c.getBoundingClientRect().top])) : null;
+
   const redraw_rows = P.rows || HELD.rows || P.drawn !== shown;
   HELD.pending = false;
   HELD.rows = false;
-  render_log_dom(shown, redraw_rows);
+  const { rows_created, tail_created } = render_log_dom(shown, redraw_rows);
 
   try {
     const back = RENEW.back === null ? null : document.querySelector<HTMLElement>(`#log [data-a="${RENEW.back.a}"]`);
@@ -3233,7 +3282,52 @@ function paint(force_flush = false): void {
     }
     if (follow) {
       follow_snap();
-      return;
+    }
+    if (animate_live) {
+      const fade_opts: KeyframeAnimationOptions = { duration: STILL.matches ? 120 : 320, easing: "ease-out", id: "fade" };
+      if (rows_created.length > 0 && old_rows !== null) {
+        const kids = [...ROWS_EL.children];
+        let last_old = -1;
+        for (let i = kids.length - 1; i >= 0; i--) {
+          if (old_rows.has(kids[i])) {
+            last_old = i;
+            break;
+          }
+        }
+        const created_set = new Set(rows_created);
+        for (let i = last_old + 1; i < kids.length; i++) {
+          if (created_set.has(kids[i])) {
+            kids[i].animate({ opacity: [0, 1] }, fade_opts);
+          }
+        }
+      }
+      for (const el of tail_created) {
+        el.animate({ opacity: [0, 1] }, fade_opts);
+      }
+    }
+    if (want_glide && ref !== null && ref.isConnected) {
+      let up = ref_top - ref.getBoundingClientRect().top;
+      if (Math.abs(up) >= 0.5) {
+        const cap = 0.85 * LOG.clientHeight;
+        up = Math.max(-cap, Math.min(cap, up));
+        const counters: Array<[Element, number]> = [];
+        if (tail_tops !== null) {
+          for (const [child, was_top] of tail_tops) {
+            if (child.isConnected && child.parentElement === TAIL_EL) {
+              const px = was_top - child.getBoundingClientRect().top - up;
+              if (Math.abs(px) >= 0.5) {
+                counters.push([child, px]);
+              }
+            }
+          }
+        }
+        const glide_opts: KeyframeAnimationOptions = { duration: 320, easing: "cubic-bezier(0.3, 0.1, 0.1, 1)", composite: "add", id: "glide" };
+        ROWS_EL.animate([{ transform: `translateY(${up.toFixed(2)}px)` }, { transform: "translateY(0px)" }], glide_opts);
+        TAIL_EL.animate([{ transform: `translateY(${up.toFixed(2)}px)` }, { transform: "translateY(0px)" }], glide_opts);
+        for (const [child, px] of counters) {
+          child.animate([{ translate: `0px ${px.toFixed(2)}px` }, { translate: "0px 0px" }], glide_opts);
+        }
+      }
     }
   } finally {
     spot_sync();
@@ -3271,8 +3365,31 @@ function bars(): void {
   who_btn.hidden = is_temp;
   who_tmp.hidden = !is_temp;
   const who = is_temp ? who_tmp : who_btn;
+  const other = is_temp ? who_btn : who_tmp;
   find(who, ".name", HTMLElement).textContent = mate?.name ?? "";
-  markup(find(who, ".face", HTMLElement), [Html.face_html(mate?.picture ?? "")]);
+  const face = find(who, ".face", HTMLElement);
+  const other_face = find(other, ".face", HTMLElement);
+  markup(face, [Html.face_html(mate?.picture ?? "")]);
+  const is_busy = v.on === v.agent ? v.busy : (mate?.busy ?? false);
+  const agent_changed = v.agent !== HEADER_AGENT;
+  HEADER_AGENT = v.agent;
+  other_face.classList.remove("busy");
+  if (agent_changed) {
+    face.classList.add("no-fade");
+    if (is_busy) {
+      face.style.setProperty("--spin-delay", ListTree.busy_phase_delay());
+    }
+    face.classList.toggle("busy", is_busy);
+    void face.offsetWidth;
+    face.classList.remove("no-fade");
+  } else {
+    const was_busy = face.classList.contains("busy");
+    if (is_busy && !was_busy) {
+      face.style.setProperty("--spin-delay", ListTree.busy_phase_delay());
+    }
+    face.classList.toggle("busy", is_busy);
+  }
+  $("header > .sr").textContent = is_busy ? (mate?.name ? mate.name + " is working" : "Working") : "";
   const stop = View.view_stoppable(v) && Box.box_blank();
   const send = $(".send", HTMLButtonElement);
   const hidden = !View.view_offline(v);
@@ -3827,6 +3944,7 @@ function composer_switch(from: string, to: string): void {
   Box.box_set(next_draft, true);
   clearTimeout(SCROLL.settle);
   SCROLL.settle = 0;
+  glide_stop();
   HELD.pending = false;
   HELD.rows = false;
   SCROLL.flushDist = 250;

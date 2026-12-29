@@ -235,7 +235,7 @@ export type Row =
   | { $: "Sum"; id: number; ref: string; level: number | null; meta: string; text: string; full: string; rows: Row[] | null }
   | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; media?: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmds?: string[]; stub?: Stub }
   | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase; stub_ids?: number[]; failed?: true; bg?: string }
-  | { $: "Cap"; text: string; think?: true; wait?: true }
+  | { $: "Cap"; text: string; think?: true }
 
 // a tool call while it's written, then while it runs (#129)
 type Phase = "typing" | "running";
@@ -1306,7 +1306,6 @@ function view_rows(v: View, parts: Part[]): Row[][] {
 
 // a busy agent looks busy (#129): waiting for its model, writing, thinking,
 // writing a tool call, waiting for its result
-const WAITING: Row = { $: "Cap", text: "", wait: true };
 const THINKING: Row = { $: "Cap", text: "Thinking", think: true };
 
 // thinking starts with no text yet (#154): "Thinking" until its text comes,
@@ -1381,7 +1380,7 @@ export function view_tail(v: View): Row[] {
   if (v.wait === SUMMARIES) {
     return [...rows, ...(rows.length > 0 ? [] : [Cap(sums_show(v.sums, v.again))]), ...after];
   }
-  return [...rows, ...(v.busy && v.wait !== "" ? [WAITING] : []), ...after];
+  return [...rows, ...after];
 }
 
 function sums_show(sums: Sums | null, again: Again | null, now = Date.now()): string {

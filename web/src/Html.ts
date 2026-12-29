@@ -250,9 +250,6 @@ function row_make(row: View.Row): string {
       return tall || row.call !== null ? html : parts_keep(html, open + "</div>", [...blocks, ...(pics === "" ? [] : [pics])]);
     }
     case "Cap": {
-      if (row.wait === true) {
-        return `<p class="cap wait" role="status" aria-label="Working"><i></i><i></i><i></i></p>`;
-      }
       return `<p class="cap${row.think === true ? " think" : ""}">${esc(row.text)}</p>`;
     }
     case "Line": {

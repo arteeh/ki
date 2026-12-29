@@ -66,8 +66,12 @@ let pending_draw: { team: View.Mate[]; here: string | null } | null = null;
 let suppress_click_until = 0;
 let was_visible = false;
 
+export function busy_phase_delay(phase_ms = performance.now() % BUSY_PERIOD_MS): string {
+  return "-" + phase_ms.toFixed(1) + "ms";
+}
+
 function sync_spinner(el: HTMLElement, phase_ms = performance.now() % BUSY_PERIOD_MS): void {
-  el.style.setProperty("--spin-delay", "-" + phase_ms.toFixed(1) + "ms");
+  el.style.setProperty("--spin-delay", busy_phase_delay(phase_ms));
 }
 
 function sync_spinners_in(container: HTMLElement): void {
