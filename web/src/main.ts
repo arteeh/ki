@@ -1641,6 +1641,7 @@ function chat(): void {
       toast(text_of(out.error) || "Couldn't move agent.");
       return false;
     }
+    prefetch_invalidate();
     return true;
   });
   draw();
@@ -3848,12 +3849,20 @@ function bars(): void {
   HEADER_AGENT = v.agent;
   other_face.classList.remove("busy");
   if (agent_changed) {
+    const was_busy = face.classList.contains("busy");
     face.classList.add("no-fade");
-    if (is_busy) {
+    if (is_busy && was_busy) {
+      $("header").classList.add("spin-reset");
+      void face.offsetWidth;
       face.style.setProperty("--spin-delay", ListTree.busy_phase_delay());
+      $("header").classList.remove("spin-reset");
+    } else {
+      if (is_busy) {
+        face.style.setProperty("--spin-delay", ListTree.busy_phase_delay());
+      }
+      face.classList.toggle("busy", is_busy);
+      void face.offsetWidth;
     }
-    face.classList.toggle("busy", is_busy);
-    void face.offsetWidth;
     face.classList.remove("no-fade");
   } else {
     const was_busy = face.classList.contains("busy");
@@ -3862,7 +3871,11 @@ function bars(): void {
     }
     face.classList.toggle("busy", is_busy);
   }
-  $("header > .sr").textContent = is_busy ? (mate?.name ? mate.name + " is working" : "Working") : "";
+  const sr = $("header > .sr");
+  const sr_text = is_busy ? (mate?.name ? mate.name + " is working" : "Working") : "";
+  if (sr.textContent !== sr_text) {
+    sr.textContent = sr_text;
+  }
   const stop = View.view_stoppable(v) && Box.box_blank();
   const send = $(".send", HTMLButtonElement);
   const hidden = !View.view_offline(v);
@@ -4003,6 +4016,10 @@ function open_early(path: string): void {
 
 function go(path: string): void {
   const want = depth(path);
+  const target = want.at(-1) ?? "/";
+  if (NAV_PENDING_PATH !== null && target === NAV_PENDING_PATH) {
+    return;
+  }
   open_early(path);
   if (LAY !== null) {
     LAY = want;
@@ -4126,6 +4143,7 @@ function slide_done(): void {
 }
 
 let NAV_SEQ = 0;
+let NAV_PENDING_PATH: string | null = null;
 const NAV_HOLD_MS = 380;
 const PREFETCH_TTL = 4000;
 
@@ -4139,7 +4157,8 @@ type SettingsBundle = {
 };
 
 type AgentBundle = {
-  agents   : { agents: Html.Agent[] } | 401 | null;
+  unauth   : boolean;
+  agents   : { agents: Html.Agent[] } | null;
   settings : Page | null;
 };
 
@@ -4173,7 +4192,8 @@ async function load_settings_bundle(): Promise<SettingsBundle> {
   const send_res = send_r.status === "fulfilled" ? send_r.value : null;
   const peer_res = peer_r.status === "fulfilled" ? peer_r.value : null;
   const ag_res = ag_r.status === "fulfilled" ? ag_r.value : null;
-  const unauth = set_res?.status === 401 || send_res?.status === 401 || peer_res?.status === 401 || ag_res?.status === 401;
+  const bell_val = bell_r.status === "fulfilled" ? bell_r.value : null;
+  const unauth = set_res?.status === 401 || send_res?.status === 401 || peer_res?.status === 401 || ag_res?.status === 401 || bell_val === 401;
   const [settings, send_data, peer_data, ag_data] = await Promise.all([
     set_res?.ok ? (set_res.json().catch(() => null) as Promise<Page | null>) : Promise.resolve(null),
     send_res?.ok ? (send_res.json().catch(() => null) as Promise<{ senders?: Sender[] } | null>) : Promise.resolve(null),
@@ -4185,7 +4205,7 @@ async function load_settings_bundle(): Promise<SettingsBundle> {
     settings,
     senders       : send_data?.senders ?? null,
     peers         : peer_data?.peers ?? null,
-    bell          : bell_r.status === "fulfilled" ? bell_r.value : null,
+    bell          : bell_val === 401 ? null : bell_val,
     loaded_agents : ag_data?.agents,
   };
 }
@@ -4193,12 +4213,16 @@ async function load_settings_bundle(): Promise<SettingsBundle> {
 async function load_agent_bundle(): Promise<AgentBundle> {
   const [ag_r, cfg_r] = await Promise.allSettled([
     agents(),
-    fetch("/api/settings", { signal: AbortSignal.timeout(PAGE_WAIT) })
-      .then((r) => (r.ok ? (r.json() as Promise<Page>) : null)),
+    fetch("/api/settings", { signal: AbortSignal.timeout(PAGE_WAIT) }),
   ]);
+  const ag_val = ag_r.status === "fulfilled" ? ag_r.value : null;
+  const cfg_res = cfg_r.status === "fulfilled" ? cfg_r.value : null;
+  const unauth = ag_val === 401 || cfg_res?.status === 401;
+  const settings = cfg_res?.ok ? ((await cfg_res.json().catch(() => null)) as Page | null) : null;
   return {
-    agents   : ag_r.status === "fulfilled" ? ag_r.value : null,
-    settings : cfg_r.status === "fulfilled" ? cfg_r.value : null,
+    unauth,
+    agents   : ag_val === 401 ? null : ag_val,
+    settings,
   };
 }
 
@@ -4303,6 +4327,7 @@ function moved(levels: number, change: (preload?: RoutePreload) => void): void {
   slide_done();
   const nav = ++NAV_SEQ;
   const prep = prepare_page(location.pathname);
+  NAV_PENDING_PATH = prep === null ? null : location.pathname;
   const finish_with = (res: { ready: true; data: SettingsBundle | AgentBundle } | { ready: false }): RoutePreload | undefined => {
     if (prep === null) return undefined;
     if (prep.kind === "settings") {
@@ -4317,6 +4342,7 @@ function moved(levels: number, change: (preload?: RoutePreload) => void): void {
     }
     void wait_bounded(prep.promise, NAV_HOLD_MS).then((res) => {
       if (nav !== NAV_SEQ) return;
+      NAV_PENDING_PATH = null;
       change(finish_with(res));
     });
     return;
@@ -4329,6 +4355,7 @@ function moved(levels: number, change: (preload?: RoutePreload) => void): void {
     }
     void wait_bounded(prep.promise, NAV_HOLD_MS).then((res) => {
       if (nav !== NAV_SEQ) return;
+      NAV_PENDING_PATH = null;
       change(finish_with(res));
       run_mobile_slide(levels);
     });
@@ -4341,6 +4368,7 @@ function moved(levels: number, change: (preload?: RoutePreload) => void): void {
     }
     void wait_bounded(prep.promise, NAV_HOLD_MS).then((res) => {
       if (nav !== NAV_SEQ) return;
+      NAV_PENDING_PATH = null;
       change(finish_with(res));
     });
     return;
@@ -4359,6 +4387,9 @@ function moved(levels: number, change: (preload?: RoutePreload) => void): void {
     }
     done = true;
     clearTimeout(fallback);
+    if (nav === NAV_SEQ) {
+      NAV_PENDING_PATH = null;
+    }
     if (HOLD_ID === gen) {
       HOLD_ID = 0;
       if (redraw) {
@@ -4541,6 +4572,7 @@ function temp_edit_leave(id: string): boolean {
 }
 
 function route(preload?: RoutePreload): void {
+  NAV_PENDING_PATH = null;
   if (preload === undefined) {
     NAV_SEQ++;
   }
@@ -4899,20 +4931,21 @@ function snap_speed(raw: string | number | undefined): number {
 // new agent (id null) or an agent's settings
 async function agent_page(id: string | null, pending_bundle?: Promise<AgentBundle>, show_loading = false): Promise<void> {
   const seq = ++PAGE_SEQ;
+  const want_path = id === null ? "/new" : "/a/" + id + "/edit";
   const el = $("#account");
   let slow_timer = 0;
   if (show_loading) {
     el.innerHTML = `<p class="sub">Loading…</p>`;
   } else {
     slow_timer = window.setTimeout(() => {
-      if (seq === PAGE_SEQ && FORM.test(location.pathname) && el.childElementCount === 0) {
+      if (seq === PAGE_SEQ && location.pathname === want_path && el.childElementCount === 0) {
         el.innerHTML = `<p class="sub">Loading…</p>`;
       }
     }, NAV_HOLD_MS);
   }
   const bundle = await (pending_bundle ?? load_agent_bundle());
   clearTimeout(slow_timer);
-  if (seq !== PAGE_SEQ || !FORM.test(location.pathname)) {
+  if (seq !== PAGE_SEQ || location.pathname !== want_path) {
     return;
   }
   agent_page_commit(id, bundle, seq);
@@ -4920,12 +4953,12 @@ async function agent_page(id: string | null, pending_bundle?: Promise<AgentBundl
 
 function agent_page_commit(id: string | null, bundle: AgentBundle, seq: number): void {
   const el = $("#account");
-  const all = bundle.agents;
-  const cfg_page = bundle.settings;
-  if (all === 401) {
+  if (bundle.unauth) {
     signed_out();
     return;
   }
+  const all = bundle.agents;
+  const cfg_page = bundle.settings;
   const a = id === null ? null : all?.agents.find((x) => x.id === id) ?? null;
   if (all === null || (id !== null && a === null)) {
     $("header .title").textContent = "";
@@ -5087,8 +5120,14 @@ function agent_page_commit(id: string | null, bundle: AgentBundle, seq: number):
     }
     const msg = "Archive " + a.name + "? It leaves the chat list and the team. A running turn and its jobs finish; its timers pause. You can restore it in Settings.";
     if (confirm(msg)) {
-      prefetch_invalidate();
-      void View.post("/api/agents/" + a.id + "/archive", {}).then((out) => (out.error === undefined ? go("/") : toast(text_of(out.error))));
+      void View.post("/api/agents/" + a.id + "/archive", {}).then((out) => {
+        prefetch_invalidate();
+        if (out.error === undefined) {
+          go("/");
+        } else {
+          toast(text_of(out.error));
+        }
+      });
     }
   });
   el.replaceChildren(...stage.childNodes);
@@ -5179,9 +5218,11 @@ function agent_save(form: HTMLFormElement, a: Html.Agent | null, seq: number, pe
 }
 
 async function agent_save_now(job: AgentSave): Promise<void> {
-  prefetch_invalidate();
   RENEW.saving++;
-  const out = await View.post("/api/agents" + (job.id === null ? "" : "/" + job.id), job.body).finally(() => RENEW.saving--);
+  const out = await View.post("/api/agents" + (job.id === null ? "" : "/" + job.id), job.body).finally(() => {
+    RENEW.saving--;
+    prefetch_invalidate();
+  });
   job.pending.n = Math.max(0, job.pending.n - 1);
   const still = job.seq === PAGE_SEQ && job.form.isConnected && (job.id === null ? location.pathname === "/new" : FORM.exec(location.pathname)?.[2] === job.id);
   if (out.error !== undefined) {
@@ -5234,8 +5275,8 @@ function archived_draw(root: ParentNode = $("#account")): void {
       return;
     }
     if (b.classList.contains("restore")) {
-      prefetch_invalidate();
       const out = await View.post("/api/agents/" + m.id + "/restore", {});
+      prefetch_invalidate();
       toast(out.error === undefined ? m.name + " is back in the chat list." : text_of(out.error));
       return;
     }
@@ -5244,8 +5285,8 @@ function archived_draw(root: ParentNode = $("#account")): void {
     if (!confirm("Delete " + m.name + " for good? Its memory is deleted and can't be brought back, and so are its scratch folders on the open devices." + folders)) {
       return;
     }
-    prefetch_invalidate();
     const res = await fetch("/api/agents/" + m.id, { method: "DELETE" }).catch(() => null);
+    prefetch_invalidate();
     const out = ((await res?.json().catch(() => null)) ?? { error: "Can't reach Ki." }) as { error?: string };
     toast(out.error ?? m.name + " is deleted.");
   };
@@ -5336,6 +5377,10 @@ function notify_render(root: ParentNode, bell: Bell | null, seq: number, refocus
 
 async function notify_draw(seq: number, refocus = false): Promise<void> {
   const bell = await notify_state().catch(() => null);
+  if (bell === 401) {
+    signed_out();
+    return;
+  }
   if (seq !== PAGE_SEQ || !PAGES.includes(location.pathname)) {
     return;
   }
@@ -5703,7 +5748,6 @@ function peers_mount(box: HTMLElement, initial: Peer[] | null, seq: number): voi
         const url = (form.elements.namedItem("url") as HTMLInputElement).value.trim();
         const token = (form.elements.namedItem("token") as HTMLInputElement).value.trim();
         if (existing === null) {
-          prefetch_invalidate();
           const r = await fetch("/api/peers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, url, token }) }).catch(() => null);
           if (r?.status === 401) {
             signed_out();
@@ -5711,6 +5755,7 @@ function peers_mount(box: HTMLElement, initial: Peer[] | null, seq: number): voi
           }
           const out = r === null ? null : ((await r.json().catch(() => null)) as { peer?: Peer; error?: string } | null);
           if (r?.ok && out?.peer !== undefined) {
+            prefetch_invalidate();
             if (still_here()) {
               peers = [...peers, out.peer];
             }
@@ -5719,7 +5764,6 @@ function peers_mount(box: HTMLElement, initial: Peer[] | null, seq: number): voi
           return { ok: false, error: server_error(out?.error, "Could not add server.") };
         }
         const body = token === "" ? { name, url } : { name, url, token };
-        prefetch_invalidate();
         const r = await fetch("/api/peers/" + encodeURIComponent(existing.id), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
         if (r?.status === 401) {
           signed_out();
@@ -5727,6 +5771,7 @@ function peers_mount(box: HTMLElement, initial: Peer[] | null, seq: number): voi
         }
         const out = r === null ? null : ((await r.json().catch(() => null)) as { peer?: Peer; error?: string } | null);
         if (r?.ok && out?.peer !== undefined) {
+          prefetch_invalidate();
           if (still_here()) {
             const saved = out.peer;
             peers = peers.map((x) => (x.id === existing.id ? saved : x));
@@ -5949,18 +5994,21 @@ async function signout(): Promise<void> {
   location.href = "/";
 }
 
-async function notify_state(): Promise<Bell | null> {
+async function notify_state(): Promise<Bell | 401 | null> {
   if (navigator.serviceWorker === undefined || !("PushManager" in window) || !("Notification" in window)) {
     return /iPhone|iPad/.test(navigator.userAgent) ? { state: "home", push: null } : null;
   }
   if (Notification.permission === "denied") {
     return { state: "blocked", push: null };
   }
-  return with_timeout((async (): Promise<Bell | null> => {
+  return with_timeout((async (): Promise<Bell | 401 | null> => {
     const reg = (await navigator.serviceWorker.getRegistration()) ?? (await navigator.serviceWorker.ready);
     const sub = (await reg.pushManager.getSubscription()) ?? null;
     const query = sub === null ? "" : "?endpoint=" + encodeURIComponent(sub.endpoint);
     const res = await fetch("/api/webpush" + query, { signal: AbortSignal.timeout(NOTIFY_WAIT) }).catch(() => null);
+    if (res?.status === 401) {
+      return 401;
+    }
     const out = res?.ok ? ((await res.json().catch(() => null)) as { key: string | null; on: boolean } | null) : null;
     if (out === null || out.key === null) {
       return null;
@@ -5995,6 +6043,9 @@ async function notify_sub(): Promise<PushSubscription | null> {
 async function notify_keep(): Promise<void> {
   P.kept = Date.now();
   const bell = await notify_state().catch(() => null);
+  if (bell === 401) {
+    return;
+  }
   const push = bell?.push ?? null;
   if (localStorage.getItem(NOTIFY) === "off" || (bell !== null && (push === null || Notification.permission !== "granted"))) {
     return;
@@ -6013,6 +6064,7 @@ async function notify(on: boolean, push: Push, seq: number, refocus = false): Pr
   try {
     const out = on ? await notify_on(push.reg, push.key) : await notify_off(push.reg);
     if (out.error === undefined) {
+      prefetch_invalidate();
       localStorage.setItem(NOTIFY, what);
     }
     toast(out.error === undefined ? "Notifications are " + what + "." : failed(text_of(out.error)));
@@ -6555,7 +6607,6 @@ function settings_draw(page: Page, seq: number, root: ParentNode = $("#account")
     sync(previous, skip_key);
   };
   const save = (key: string, value: string | null | ProfSave[], area?: HTMLElement) => {
-    prefetch_invalidate();
     const at = conflict;
     dirty.add(key);
     dirty_at.set(key, at);
@@ -6576,7 +6627,10 @@ function settings_draw(page: Page, seq: number, root: ParentNode = $("#account")
         body = { set: { [key]: value } };
       }
       RENEW.saving++;
-      const out = await View.post("/api/settings", { version: page.version, ...body }).finally(() => RENEW.saving--);
+      const out = await View.post("/api/settings", { version: page.version, ...body }).finally(() => {
+        RENEW.saving--;
+        prefetch_invalidate();
+      });
       if (!out.ok) {
         if (out.status === 409) {
           conflict++;
@@ -6658,7 +6712,6 @@ function settings_draw(page: Page, seq: number, root: ParentNode = $("#account")
     });
   };
   const update_api_provider = (id: string, patch: Record<string, unknown>, focus?: string) => {
-    prefetch_invalidate();
     const card = form.querySelector<HTMLElement>(`.api-block[data-provider="${CSS.escape(id)}"]`);
     const err_el = card?.querySelector(":scope > .err");
     if (err_el) err_el.textContent = "";
@@ -6668,7 +6721,10 @@ function settings_draw(page: Page, seq: number, root: ParentNode = $("#account")
         method  : "PUT",
         headers : { "content-type": "application/json" },
         body    : JSON.stringify(patch),
-      }).finally(() => RENEW.saving--);
+      }).finally(() => {
+        RENEW.saving--;
+        prefetch_invalidate();
+      });
       if (r.status === 401) {
         signed_out();
         return;
@@ -6731,6 +6787,7 @@ function settings_draw(page: Page, seq: number, root: ParentNode = $("#account")
       if (!r.ok) {
         return { ok: false, error: out.error ?? "Could not save provider." };
       }
+      prefetch_invalidate();
       saved_res = out;
       return { ok: true };
     }, () => {
@@ -7020,9 +7077,9 @@ function settings_draw(page: Page, seq: number, root: ParentNode = $("#account")
       if (!confirm("Delete provider " + (ap?.name ?? id) + "? Its API key and any profile entries using it will be removed.")) return;
       deleting_providers.add(id);
       b.disabled = true;
-      prefetch_invalidate();
       void fetch("/api/providers/" + encodeURIComponent(id), { method: "DELETE" })
         .then(async (r) => {
+          prefetch_invalidate();
           if (r.status === 401) {
             signed_out();
             return;
