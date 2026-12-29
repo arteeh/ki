@@ -274,29 +274,20 @@ body.list > :is(header, #log) { display: none; }
   0%, 33.3333%, 66.6667%, 100% { --tail: 52%; }
   16.6667%, 50%, 83.3333% { --tail: 34%; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .msg.writing > :last-child::after, .msg.tool.line.running > summary > .ic::after, .composer .bar .mic.busy::before, .play-btn::before, .pic-wrap.busy::after, .mini.busy::after, .cluster.busy-inside .more-count.busy::after { animation: none; }
-  header .pic-wrap::after { animation: none; transition: none; }
-  .chev, .mate, .drop-line { transition: none; }
-  .msg.tool.line.typing > summary > .ic::before, .msg.tool.line.typing > summary > .ic::after { animation: none; }
-  .work-fold.live > summary .wk-label { animation: none; -webkit-mask-image: none; mask-image: none; }
-  .work-fold > summary .wk-chev { transition: none; }
-}
 /* a chat the link doesn't bring now, a copy or one held over a reconnect,
    is as it was last seen: what was being written still shows so, not
    moving (#185) */
 #log.still :is(.msg.writing > :last-child, .msg.tool.line.running > summary > .ic)::after { animation: none; }
 #log.still .msg.tool.line.typing > summary > .ic::before, #log.still .msg.tool.line.typing > summary > .ic::after { animation: none; }
-#log.still .work-fold.live > summary .wk-label { animation: none; -webkit-mask-image: none; mask-image: none; }
 .msg.tool.line { padding: 0; background: none; min-width: 0; max-width: 100%; box-sizing: border-box; }
 .msg.tool.line > summary { display: flex; align-items: center; gap: 8px; min-height: 32px; max-width: 100%; box-sizing: border-box; padding: 6px 12px; line-height: 20px; overflow: hidden; border-radius: var(--tool-rad); background: var(--block); cursor: pointer; list-style: none; white-space: nowrap; }
 .msg.tool.line > summary::-webkit-details-marker { display: none; }
 @media (hover: hover) { .msg.tool.line > summary:hover { background: var(--hover); } } @media (hover: none) { .msg.tool.line > summary:active { background: var(--hover); } }
-.msg.tool.line > summary > b { flex: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.msg.tool.line .arg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg.tool.line > summary > b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.msg.tool.line .arg { flex: 1 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg.tool.line .path { direction: rtl; text-align: left; }
 .msg.tool.line .bad { flex: none; margin-left: auto; color: var(--red); font-weight: 700; }
-.msg.tool.line .on { flex: none; margin-left: auto; color: var(--soft); }
+.msg.tool.line .on { flex: 0 2 auto; min-width: 0; max-width: 38%; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
 .msg.tool.line .bad + .on { margin-left: 8px; }
 .msg.tool.line[open]:not(.closing) { border-radius: var(--tool-rad); background: var(--block); }
 .msg.tool.line[open]:not(.closing) > summary { border-radius: var(--tool-rad) var(--tool-rad) 0 0; }
@@ -503,10 +494,6 @@ body:not(.chat) footer > :not(#toast) { display: none; }
   .composer .bar .chip[data-knob=effort] .abbr { display: block; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .composer .bar .attach svg, .composer .ring, #pick .choices { transition: none; }
-  .composer .bar .mic.busy::before, .down.has-held::before { animation: none; }
-}
 .mine, .down { width: 30px; height: 26px; display: grid; place-items: center; border-radius: 7px; background: var(--block); }
 .mine { position: fixed; top: calc(var(--head) + 6px); right: max(var(--edge-pad), env(safe-area-inset-right), (100vw - var(--list, 0px) - var(--col)) / 2); }
 .down { position: absolute; bottom: calc(100% + 12px); z-index: 2; right: max(var(--edge-pad), env(safe-area-inset-right), (100cqi - var(--col)) / 2); }
@@ -731,7 +718,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 @media (hover: hover) { .msg.tool.line.agent > summary:hover { background: var(--btn-face); } }
 @media (hover: none) { .msg.tool.line.agent > summary:active { background: var(--btn-face); } }
 .msg.tool.line.agent > summary > .ic { width: 22px; height: 22px; opacity: 1; }
-.msg.tool.line.agent > summary > b { flex: none; font-weight: 600; color: var(--ink); }
+.msg.tool.line.agent > summary > b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--ink); }
 .msg.tool.line.agent > summary > .arg { color: var(--mid); }
 .msg.tool.line.agent > .full { padding: 10px 16px 12px; font: 16px/25px var(--sans); }
 
@@ -793,8 +780,8 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .work-fold > summary .wk-label { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-fold > summary .wk-label .wk-ic { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; color: var(--soft); }
 .work-fold > summary .wk-label .wk-ic svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; display: block; }
-.work-fold > summary .wk-label .wk-mono { flex: none; font: 560 12.5px/20px var(--mono); color: inherit; }
-.work-fold > summary .wk-label .wk-arg { flex: 0 1 auto; min-width: 0; font: 12.5px/20px var(--mono); color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-fold > summary .wk-label .wk-mono { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 560 12.5px/20px var(--mono); color: inherit; }
+.work-fold > summary .wk-label .wk-arg { flex: 0 4 auto; min-width: 0; font: 12.5px/20px var(--mono); color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-fold > summary .wk-label .wk-arg.path { direction: rtl; text-align: left; }
 .work-fold > summary .wk-bad { flex: none; color: var(--red); font: 700 12px/20px var(--sans); }
 .work-fold > summary .wk-chev { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; color: var(--soft); transition: transform .16s ease, color .12s; }
@@ -811,7 +798,8 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
   to   { -webkit-mask-position: -100% 0; mask-position: -100% 0; }
 }
-.work-fold > .wk-clip { min-width: 0; max-width: 100%; box-sizing: border-box; }
+#log.still .work-fold.live > summary .wk-label { animation: none; -webkit-mask-image: none; mask-image: none; }
+.work-fold > .wk-clip { display: flow-root; min-width: 0; max-width: 100%; box-sizing: border-box; }
 .work-fold .wk-body {
   margin: 4px 0 4px 5px;
   padding: 4px 0 4px 12px;
@@ -972,9 +960,6 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   #log .tts-ctrls:is([data-state="loading"], [data-state="playing"][data-loading="true"]) .play-btn::before { width: 14px; height: 14px; }
   #log .restart-btn svg { width: 14px; height: 14px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .play-btn, .restart-btn, .play-btn svg.prog, .play-btn svg.prog path { transition: none; }
-}
 
 /* a code block's Copy, always shown, in a margin of its own (#211) */
 .copy { position: absolute; top: 7px; right: 7px; z-index: 1; display: grid; place-items: center; width: 26px; height: 26px; color: var(--mid); background: var(--paper); border-radius: 6px; user-select: none; }
@@ -1051,7 +1036,6 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 #viewer .prev { left: max(8px, env(safe-area-inset-left)); }
 #viewer .next { right: max(8px, env(safe-area-inset-right)); }
 @media (hover: none) { #viewer :is(.prev, .next) { display: none; } }
-@media (prefers-reduced-motion: reduce) { #viewer.ease .stage img { transition: none; } }
 
 #account { width: min(800px, 100% - 40px); margin: 0 auto; padding: 20px 0 64px; font-size: 14.5px; }
 
@@ -1096,7 +1080,6 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .switch:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .switch:disabled { opacity: .4; cursor: default; }
 @media (pointer: coarse) { .switch::before { content: ""; position: absolute; inset: -10px -6px; } }
-@media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
 .prompt.bad .why { color: var(--red); }
 
 #veil { position: fixed; inset: 0; z-index: 4; background: var(--paper); pointer-events: none; }
@@ -1318,9 +1301,30 @@ body.tree { height: 100dvh; } html:has(> body.tree) { overscroll-behavior-y: con
 #tree .s.one { cursor: pointer; } #tree .s.line h4 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } #tree .s.thin h4 { visibility: hidden; }
 #tree .s.one pre { -webkit-mask-image: linear-gradient(#000 calc(100% - 2.4em), transparent 90%); mask-image: linear-gradient(#000 calc(100% - 2.4em), transparent 90%); }
 #tree .bracket.drag { scroll-snap-type: none; user-select: none; cursor: grabbing; }
-@media (prefers-reduced-motion: reduce) { #tree .s.ease { transition: none; } }
 @media (width < 640px) { #tree section { --pad: 14px; } #tree .top { padding: 16px 14px 0; } }
 body.account header :is(.who, .brain, .timers, .imping) { display: none !important; }
 ::view-transition-group(root) { animation-duration: 150ms; animation-timing-function: ease-out; }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 150ms; animation-timing-function: ease-out; }
-@media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  .msg.writing > :last-child::after,
+  .msg.tool.line.running > summary > .ic::after,
+  .msg.tool.line.typing > summary > .ic::before,
+  .msg.tool.line.typing > summary > .ic::after,
+  .composer .bar .mic.busy::before,
+  .tts-ctrls:is([data-state="loading"], [data-state="playing"][data-loading="true"]) .play-btn::before,
+  .pic-wrap.busy::after,
+  header .pic-wrap::after,
+  .mini.busy::after,
+  .cluster.busy-inside .more-count.busy::after,
+  .down.has-held::before { animation: none; }
+  .work-fold.live > summary .wk-label { animation: none; -webkit-mask-image: none; mask-image: none; }
+  header .pic-wrap::after,
+  .chev, .mate, .drop-line,
+  .work-fold > summary .wk-chev,
+  .composer .bar .attach svg, .composer .ring, #pick .choices,
+  .play-btn, .restart-btn, .play-btn svg.prog, .play-btn svg.prog path,
+  #viewer.ease .stage img,
+  .switch, .switch::after,
+  #tree .s.ease { transition: none; }
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+}

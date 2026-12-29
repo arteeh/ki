@@ -2593,7 +2593,7 @@ export namespace Agy {
     }
   }
   // the reasoning since the last reply or tool call, logged so it stays in
-  // the chat once thinking finishes (only when Show thinking is on, #206)
+  // the chat once thinking finishes (#206, #382)
   export function flush_mind(t: Turn): void {
     const text = t.mind.trim();
     t.mind = "";
@@ -2655,9 +2655,8 @@ export namespace Agy {
     t.pending_used = null;
   }
 
-  // what a session update shows: replies and thoughts as they stream (the
-  // thoughts' text only with Show thinking on: agy sends them all the same,
-  // its only sign that it thinks, #206), searches and Ki's tool calls
+  // what a session update shows: replies and thoughts as they stream (#206,
+  // #382), searches and Ki's tool calls
   export function update(t: Turn, m: Msg): void {
     const u = get(m.params, "update");
     const content = get(u, "content");

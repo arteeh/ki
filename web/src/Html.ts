@@ -22,29 +22,35 @@ export const CHECK  = `<svg viewBox="0 0 16 16" width="15" height="15"><path d="
 const REMOVE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>`;
 const CHEV = `<svg class="wk-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
 const BRAIN_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.5a3 3 0 0 0-5.4-1.8A3 3 0 0 0 4.2 8 3 3 0 0 0 4 13a3 3 0 0 0 3 4.6A3 3 0 0 0 12 19.5zM12 5.5a3 3 0 0 1 5.4-1.8A3 3 0 0 1 19.8 8a3 3 0 0 1 .2 5 3 3 0 0 1-3 4.6 3 3 0 0 1-5 1.9M12 5.5v14M8.5 10.5a2.5 2.5 0 0 0 3.5 0M15.5 13.5a2.5 2.5 0 0 0-3.5 0"/></svg>`;
+const MEDIA_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.5"/><path d="M20.5 16l-5-5-6 6.5"/></svg>`;
+const MESSAGE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4.5h11a3 3 0 0 1 3 3v6.5a3 3 0 0 1-3 3H11.5L7 20.5V17h-.5a3 3 0 0 1-3-3V7.5a3 3 0 0 1 3-3z"/></svg>`;
+const AGENT_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/><path d="M12 10v3m0 0l-4 2.5m4-2.5l4 2.5"/></svg>`;
+const CLOCK_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/></svg>`;
+const STOP_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+const FILE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v13h-12z"/><path d="M14.5 3.5v4h4M9.5 12.5h5M9.5 16h3.5"/></svg>`;
 const TOOL_SVGS: Record<string, string> = {
   shell         : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg>`,
-  view_media    : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.5"/><path d="M20.5 16l-5-5-6 6.5"/></svg>`,
-  view_image    : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.5"/><path d="M20.5 16l-5-5-6 6.5"/></svg>`,
-  view_video    : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.5"/><path d="M20.5 16l-5-5-6 6.5"/></svg>`,
+  view_media    : MEDIA_SVG,
+  view_image    : MEDIA_SVG,
+  view_video    : MEDIA_SVG,
   search_memory : BRAIN_SVG,
   zoom          : BRAIN_SVG,
-  message       : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4.5h11a3 3 0 0 1 3 3v6.5a3 3 0 0 1-3 3H11.5L7 20.5V17h-.5a3 3 0 0 1-3-3V7.5a3 3 0 0 1 3-3z"/></svg>`,
-  tell          : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4.5h11a3 3 0 0 1 3 3v6.5a3 3 0 0 1-3 3H11.5L7 20.5V17h-.5a3 3 0 0 1-3-3V7.5a3 3 0 0 1 3-3z"/></svg>`,
-  agent         : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/><path d="M12 10v3m0 0l-4 2.5m4-2.5l4 2.5"/></svg>`,
-  spawn         : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/><path d="M12 10v3m0 0l-4 2.5m4-2.5l4 2.5"/></svg>`,
-  schedule      : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/></svg>`,
-  schedules     : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/></svg>`,
-  unschedule    : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/></svg>`,
-  stop_job      : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
-  stop          : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
+  message       : MESSAGE_SVG,
+  tell          : MESSAGE_SVG,
+  agent         : AGENT_SVG,
+  spawn         : AGENT_SVG,
+  schedule      : CLOCK_SVG,
+  schedules     : CLOCK_SVG,
+  unschedule    : CLOCK_SVG,
+  stop_job      : STOP_SVG,
+  stop          : STOP_SVG,
   web_search    : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5a13 13 0 0 1 0 17M12 3.5a13 13 0 0 0 0 17"/></svg>`,
   upload        : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V5m0 0l-4.5 4.5M12 5l4.5 4.5M5 19h14"/></svg>`,
   download      : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>`,
-  read          : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v13h-12z"/><path d="M14.5 3.5v4h4M9.5 12.5h5M9.5 16h3.5"/></svg>`,
-  write         : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v13h-12z"/><path d="M14.5 3.5v4h4M9.5 12.5h5M9.5 16h3.5"/></svg>`,
-  edit          : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v13h-12z"/><path d="M14.5 3.5v4h4M9.5 12.5h5M9.5 16h3.5"/></svg>`,
-  host          : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v13h-12z"/><path d="M14.5 3.5v4h4M9.5 12.5h5M9.5 16h3.5"/></svg>`,
+  read          : FILE_SVG,
+  write         : FILE_SVG,
+  edit          : FILE_SVG,
+  host          : FILE_SVG,
 };
 const TOOL_PLUG_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0V8zM12 17v4"/></svg>`;
 
@@ -56,6 +62,16 @@ const WORK_SECS = new Map<string, number>();
 
 export function work_secs_set(key: string, secs: number): void {
   WORK_SECS.set(key, secs);
+}
+
+export function work_secs_move(from: string, to: string): void {
+  const prev = WORK_SECS.get(from);
+  if (prev !== undefined) {
+    WORK_SECS.delete(from);
+    if (!WORK_SECS.has(to)) {
+      WORK_SECS.set(to, prev);
+    }
+  }
 }
 
 function fmt_dur(secs: number): string {
@@ -362,7 +378,7 @@ function work_html(row: Extract<View.Row, { $: "Work" }>): string {
       label_sig = "thinking";
     }
   } else {
-    const secs = WORK_SECS.get(row.key) ?? row.secs;
+    const secs = row.secs ?? WORK_SECS.get(row.key);
     const dur = secs !== undefined && secs >= 1 ? fmt_dur(secs) : "";
     const text = row.tools > 0
       ? (dur !== "" ? "Worked for " + dur : "Worked") + " · " + row.tools + (row.tools === 1 ? " tool" : " tools")
@@ -383,8 +399,8 @@ function work_html(row: Extract<View.Row, { $: "Work" }>): string {
     })
     .join("");
   const first_id = row.rows.find((r) => (r.$ === "Msg" || r.$ === "Line") && r.id !== null);
-  const at = first_id !== undefined && (first_id.$ === "Msg" || first_id.$ === "Line") && first_id.id !== null ? ` data-a="${first_id.id}"` : "";
-  return `<details class="work-fold${row.live ? " live" : ""}" data-wk="${esc(row.key)}"${at}><summary><span class="wk-label-box"><span class="wk-label" data-lbl="${esc(label_sig)}">${label_html}</span></span>${bad}${CHEV}</summary><div class="wk-clip"><div class="wk-body">${inner}</div></div></details>`;
+  const from = first_id !== undefined && (first_id.$ === "Msg" || first_id.$ === "Line") && first_id.id !== null ? ` data-from="${first_id.id}"` : "";
+  return `<details class="work-fold${row.live ? " live" : ""}" data-wk="${esc(row.key)}"${from}><summary><span class="wk-label-box"><span class="wk-label" data-lbl="${esc(label_sig)}">${label_html}</span></span>${bad}${CHEV}</summary><div class="wk-clip"><div class="wk-body">${inner}</div></div></details>`;
 }
 
 function call_html(c: Call.Call): string {

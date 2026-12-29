@@ -1230,35 +1230,30 @@ function entry_ms(v: View, id: number | null): number {
 function work_secs(v: View, run: Row[], next: Row | undefined): number | undefined {
   let first = Number.NaN;
   let last = Number.NaN;
+  const seen_ids = new Set<number>();
+  const add = (id: number | null) => {
+    if (id === null || seen_ids.has(id)) return;
+    const t = entry_ms(v, id);
+    if (Number.isFinite(t)) {
+      seen_ids.add(id);
+      if (!Number.isFinite(first) || t < first) first = t;
+      if (!Number.isFinite(last) || t > last) last = t;
+    }
+  };
   for (const r of run) {
     if (r.$ === "Line") {
-      const t0 = entry_ms(v, r.id);
-      if (Number.isFinite(t0)) {
-        if (!Number.isFinite(first)) first = t0;
-        last = t0;
-      }
+      add(r.id);
       for (const inner of r.rows) {
-        const ti = entry_ms(v, row_id(inner));
-        if (Number.isFinite(ti)) {
-          if (!Number.isFinite(first)) first = ti;
-          last = ti;
-        }
+        add(row_id(inner));
       }
     } else if (r.$ === "Msg") {
-      const t = entry_ms(v, r.id);
-      if (Number.isFinite(t)) {
-        if (!Number.isFinite(first)) first = t;
-        last = t;
-      }
+      add(r.id);
     }
   }
   if (next !== undefined && next.$ === "Msg" && next.kind === "reply" && next.id !== null) {
-    const tr = entry_ms(v, next.id);
-    if (Number.isFinite(tr) && (!Number.isFinite(last) || tr >= last)) {
-      last = tr;
-    }
+    add(next.id);
   }
-  if (Number.isFinite(first) && Number.isFinite(last) && last - first >= 1000) {
+  if (seen_ids.size >= 2 && Number.isFinite(first) && Number.isFinite(last) && last >= first) {
     return Math.round((last - first) / 1000);
   }
   return undefined;
@@ -1284,24 +1279,45 @@ function make_work(v: View, key: string, run: Row[], live: boolean, next?: Row):
   return { $: "Work", key, rows: run, live, active, tools, failed, ...(secs === undefined ? {} : { secs }) };
 }
 
-function group_work(v: View, rows: Row[], prefix = ""): Row[] {
-  const out: Row[] = [];
+function work_key_maker(agent: string, prefix = ""): (last_non_work_id: number) => string {
   const seen = new Map<string, number>();
-  let last_non_work_id = 0;
+  const scope = agent === "" ? "" : agent + ":";
+  return (last_non_work_id: number) => {
+    const base = scope + prefix + "w-" + last_non_work_id;
+    const ord = seen.get(base) ?? 0;
+    seen.set(base, ord + 1);
+    return ord === 0 ? base : base + "-" + ord;
+  };
+}
+
+function has_active_live(run: Row[]): boolean {
+  return run.some((r) => (r.$ === "Line" && (r.phase === "running" || r.phase === "typing")) || (r.$ === "Msg" && r.kind === "mind"));
+}
+
+function group_work_rows(
+  v: View,
+  rows: Row[],
+  next_key: (last_non_work_id: number) => string,
+  state: { last_non_work_id: number },
+  tail_live = false,
+): Row[] {
+  const out: Row[] = [];
   let i = 0;
   while (i < rows.length) {
     const r = rows[i];
     if (r.$ === "Sum" && r.rows !== null) {
-      const grouped = group_work(v, r.rows, r.ref + ":");
+      const grouped = group_work_rows(v, r.rows, work_key_maker(v.agent, r.ref + ":"), { last_non_work_id: 0 }, false);
       out.push({ ...r, rows: grouped });
-      last_non_work_id = r.id;
+      state.last_non_work_id = r.id;
       i++;
       continue;
     }
     if (!is_work_row(r)) {
       out.push(r);
       const id = row_id(r);
-      if (id !== null) last_non_work_id = id;
+      if (id !== null) {
+        state.last_non_work_id = id;
+      }
       i++;
       continue;
     }
@@ -1309,11 +1325,9 @@ function group_work(v: View, rows: Row[], prefix = ""): Row[] {
     while (j < rows.length && is_work_row(rows[j])) {
       j++;
     }
-    const base = prefix + "w-" + last_non_work_id;
-    const ord = seen.get(base) ?? 0;
-    seen.set(base, ord + 1);
-    const key = ord === 0 ? base : base + "-" + ord;
-    out.push(make_work(v, key, rows.slice(i, j), false, rows[j]));
+    const run = rows.slice(i, j);
+    const live = tail_live && j === rows.length && v.limit === null && ((v.busy && v.wait !== SUMMARIES) || has_active_live(run));
+    out.push(make_work(v, next_key(state.last_non_work_id), run, live, rows[j]));
     i = j;
   }
   return out;
@@ -1325,29 +1339,22 @@ function raw_body_rows(v: View): Row[] {
   return backgrounded(v.busy ? running(rows, v.turn) : rows, v.bg);
 }
 
-function split_trailing_work(rows: Row[]): { before: Row[]; trailing: Row[]; prev_id: number } {
+function split_trailing_idx(rows: Row[]): number {
   let k = rows.length;
   while (k > 0 && is_work_row(rows[k - 1])) {
     k--;
   }
-  let prev_id = 0;
-  for (let i = k - 1; i >= 0; i--) {
-    const id = row_id(rows[i]);
-    if (id !== null) {
-      prev_id = id;
-      break;
-    }
-  }
-  return { before: rows.slice(0, k), trailing: rows.slice(k), prev_id };
+  return k;
 }
 
 export function view_body(v: View): Row[] {
   const raw = raw_body_rows(v);
+  const next_key = work_key_maker(v.agent);
+  const state = { last_non_work_id: 0 };
   if (v.busy || v.live.length > 0) {
-    const { before } = split_trailing_work(raw);
-    return group_work(v, before);
+    return group_work_rows(v, raw.slice(0, split_trailing_idx(raw)), next_key, state, false);
   }
-  return group_work(v, raw);
+  return group_work_rows(v, raw, next_key, state, false);
 }
 
 // each tool call and its result are one line that opens in place (#121);
@@ -1494,7 +1501,10 @@ function backgrounded(rows: Row[], bg: BgJob[]): Row[] {
 // once while they wait, so each is parsed and drawn once, not at each paint
 let WAITS = new Map<string, Row[]>();
 
-export function view_tail(v: View): Row[] {
+export function view_snapshot(v: View): { body: Row[]; tail: Row[] } {
+  const raw = raw_body_rows(v);
+  const next_key = work_key_maker(v.agent);
+  const state = { last_non_work_id: 0 };
   const was = WAITS;
   WAITS = new Map();
   const waits = (kind: Kind, text: string, sent: boolean, from?: string) => {
@@ -1503,24 +1513,31 @@ export function view_tail(v: View): Row[] {
     WAITS.set(key, rows);
     return rows;
   };
-  const live_all = live_rows(v.live, v.busy && v.wait === "");
+  let body: Row[];
   let rows: Row[];
   if (v.busy || v.live.length > 0) {
-    const { trailing, prev_id } = split_trailing_work(raw_body_rows(v));
+    const k = split_trailing_idx(raw);
+    const before = raw.slice(0, k);
+    const trailing = raw.slice(k);
+    body = group_work_rows(v, before, next_key, state, false);
+    const live_all = live_rows(v.live, v.busy && v.wait === "");
     let lead = 0;
     while (lead < live_all.length && is_work_row(live_all[lead])) {
       lead++;
     }
     const merged = [...trailing, ...live_all.slice(0, lead)];
     const rest = live_all.slice(lead);
+    const tail_key = work_key_maker(v.agent, "tail:");
+    const tail_state = { last_non_work_id: state.last_non_work_id };
     if (merged.length > 0) {
-      const live = rest.length === 0 && v.limit === null && ((v.busy && v.wait === "") || lead > 0);
-      const work = make_work(v, "w-" + prev_id, merged, live, rest[0]);
-      rows = [work, ...group_work(v, rest, "tail:")];
+      const live = rest.length === 0 && v.limit === null && ((v.busy && v.wait !== SUMMARIES) || lead > 0);
+      const work = make_work(v, next_key(state.last_non_work_id), merged, live, rest[0]);
+      rows = [work, ...group_work_rows(v, rest, tail_key, tail_state, true)];
     } else {
-      rows = group_work(v, rest, "tail:");
+      rows = group_work_rows(v, rest, tail_key, tail_state, true);
     }
   } else {
+    body = group_work_rows(v, raw, next_key, state, false);
     rows = [];
   }
   const load = v.importing !== null ? [Cap(progress_show(v.importing))] : [];
@@ -1528,13 +1545,15 @@ export function view_tail(v: View): Row[] {
   const kept = said.length > 0 ? [...said, Cap(UNSENT)] : [];
   const queued = v.queue.flatMap((q) => waits(q.kind, q.text, true, q.from));
   const after = [...queued, ...kept, ...load];
+  let tail: Row[];
   if (v.limit !== null) {
-    return [...rows, ...limit_rows(v.limit), ...after];
+    tail = [...rows, ...limit_rows(v.limit), ...after];
+  } else if (v.wait === SUMMARIES) {
+    tail = [...rows, ...(rows.length > 0 ? [] : [Cap(sums_show(v.sums, v.again))]), ...after];
+  } else {
+    tail = [...rows, ...after];
   }
-  if (v.wait === SUMMARIES) {
-    return [...rows, ...(rows.length > 0 ? [] : [Cap(sums_show(v.sums, v.again))]), ...after];
-  }
-  return [...rows, ...after];
+  return { body, tail };
 }
 
 function sums_show(sums: Sums | null, again: Again | null, now = Date.now()): string {

@@ -72,8 +72,6 @@ export type Ask = Pick & {
   who?      : string;
   chat?     : string;
   warm?     : Warm;
-  // ask for the model's reasoning text, to show it (Show thinking as the
-  // run starts); else the model reasons all the same, its text left out
 };
 
 export type Picked = { sig: string; k: number };
