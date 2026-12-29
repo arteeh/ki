@@ -24,18 +24,7 @@ type Read = { sessions: Import.Session[]; moved: number };
 type Push = { reg: ServiceWorkerRegistration; key: string };
 type Bell = { state: Html.Notify; push: Push | null };
 
-type Away = { a: number | null; top: number; y: number; h: number; end: boolean; chat: string };
-type Pin = {
-  kind    : "details" | "mem" | "more";
-  el      : HTMLElement;
-  of      : string | null;
-  ref     : string | null;
-  row_a   : string | null;
-  fold_a  : string | null;
-  msg_a   : string | null;
-  top     : number;
-  opening : boolean;
-};
+type Away = { a: number | null; top: number; y: number; end: boolean; chat: string };
 type Back = { at: { a: number; top: number } | null; y: number | null; away: Away | null; caret: [number, number]; focus: boolean };
 
 const DESK = matchMedia("(hover: hover)");
@@ -111,9 +100,9 @@ const TREE = "/tree";
 const v = View.view_new(AGENT.exec(location.pathname)?.[1] ?? (location.pathname === TREE ? new URLSearchParams(location.search).get("a") : null) ?? localStorage.getItem(LAST) ?? FIRST);
 
 const LOG = $("#log");
-const FLOW_EL = $("#log > .flow");
 const ROWS_EL = $("#log .rows");
 const TAIL_EL = $("#log .tail");
+const PIN_END = $("#log > .pin-end");
 
 const COMP = $(".composer", HTMLFormElement);
 const BAR = $(".composer .bar", HTMLElement);
@@ -265,7 +254,6 @@ function draft_from_server(agent: string, text: string, rev: number, by?: string
   draft_apply_box(agent, text, caret);
 }
 
-const NATIVE_ANCHOR = CSS.supports("overflow-anchor", "auto");
 let LAST_TTS_PAGE_SIG: string | null = null;
 let LAST_LOG_W = 0;
 
@@ -275,17 +263,22 @@ function tts_invalidate(): void {
 }
 
 const SCROLL = {
-  end   : true,
-  stick : true,
-  jump  : false,
-  y     : 0,
-  pad   : 0,
-  pin   : null as Pin | null,
-  away  : null as Away | null,
-  at    : null as Spot | null,
-  wide  : innerWidth,
-  rows_h: 0,
-  tail_h: 0,
+  end       : true,
+  stick     : true,
+  jump      : false,
+  y         : 0,
+  flushDist : 250,
+  settle    : 0,
+  away      : null as Away | null,
+  at        : null as Spot | null,
+  wide      : innerWidth,
+};
+
+const HELD = {
+  pending  : false,
+  rows     : false,
+  body_sig : "",
+  sig      : "",
 };
 
 const RENEW = {
@@ -1065,6 +1058,9 @@ function chat(): void {
     }
     pages_fit();
     pick_place();
+    if (SCROLL.end && !LOG.hidden) {
+      follow_snap();
+    }
     draw();
   };
   addEventListener("resize", pages_fit);
@@ -1082,67 +1078,74 @@ function chat(): void {
     fit();
   });
   end_set(SCROLL.end);
+  const scroll_settle = () => {
+    clearTimeout(SCROLL.settle);
+    SCROLL.settle = 0;
+    if (LOG.hidden) {
+      return;
+    }
+    const dist = dist_from_bottom();
+    if (HELD.pending && dist <= 4) {
+      flush_in_place();
+    } else if (!HELD.pending && dist <= 2) {
+      end_set(true);
+      SCROLL.flushDist = 250;
+      SCROLL.at = null;
+    }
+    mine_show();
+  };
   LOG.onscroll = () => {
     if (LOG.hidden) {
       return;
     }
-    if (SCROLL.pin !== null) {
-      pin_apply();
-      return;
+    const curY = LOG.scrollTop;
+    const delta = curY - SCROLL.y;
+    const scrollingUp = delta < -0.5;
+    const scrollingDown = delta > 0.5;
+    const dist = dist_from_bottom();
+    SCROLL.y = curY;
+    if (scrollingUp && SCROLL.end && dist > 2) {
+      end_set(false);
+      SCROLL.flushDist = 250;
     }
-    if (!NATIVE_ANCHOR && (ROWS_EL.offsetHeight !== SCROLL.rows_h || TAIL_EL.offsetHeight !== SCROLL.tail_h)) {
-      anchor_keep();
-    }
-    const scrolled = Math.abs(LOG.scrollTop - SCROLL.y) >= 1;
-    if (at_end()) {
-      end_set(true);
-    } else if (LOG.scrollTop < SCROLL.y) {
+    if (dist > 2 && SCROLL.end) {
       end_set(false);
     }
-    SCROLL.y = LOG.scrollTop;
+    if (HELD.pending && ((scrollingDown && dist <= SCROLL.flushDist) || dist <= 4)) {
+      flush_in_place();
+    } else if (!HELD.pending && dist <= 2) {
+      end_set(true);
+      SCROLL.flushDist = 250;
+    }
     if (SCROLL.end) {
       SCROLL.at = null;
-    } else if (scrolled || SCROLL.at === null || !SCROLL.at.el.isConnected) {
+    } else if (Math.abs(delta) >= 1 || SCROLL.at === null || !SCROLL.at.el.isConnected) {
       spot_track();
     }
     mine_show();
+    clearTimeout(SCROLL.settle);
+    SCROLL.settle = window.setTimeout(scroll_settle, 120);
   };
-  // Clear expansion pin only on genuine user scroll input, never on layout-induced onscroll
-  LOG.addEventListener("wheel", pin_clear, { passive: true });
-  LOG.addEventListener("touchmove", pin_clear, { passive: true });
-  LOG.addEventListener("pointerdown", (ev) => {
-    if (ev.target === LOG) {
-      pin_clear();
-    }
-  });
-  window.addEventListener("keydown", (ev: KeyboardEvent) => {
-    if (SCROLL.pin === null || Box.box_focused()) return;
-    if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown"].includes(ev.key)
-      || (ev.key === " " && !(ev.target instanceof Element && ev.target.closest("summary, button, input, textarea, [contenteditable]") !== null))) {
-      pin_clear();
-    }
-  });
+  LOG.addEventListener("scrollend", scroll_settle);
   $(".mine").onclick = mine;
   $(".down").onclick = down;
   const keep = new ResizeObserver(() => {
     ring_fit();
-    flow_snap();
     pick_place();
     const lw = LOG.clientWidth;
     if (lw !== LAST_LOG_W) {
       LAST_LOG_W = lw;
       classify_wraps(true);
     }
-    anchor_keep();
+    if (SCROLL.end && !LOG.hidden) {
+      follow_snap();
+    }
   });
   keep.observe(LOG);
-  keep.observe(FLOW_EL);
-  keep.observe(ROWS_EL);
-  keep.observe(TAIL_EL);
   keep.observe($("footer"), { box: "border-box" });
   keep.observe(COMP, { box: "border-box" });
   keep.observe(BOX);
-  // Handle every collapsible <summary> in #log synchronously so expansion always grows strictly downwards
+  // Handle every collapsible <summary> in #log synchronously: disable .follow before opening so top-down column expands strictly downwards with 0px drift
   LOG.addEventListener("click", (ev) => {
     if (!(ev.target instanceof Element) || ev.target.closest("a, button") !== null) {
       return;
@@ -1157,62 +1160,49 @@ function chat(): void {
       ev.preventDefault();
       return;
     }
-    const parent_mem = details.parentElement?.closest<HTMLElement>("details.mem") ?? null;
     if (details.classList.contains("mem") && sum.dataset.act !== undefined) {
       ev.preventDefault();
       ev.stopPropagation();
       const action = JSON.parse(sum.dataset.act) as View.Act;
       const opening = action.$ === "Open";
-      const ref = action.$ === "Open" || action.$ === "Shut" ? action.ref : null;
-      pin_set({
-        kind    : "mem",
-        el      : sum,
-        of      : null,
-        ref,
-        row_a   : details.dataset.a ?? null,
-        fold_a  : parent_mem?.dataset.a ?? null,
-        msg_a   : null,
-        top     : sum.getBoundingClientRect().top,
-        opening,
-      });
+      if (opening) {
+        end_set(false);
+        SCROLL.flushDist = 250;
+      }
       act(action);
+      if (!opening && (!SCROLL.end || HELD.pending) && action.$ === "Shut") {
+        hydrate_mem_in_place(action.ref);
+        if (at_end() && !HELD.pending) {
+          end_set(true);
+        }
+        mine_show();
+      }
       return;
     }
     if (details.classList.contains("more")) {
       ev.preventDefault();
       const opening = !details.open;
-      const msg = details.closest<HTMLElement>(".msg");
-      const anchor_el = msg ?? sum;
-      pin_set({
-        kind    : "more",
-        el      : anchor_el,
-        of      : null,
-        ref     : null,
-        row_a   : null,
-        fold_a  : parent_mem?.dataset.a ?? null,
-        msg_a   : msg?.dataset.a ?? null,
-        top     : anchor_el.getBoundingClientRect().top,
-        opening,
-      });
+      if (opening) {
+        end_set(false);
+        SCROLL.flushDist = 250;
+      }
       details.open = opening;
-      pin_apply();
+      if (!opening && at_end() && !HELD.pending) {
+        end_set(true);
+      }
+      SCROLL.y = LOG.scrollTop;
+      spot_sync();
+      mine_show();
       return;
     }
     if (details.classList.contains("line")) {
       ev.preventDefault();
       const opening = !details.open;
       const of = details.dataset.of ?? null;
-      pin_set({
-        kind    : "details",
-        el      : sum,
-        of,
-        ref     : null,
-        row_a   : details.dataset.a ?? null,
-        fold_a  : parent_mem?.dataset.a ?? null,
-        msg_a   : null,
-        top     : sum.getBoundingClientRect().top,
-        opening,
-      });
+      if (opening) {
+        end_set(false);
+        SCROLL.flushDist = 250;
+      }
       details.open = opening;
       if (opening) {
         if (details.dataset.stub !== undefined) {
@@ -1231,7 +1221,12 @@ function chat(): void {
         }
         opened_keep();
       }
-      pin_apply();
+      if (!opening && at_end() && !HELD.pending) {
+        end_set(true);
+      }
+      SCROLL.y = LOG.scrollTop;
+      spot_sync();
+      mine_show();
     }
   }, true);
   addEventListener("resize", resized);
@@ -1501,7 +1496,11 @@ function act(a: View.Act): void {
   const agent = v.agent;
   const said = a.$ === "Send" ? a.text.trim() : "";
   if (a.$ === "Send") {
-    pin_clear();
+    clearTimeout(SCROLL.settle);
+    SCROLL.settle = 0;
+    HELD.pending = false;
+    HELD.rows = false;
+    SCROLL.flushDist = 250;
     end_set(true);
     SCROLL.jump = true;
   }
@@ -1970,167 +1969,108 @@ function spot_track(): void {
   SCROLL.at = spot(mid);
 }
 
-function pin_set(pin: Pin): void {
-  SCROLL.pin = pin;
-  LOG.classList.add("pinning");
-}
-
-function pin_clear(): void {
-  if (SCROLL.pin !== null) {
-    SCROLL.pin = null;
-    LOG.classList.remove("pinning");
-  }
-}
-
-function pin_target(pin: Pin): HTMLElement | null {
-  if (pin.el.isConnected) {
-    return pin.el;
-  }
-  const scope = pin.fold_a !== null
-    ? `#log details.mem[data-a="${CSS.escape(pin.fold_a)}"] > .full > `
-    : `#log .flow > :is(.rows, .tail) > `;
-  if (pin.kind === "mem" && pin.ref !== null) {
-    const want_act = JSON.stringify({ $: pin.opening ? "Shut" : "Open", ref: pin.ref });
-    const exact = document.querySelector<HTMLElement>(`#log details.mem > summary[data-act="${CSS.escape(want_act)}"]`);
-    if (exact !== null) {
-      pin.el = exact;
-      return exact;
-    }
-    const alt_act = JSON.stringify({ $: pin.opening ? "Open" : "Shut", ref: pin.ref });
-    const alt = document.querySelector<HTMLElement>(`#log details.mem > summary[data-act="${CSS.escape(alt_act)}"]`);
-    if (alt !== null) {
-      pin.el = alt;
-      return alt;
-    }
-  }
-  if (pin.kind === "details") {
-    if (pin.row_a !== null) {
-      const by_a = document.querySelector<HTMLElement>(`${scope}details.line[data-a="${CSS.escape(pin.row_a)}"] > summary`);
-      if (by_a !== null) {
-        pin.el = by_a;
-        return by_a;
-      }
-    }
-    if (pin.of !== null) {
-      const by_of = document.querySelector<HTMLElement>(`${scope}details.line[data-of="${CSS.escape(pin.of)}"] > summary`);
-      if (by_of !== null) {
-        pin.el = by_of;
-        return by_of;
-      }
-    }
-  }
-  if (pin.kind === "more" && pin.msg_a !== null) {
-    const live = document.querySelector<HTMLElement>(`${scope}.msg[data-a="${CSS.escape(pin.msg_a)}"]`);
-    if (live !== null) {
-      pin.el = live;
-      return live;
-    }
-  }
-  return null;
-}
-
-function pin_apply(): boolean {
-  const pin = SCROLL.pin;
-  if (pin === null || LOG.hidden) {
-    return false;
-  }
-  const target = pin_target(pin);
-  if (target === null) {
-    pin_clear();
-    return false;
-  }
-  const delta = target.getBoundingClientRect().top - pin.top;
-  if (Math.abs(delta) >= 0.25) {
-    LOG.scrollTop += delta;
-  }
-  SCROLL.y = LOG.scrollTop;
-  const bottom = at_end();
-  if (!pin.opening && bottom) {
-    pin_clear();
-    end_set(true);
-    spot_sync();
-    mine_show();
-    return true;
-  }
-  end_set(bottom);
-  spot_sync();
-  mine_show();
-  return true;
-}
-
-function anchor_keep(): void {
-  if (LOG.hidden) {
-    return;
-  }
-  if (SCROLL.pin !== null) {
-    if (pin_apply()) {
-      return;
-    }
-  }
-  const rh = ROWS_EL.offsetHeight;
-  const th = TAIL_EL.offsetHeight;
-  const grew = rh !== SCROLL.rows_h || th !== SCROLL.tail_h;
-  SCROLL.rows_h = rh;
-  SCROLL.tail_h = th;
-  if (SCROLL.end) {
-    return;
-  }
-  if (!grew || innerWidth !== SCROLL.wide) {
-    return;
-  }
-  const at = SCROLL.at;
-  if (at === null || !at.el.isConnected) {
-    SCROLL.at = spot();
-    return;
-  }
-  const rect = LOG.getBoundingClientRect();
-  const mid = rect.top + rect.height / 2;
-  const box = at.el.getBoundingClientRect();
-  if (box.height <= 0) {
-    SCROLL.at = spot(mid);
-    return;
-  }
-  const delta = NATIVE_ANCHOR ? box.top + at.offset - mid : box.top + at.offset - mid + (LOG.scrollTop - SCROLL.y);
-  if (Math.abs(delta) >= 0.5) {
-    const before = LOG.scrollTop;
-    LOG.scrollTop += delta;
-    SCROLL.y = NATIVE_ANCHOR ? LOG.scrollTop : SCROLL.y + (LOG.scrollTop - before);
-  } else if (NATIVE_ANCHOR && LOG.scrollTop !== SCROLL.y) {
-    SCROLL.y = LOG.scrollTop;
-  }
+function dist_from_bottom(): number {
+  return Math.max(0, PIN_END.getBoundingClientRect().bottom - LOG.getBoundingClientRect().bottom);
 }
 
 function end_set(on: boolean): void {
   SCROLL.end = on;
   LOG.classList.toggle("follow", on);
-  if (on && SCROLL.pin === null) {
-    flow_snap();
-  }
 }
 
-function flow_snap(): void {
-  if (LOG.hidden || !SCROLL.end || SCROLL.pin !== null) {
-    return;
-  }
-  const total = FLOW_EL.getBoundingClientRect().height;
-  if (Math.abs(total - Math.round(total)) < 1 / 128) {
-    return;
-  }
-  const raw = total - SCROLL.pad;
-  const frac = raw - Math.floor(raw);
-  const pad = frac < 1 / 128 ? 0 : Math.ceil(raw) - raw;
-  if (Math.abs(pad - SCROLL.pad) >= 1 / 128) {
-    SCROLL.pad = pad;
-    FLOW_EL.style.setProperty("--flow-pad", pad === 0 ? "0px" : pad + "px");
+function follow_snap(): void {
+  if ((LOG.scrollTop < 1 && LOG.scrollHeight > LOG.clientHeight) || dist_from_bottom() > 2) {
+    to_end();
   }
 }
 
 function spot_sync(): void {
-  SCROLL.rows_h = ROWS_EL.offsetHeight;
-  SCROLL.tail_h = TAIL_EL.offsetHeight;
   SCROLL.at = SCROLL.end || LOG.hidden ? null : spot();
 }
 
+function find_row_by_ref(rows: View.Row[], ref: string): View.Row | null {
+  for (const r of rows) {
+    if (r.$ === "Sum") {
+      if (r.ref === ref) return r;
+      if (r.rows !== null) {
+        const hit = find_row_by_ref(r.rows, ref);
+        if (hit !== null) return hit;
+      }
+    }
+  }
+  return null;
+}
+
+function find_row_by_line(rows: View.Row[], id: number | null, of: string | null): View.Row | null {
+  for (const r of rows) {
+    if (r.$ === "Line") {
+      const call = r.rows[0];
+      const r_of = call.$ === "Msg" ? (call.of ?? null) : null;
+      if ((id !== null && r.id === id) || (of !== null && r_of === of)) {
+        return r;
+      }
+    } else if (r.$ === "Sum" && r.rows !== null) {
+      const hit = find_row_by_line(r.rows, id, of);
+      if (hit !== null) return hit;
+    }
+  }
+  return null;
+}
+
+function hydrate_mem_in_place(ref: string): void {
+  const row = find_row_by_ref(View.view_body(v), ref);
+  if (row === null) return;
+  for (const s of ROWS_EL.querySelectorAll<HTMLElement>("details.mem > summary[data-act]")) {
+    try {
+      const parsed = JSON.parse(s.dataset.act ?? "") as { ref?: string };
+      if (parsed.ref === ref && s.parentElement instanceof HTMLElement) {
+        const next = morph(s.parentElement, Html.row_html(row));
+        if (next !== s.parentElement) {
+          s.parentElement.replaceWith(next);
+        }
+        Box.box_sizes(next);
+        tts_rebind();
+        SCROLL.y = LOG.scrollTop;
+        return;
+      }
+    } catch {}
+  }
+}
+
+function hydrate_stubs_in_place(): void {
+  const open_stubs = [...ROWS_EL.querySelectorAll<HTMLDetailsElement>("details.line[open][data-stub]")];
+  if (open_stubs.length === 0) return;
+  let body: View.Row[] | null = null;
+  for (const d of open_stubs) {
+    const ids = stub_ids_of(d);
+    if (ids.length === 0 || !ids.every((id) => v.whole.get(id)?.stub === undefined)) {
+      continue;
+    }
+    body ??= View.view_body(v);
+    const id = d.dataset.a !== undefined ? Number(d.dataset.a) : null;
+    const of = d.dataset.of ?? null;
+    const row = find_row_by_line(body, id, of);
+    if (row === null) continue;
+    const next = morph(d, Html.row_html(row));
+    if (next !== d) {
+      d.replaceWith(next);
+    }
+    Box.box_sizes(next);
+    SCROLL.y = LOG.scrollTop;
+  }
+}
+
+function down_sync(): void {
+  const btn = $(".down");
+  btn.hidden = SCROLL.end && !HELD.pending;
+  btn.classList.toggle("has-held", HELD.pending);
+  const label = HELD.pending ? "New messages — jump to bottom" : "Down to the end";
+  if (btn.title !== label) btn.title = label;
+  if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label", label);
+}
+
+// a narrower window wraps text into more lines; hold the reader's fractional
+// spot steady when scrolled up (#127)
 // a narrower window wraps text into more lines; hold the reader's fractional
 // spot steady when scrolled up (#127)
 function resized(): void {
@@ -2505,17 +2445,14 @@ function hear_now(msg: View.Server): void {
     }
   }
   const active = !switched && v.on === v.agent;
-  let stick = true;
-  if (active) {
-    if (msg.$ === "zoom" && SCROLL.pin?.kind === "mem" && SCROLL.pin.ref === msg.ref) {
-      stick = false;
-    } else if (msg.$ === "entry" && SCROLL.pin?.kind === "details") {
-      stick = false;
-    } else if ((msg.$ === "entry" || msg.$ === "delta") && SCROLL.pin === null) {
-      SCROLL.stick = true;
+  if (active && (!SCROLL.end || HELD.pending) && !LOG.hidden && shown_key() === P.shown && P.drawn === P.shown) {
+    if (msg.$ === "zoom") {
+      hydrate_mem_in_place(msg.ref);
+    } else if (msg.$ === "entry") {
+      hydrate_stubs_in_place();
     }
   }
-  draw(stick);
+  draw(msg.$ !== "zoom");
   clearTimeout(P.copy);
   P.copy = setTimeout(copy_keep, COPY_AFTER) as unknown as number;
 }
@@ -3146,19 +3083,88 @@ function paint_now(): void {
   mine_show();
 }
 
-function paint(): void {
+function render_log_dom(shown: string, redraw_rows: boolean): void {
+  const spares = P.drawn === shown ? [...TAIL_EL.children] : null;
+  let body_sig = HELD.body_sig;
+  if (redraw_rows) {
+    const body_html = View.view_body(v).map(Html.row_html);
+    body_sig = body_html.join("\0");
+    markup(ROWS_EL, body_html, spares);
+    Box.box_sizes(ROWS_EL);
+    P.rows = false;
+    P.drawn = shown;
+  }
+  const tail_html = View.view_tail(v).map(Html.row_html);
+  markup(TAIL_EL, tail_html, spares === null ? null : []);
+  Box.box_sizes(TAIL_EL);
+  HELD.body_sig = body_sig;
+  HELD.sig = body_sig + "\x01" + tail_html.join("\0");
+  tts_rebind();
+}
+
+function flush_in_place(): void {
+  if (LOG.hidden) {
+    return;
+  }
+  const log_top = LOG.getBoundingClientRect().top + 1;
+  let anchor_el: Element | null = null;
+  for (const child of ROWS_EL.children) {
+    if (child.getBoundingClientRect().bottom > log_top) {
+      anchor_el = child;
+      break;
+    }
+  }
+  anchor_el ??= ROWS_EL.firstElementChild ?? TAIL_EL.firstElementChild;
+  const beforeTop = anchor_el?.getBoundingClientRect().top ?? 0;
+  const shown = shown_key();
+  const redraw_rows = HELD.rows || P.rows || P.drawn !== shown;
+  render_log_dom(shown, redraw_rows);
+  if (anchor_el !== null && anchor_el.isConnected) {
+    const afterTop = anchor_el.getBoundingClientRect().top;
+    if (Math.abs(afterTop - beforeTop) >= 0.5) {
+      LOG.scrollTop += afterTop - beforeTop;
+      SCROLL.y = LOG.scrollTop;
+    }
+  }
+  HELD.pending = false;
+  HELD.rows = false;
+  P.rows = false;
+  SCROLL.flushDist = Math.max(16, Math.min(250, dist_from_bottom() - 120));
+  if (at_end() && !HELD.pending) {
+    end_set(true);
+    SCROLL.flushDist = 250;
+  } else {
+    end_set(false);
+  }
+  spot_sync();
+  mine_show();
+}
+
+function jump_to_live(): void {
+  clearTimeout(SCROLL.settle);
+  SCROLL.settle = 0;
+  HELD.pending = false;
+  const redraw_rows = HELD.rows || P.rows || P.drawn !== shown_key();
+  HELD.rows = false;
+  SCROLL.flushDist = 250;
+  if (!LOG.hidden) {
+    render_log_dom(shown_key(), redraw_rows);
+    to_end();
+  }
+  end_set(true);
+  SCROLL.at = null;
+  mine_show();
+}
+
+function paint(force_flush = false): void {
   if ($("#log").hidden) {
     P.frame = 0;
     SCROLL.stick = true;
     bars();
     return;
   }
-  if (ROWS_EL.offsetHeight !== SCROLL.rows_h || TAIL_EL.offsetHeight !== SCROLL.tail_h) {
-    anchor_keep();
-  }
-  const follow = SCROLL.stick && SCROLL.end;
-  const at = !follow && (P.rows || !NATIVE_ANCHOR) ? anchor() : null;
   const shown = shown_key();
+  const follow = SCROLL.stick && SCROLL.end && !HELD.pending;
   P.frame = 0;
   SCROLL.stick = true;
   bars();
@@ -3168,22 +3174,40 @@ function paint(): void {
   if (names_changed || dims_changed || tts_changed) {
     P.rows = true;
   }
-  const rows_redrawn = P.rows;
-  // another chat's or page's rows are no row of this one's
-  const spares = P.drawn === shown ? [...TAIL_EL.children] : null;
-  if (P.rows) {
-    markup(ROWS_EL, View.view_body(v).map(Html.row_html), spares);
-    Box.box_sizes(ROWS_EL);
-    P.rows = false;
-    P.drawn = shown_key();
-  }
-  markup(TAIL_EL, View.view_tail(v).map(Html.row_html), spares === null ? null : []);
-  Box.box_sizes(TAIL_EL);
-  tts_rebind();
   $("#log").classList.toggle("still", v.on !== v.agent);
-  flow_snap();
   models();
   pick_place();
+
+  const same_live = shown === P.shown && P.drawn === shown;
+  const paused = same_live && (!SCROLL.end || HELD.pending) && !force_flush && RENEW.back === null && !SCROLL.jump;
+  if (paused) {
+    const body_sig = P.rows ? View.view_body(v).map(Html.row_html).join("\0") : HELD.body_sig;
+    const tail_sig = View.view_tail(v).map(Html.row_html).join("\0");
+    const next_sig = body_sig + "\x01" + tail_sig;
+    if (next_sig !== HELD.sig) {
+      HELD.pending = true;
+      if (P.rows) {
+        HELD.rows = true;
+      }
+    }
+    P.rows = false;
+    mine_show();
+    return;
+  }
+
+  const switching = shown !== P.shown || P.drawn !== shown;
+  if (switching) {
+    clearTimeout(SCROLL.settle);
+    SCROLL.settle = 0;
+    HELD.pending = false;
+    HELD.rows = false;
+    SCROLL.flushDist = 250;
+  }
+  const redraw_rows = P.rows || HELD.rows || P.drawn !== shown;
+  HELD.pending = false;
+  HELD.rows = false;
+  render_log_dom(shown, redraw_rows);
+
   try {
     const back = RENEW.back === null ? null : document.querySelector<HTMLElement>(`#log [data-a="${RENEW.back.a}"]`);
     if (back !== null && RENEW.back !== null) {
@@ -3196,7 +3220,6 @@ function paint(): void {
     }
     if (shown !== P.shown) {
       P.shown = shown;
-      pin_clear();
       end_set(true);
       SCROLL.jump = false;
       to_end();
@@ -3204,52 +3227,17 @@ function paint(): void {
     }
     if (SCROLL.jump) {
       SCROLL.jump = false;
-      if (follow) {
-        to_end();
-        return;
-      }
-    }
-    if (SCROLL.pin !== null && pin_apply()) {
+      to_end();
+      end_set(true);
       return;
     }
     if (follow) {
+      follow_snap();
       return;
-    }
-    if (!rows_redrawn && !NATIVE_ANCHOR && SCROLL.at !== null && SCROLL.at.el.isConnected) {
-      const rect = LOG.getBoundingClientRect();
-      const box = SCROLL.at.el.getBoundingClientRect();
-      if (box.height > 0) {
-        const delta = box.top + SCROLL.at.offset - (rect.top + rect.height / 2);
-        if (Math.abs(delta) >= 0.5) {
-          LOG.scrollTop += delta;
-          SCROLL.y = LOG.scrollTop;
-        }
-        end_set(at_end());
-        return;
-      }
-    }
-    if (at === null) {
-      return;
-    }
-    // the row read stays put, or, gone, the fold that held it, which closed
-    const [held, top] = at.held.find(([el]) => el.isConnected) ?? [undefined, at.top];
-    const rows = [...document.querySelectorAll<HTMLElement>("#log [data-a]")];
-    const el = held ?? rows.filter((r) => Number(r.dataset.a) <= at.a).pop();
-    if (el !== undefined) {
-      const delta = el.getBoundingClientRect().top - top;
-      if (Math.abs(delta) >= 0.5) {
-        LOG.scrollTop += delta;
-        SCROLL.y = LOG.scrollTop;
-      }
-      end_set(at_end());
     }
   } finally {
-    if (rows_redrawn || SCROLL.end || SCROLL.at === null || !SCROLL.at.el.isConnected) {
-      spot_sync();
-    } else {
-      SCROLL.rows_h = ROWS_EL.offsetHeight;
-      SCROLL.tail_h = TAIL_EL.offsetHeight;
-    }
+    spot_sync();
+    mine_show();
   }
 }
 
@@ -3258,11 +3246,11 @@ function shown_key(): string {
 }
 
 function at_end(): boolean {
-  return LOG.scrollTop >= -2;
+  return dist_from_bottom() <= 2;
 }
 
 function to_end(): void {
-  LOG.scrollTop = 0;
+  LOG.scrollTop = LOG.scrollHeight;
   SCROLL.y = LOG.scrollTop;
 }
 
@@ -3364,8 +3352,8 @@ function mine(): void {
   const rows = [...document.querySelectorAll<HTMLElement>("#log .msg.user")];
   const el = rows.findLast(mine_above);
   if (el !== undefined) {
-    pin_clear();
     end_set(false);
+    SCROLL.flushDist = 250;
     el.scrollIntoView();
     SCROLL.y = LOG.scrollTop;
     spot_sync();
@@ -3376,14 +3364,11 @@ function mine(): void {
 function mine_show(): void {
   const first = document.querySelector<HTMLElement>("#log .msg.user");
   $(".mine").hidden = first === null || !mine_above(first);
-  $(".down").hidden = SCROLL.end || at_end();
+  down_sync();
 }
 
 function down(): void {
-  pin_clear();
-  to_end();
-  end_set(true);
-  mine_show();
+  jump_to_live();
 }
 
 function mine_above(el: HTMLElement): boolean {
@@ -3840,7 +3825,11 @@ function composer_switch(from: string, to: string): void {
   }
   const next_draft = DRAFT.dirty.get(to) ?? (to === v.agent && v.held === to ? v.draft : v.kept.get(to)?.draft) ?? sessionStorage.getItem(kept("draft." + to)) ?? "";
   Box.box_set(next_draft, true);
-  pin_clear();
+  clearTimeout(SCROLL.settle);
+  SCROLL.settle = 0;
+  HELD.pending = false;
+  HELD.rows = false;
+  SCROLL.flushDist = 250;
   end_set(true);
   P.rows = true;
 }
@@ -3987,7 +3976,6 @@ function route(preload?: RoutePreload): void {
       a   : at === null ? null : at.a,
       top : at === null ? 0 : at.top,
       y   : LOG.scrollTop,
-      h   : LOG.scrollHeight,
       end : SCROLL.end,
       chat: shown_key(),
     };
@@ -4056,9 +4044,12 @@ function route(preload?: RoutePreload): void {
   if (chat && SCROLL.away !== null) {
     const away = SCROLL.away;
     SCROLL.away = null;
+    HELD.pending = false;
+    HELD.rows = false;
+    SCROLL.flushDist = 250;
     end_set(away.end);
     P.rows = true;
-    paint();
+    paint(true);
     if (away.end) {
       to_end();
     } else {
@@ -4066,8 +4057,7 @@ function route(preload?: RoutePreload): void {
       if (row !== null) {
         LOG.scrollTop += row.getBoundingClientRect().top - away.top;
       } else {
-        const old_h = typeof away.h === "number" ? away.h : LOG.scrollHeight;
-        LOG.scrollTop = away.y - (LOG.scrollHeight - old_h);
+        LOG.scrollTop = away.y;
       }
       end_set(at_end());
     }

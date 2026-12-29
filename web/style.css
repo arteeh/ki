@@ -331,12 +331,30 @@ body.list > :is(header, #log) { display: none; }
   body.wide:not(.chat) footer { left: var(--list); }
 }
 
-footer { flex: none; position: relative; z-index: 2; container-type: inline-size; container-name: pane; padding: 6px 0 max(14px, env(safe-area-inset-bottom)); background: var(--paper); }
+footer { flex: none; position: relative; z-index: 2; container-type: inline-size; container-name: pane; padding: 0 0 max(14px, env(safe-area-inset-bottom)); background: var(--paper); }
 body:not(.chat) footer { position: fixed; inset: auto 0 var(--keys); background: none; pointer-events: none; }
 body:not(.chat) footer > :not(#toast) { display: none; }
 
 /* concentric geometry: outer radius = inner button radius (10) + inset (6) + border (1) = 17px */
 .composer { --chip: 32px; --inset: 6px; --rad: 10px; position: relative; width: min(var(--col), calc(100cqi - max(var(--edge-pad), env(safe-area-inset-left)) - max(var(--edge-pad), env(safe-area-inset-right)))); margin: 0 auto; padding: var(--inset); border: 1px solid var(--frame); border-radius: calc(var(--rad) + var(--inset) + 1px); background: var(--pane); cursor: text; }
+.composer::before {
+  content: "";
+  position: absolute;
+  left: -2px;
+  right: -2px;
+  bottom: calc(100% + 1px);
+  height: 22px;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--paper) 0%, transparent) 0%,
+    color-mix(in srgb, var(--paper) 18%, transparent) 30%,
+    color-mix(in srgb, var(--paper) 55%, transparent) 62%,
+    color-mix(in srgb, var(--paper) 88%, transparent) 86%,
+    var(--paper) 100%
+  );
+}
 
 .composer .ring { position: absolute; inset: -1px; width: calc(100% + 2px); height: calc(100% + 2px); overflow: visible; pointer-events: none; color: var(--soft); transition: color .5s ease; }
 .composer .ring path { stroke-width: 2; stroke-linecap: round; }
@@ -470,6 +488,7 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 /* progressive responsive collapse driven by chat pane width */
 @container pane (width < 560px) {
   .composer { --edge-pad: 12px; --inset: 6px; --rad: 9px; }
+  .composer::before { height: 18px; }
   .composer .field { margin-inline: 8px; }
   .composer .bar { --gap: 4px; }
   .composer .bar .chip { padding: 0 8px; font-size: 12.5px; }
@@ -487,16 +506,18 @@ body:not(.chat) footer > :not(#toast) { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .composer .bar .attach svg, .composer .ring, #pick .choices { transition: none; }
-  .composer .bar .mic.busy::before { animation: none; }
+  .composer .bar .mic.busy::before, .down.has-held::before { animation: none; }
 }
 .mine, .down { width: 30px; height: 26px; display: grid; place-items: center; border-radius: 7px; background: var(--block); }
 .mine { position: fixed; top: calc(var(--head) + 6px); right: max(var(--edge-pad), env(safe-area-inset-right), (100vw - var(--list, 0px) - var(--col)) / 2); }
-.down { position: absolute; bottom: calc(100% + 6px); right: max(var(--edge-pad), env(safe-area-inset-right), (100cqi - var(--col)) / 2); }
+.down { position: absolute; bottom: calc(100% + 12px); z-index: 2; right: max(var(--edge-pad), env(safe-area-inset-right), (100cqi - var(--col)) / 2); }
+.down.has-held::before { content: ""; position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--ink); border: 2px solid var(--paper); pointer-events: none; animation: dot-pulse 1.8s ease-in-out infinite; }
+@keyframes dot-pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.82); opacity: .72; } }
 @media (hover: hover) { :is(.mine, .down):hover { background: var(--hover); } } @media (hover: none) { :is(.mine, .down):active { background: var(--hover); } }
 :is(.mine, .down) svg { width: 14px; height: 14px; stroke-width: 2.2; }
 #toast { width: fit-content; max-width: min(560px, 100%); margin: 0 auto 10px; padding: 8px 16px; border-radius: 12px; background: var(--ink); color: var(--paper); font-size: 13.5px; pointer-events: auto; }
-body.chat #toast { position: absolute; left: 20px; right: 20px; bottom: calc(100% + 10px); max-width: min(560px, 100% - 40px); margin: 0 auto; }
-body.chat .down:not([hidden]) ~ #toast { bottom: calc(100% + 42px); }
+body.chat #toast { position: absolute; left: 20px; right: 20px; bottom: calc(100% + 16px); z-index: 2; max-width: min(560px, 100% - 40px); margin: 0 auto; }
+body.chat .down:not([hidden]) ~ #toast { bottom: calc(100% + 48px); }
 #toast button { margin-left: 12px; font-weight: 600; text-decoration: underline; }
 
 [popover] { inset: 60px 20px auto auto; margin: 0; width: 280px; padding: 10px 14px; border: 1px solid var(--hair); border-radius: 14px; color: var(--ink); background: var(--lift); box-shadow: var(--shadow); }
@@ -608,9 +629,11 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 @media (pointer: fine) { #import .phone { display: none; } }
 @media not (pointer: fine) { #import .desk { display: none; } }
 
-#log { flex: 1; min-height: 0; display: flex; flex-direction: column-reverse; overflow-y: auto; overflow-x: clip; overflow-anchor: auto; container-type: inline-size; container-name: pane; scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 26%, transparent) transparent; padding: 0; }
-#log:is(.follow, .pinning) { overflow-anchor: none; }
-#log > .flow { flex-shrink: 0; width: min(var(--col), calc(100vw - var(--list, 0px) - max(var(--edge-pad), env(safe-area-inset-left)) - max(var(--edge-pad), env(safe-area-inset-right)))); max-width: 100%; margin: 0 auto auto; padding: calc(20px + var(--flow-pad, 0px)) 0 12px; }
+#log { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overflow-x: clip; overflow-anchor: none; container-type: inline-size; container-name: pane; scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 26%, transparent) transparent; padding: 0; }
+#log.follow { overflow-anchor: auto; }
+#log > .flow { flex-shrink: 0; width: min(var(--col), calc(100vw - var(--list, 0px) - max(var(--edge-pad), env(safe-area-inset-left)) - max(var(--edge-pad), env(safe-area-inset-right)))); max-width: 100%; margin: 0 auto; padding: 20px 0 22px; overflow-y: clip; overflow-x: visible; overflow-anchor: none; }
+#log > .pin-end { flex: none; height: 1px; width: 100%; pointer-events: none; overflow-anchor: none; }
+#log.follow > .pin-end { overflow-anchor: auto; }
 
 /* Lane-change vertical spacing (8px same lane, 4px consecutive quiet tools, 24px lane flip & notes),
    consistent inside .rows, inside .tail, and seamlessly across the .rows -> .tail seam */
@@ -854,7 +877,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
     --tts-gap: 2px;
     --tts-off: 4px;
     --lane-gutter: 32px;
-    padding: calc(14px + var(--flow-pad, 0px)) 0 10px;
+    padding: 14px 0 18px;
   }
   #log .msg.user, #log .msg.reply, #log .msg.work { padding: 9px 14px; }
   #log .msg.tool.line.agent > summary { padding: 8px 14px; }
@@ -955,7 +978,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   header { padding: 0 12px; }
   .brand span { display: none; }
   header .imping { height: 30px; padding: 0 10px; font-size: 13px; }
-  footer { padding: 4px 0 max(10px, env(safe-area-inset-bottom)); }
+  footer { padding: 0 0 max(10px, env(safe-area-inset-bottom)); }
   #account { width: calc(100% - 28px); padding: 14px 0 48px; }
   [popover]:not(.choices) { left: 12px; right: 12px; width: auto; }
 }
