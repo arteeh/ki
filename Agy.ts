@@ -1594,7 +1594,7 @@ export namespace Agy {
       const auth = Agy.auth_sig();
       const tools_sig = ask.server !== "" ? await Agy.warm(ask.server, signal, halted) : null;
       const make_key = (sig: string) => poolable && pool_id !== null && ask.warm !== undefined && auth !== ""
-        ? JSON.stringify([pool_id, ask.model, ask.effort, ask.searches, ask.server, ask.minds === true, ask.talk === true, OpenAI.system(ask), ask.warm.env, sig, auth])
+        ? JSON.stringify([pool_id, ask.model, ask.effort, ask.searches, ask.server, ask.talk === true, OpenAI.system(ask), ask.warm.env, sig, auth])
         : null;
       const session_key = tools_sig !== null ? make_key(tools_sig) : null;
       if (pool_id !== null) {
@@ -2700,11 +2700,9 @@ export namespace Agy {
           t.thought = true;
           t.emit("mind", "", true);
         }
-        if (t.ask.minds === true) {
-          const text = text_of(get(content, "text"));
-          t.mind += text;
-          t.emit("mind", text);
-        }
+        const text = text_of(get(content, "text"));
+        t.mind += text;
+        t.emit("mind", text);
         return;
       }
       case "tool_call": {

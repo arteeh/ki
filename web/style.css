@@ -245,14 +245,12 @@ body.list > :is(header, #log) { display: none; }
 #account .up .why { font-size: 13.5px; color: var(--mid); }
 #account .archived .item .pic { width: 36px; height: 36px; }
 #account .archived .item p { flex: 1; }
-.cap.think::after { content: ""; animation: dots 4s steps(1) infinite; }
-@keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
 #log .cap { min-height: var(--row); align-content: center; }
 .msg.writing > :last-child::after { content: ""; display: inline-block; width: 2px; height: 1.05em; margin-left: 2px; vertical-align: text-bottom; background: currentColor; opacity: .5; animation: caret 1s steps(1) infinite; }
 @keyframes caret { 50% { opacity: 0; } }
-/* one box for every tool's icon, wider than an emoji, centring it at the
-   row's middle (#191); the dots and the ring take its place */
-.msg.tool.line > summary > .ic { flex: none; display: flex; justify-content: center; align-items: center; align-self: center; width: 1.5em; height: 1.5em; position: relative; }
+/* one box for every tool's monochrome SVG icon; the dots and orbit ring take its place */
+.msg.tool.line > summary > .ic, .msg.tool.line > .sum > .ic { flex: none; display: flex; justify-content: center; align-items: center; align-self: center; width: 16px; height: 16px; position: relative; color: var(--soft); }
+.msg.tool.line > summary > .ic svg, .msg.tool.line > .sum > .ic svg, .call .ic svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; display: block; }
 .msg.tool.line > summary > .ic .pic { width: 100%; height: 100%; }
 .msg.tool.line:is(.typing, .running) > summary > .ic { visibility: hidden; }
 .msg.tool.line.typing > summary > .ic::before,
@@ -281,37 +279,37 @@ body.list > :is(header, #log) { display: none; }
   header .pic-wrap::after { animation: none; transition: none; }
   .chev, .mate, .drop-line { transition: none; }
   .msg.tool.line.typing > summary > .ic::before, .msg.tool.line.typing > summary > .ic::after { animation: none; }
-  .cap.think::after { animation: none; content: "…"; }
+  .work-fold.live > summary .wk-label { animation: none; -webkit-mask-image: none; mask-image: none; }
+  .work-fold > summary .wk-chev { transition: none; }
 }
 /* a chat the link doesn't bring now, a copy or one held over a reconnect,
    is as it was last seen: what was being written still shows so, not
    moving (#185) */
 #log.still :is(.msg.writing > :last-child, .msg.tool.line.running > summary > .ic)::after { animation: none; }
 #log.still .msg.tool.line.typing > summary > .ic::before, #log.still .msg.tool.line.typing > summary > .ic::after { animation: none; }
-#log.still .cap.think::after { animation: none; content: "…"; }
-.msg.tool.line { padding: 0; background: none; }
-.msg.tool.line > summary { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 6px 12px; line-height: 20px; overflow: hidden; border-radius: var(--tool-rad); background: var(--block); cursor: pointer; list-style: none; white-space: nowrap; }
+#log.still .work-fold.live > summary .wk-label { animation: none; -webkit-mask-image: none; mask-image: none; }
+.msg.tool.line { padding: 0; background: none; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.msg.tool.line > summary { display: flex; align-items: center; gap: 8px; min-height: 32px; max-width: 100%; box-sizing: border-box; padding: 6px 12px; line-height: 20px; overflow: hidden; border-radius: var(--tool-rad); background: var(--block); cursor: pointer; list-style: none; white-space: nowrap; }
 .msg.tool.line > summary::-webkit-details-marker { display: none; }
 @media (hover: hover) { .msg.tool.line > summary:hover { background: var(--hover); } } @media (hover: none) { .msg.tool.line > summary:active { background: var(--hover); } }
-.msg.tool.line > summary > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.msg.tool.line .arg { flex-shrink: 1000000; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.msg.tool.line > summary > b { flex: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.msg.tool.line .arg { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg.tool.line .path { direction: rtl; text-align: left; }
 .msg.tool.line .bad { flex: none; margin-left: auto; color: var(--red); font-weight: 700; }
 .msg.tool.line .on { flex: none; margin-left: auto; color: var(--soft); }
 .msg.tool.line .bad + .on { margin-left: 8px; }
-.msg.tool.line[open] { border-radius: var(--tool-rad); background: var(--block); }
-.msg.tool.line[open] > summary { border-radius: var(--tool-rad) var(--tool-rad) 0 0; }
-.msg.tool.line > .full { padding: 2px 12px 10px; overflow-wrap: anywhere; }
+.msg.tool.line[open]:not(.closing) { border-radius: var(--tool-rad); background: var(--block); }
+.msg.tool.line[open]:not(.closing) > summary { border-radius: var(--tool-rad) var(--tool-rad) 0 0; }
+.msg.tool.line > .full { padding: 8px 12px 10px; overflow-wrap: anywhere; min-width: 0; max-width: 100%; box-sizing: border-box; }
 .msg.tool.line > .full > :last-child { margin-bottom: 0; }
 .msg.tool.line > .full :not(pre) > code { background: var(--hover); }
 .msg.tool.line:not(.mem) > .full p { white-space: pre-wrap; }
-.msg.tool.line:not(.mem) > .full p + p { margin-top: 10px; }
-.msg.tool.line > .full > .call { padding-bottom: 6px; border-bottom: 1px solid var(--hair); margin-bottom: 6px; }
+.msg.tool.line:not(.mem) > .full p + p { margin-top: 8px; }
+.msg.tool.line > .full > .call { padding-bottom: 8px; border-bottom: 1px solid var(--hair); margin-bottom: 8px; }
 /* a memory fold (#209) holds rows: opened, its metadata, summary and children (#231, #262) */
 .msg.tool.line.mem > .full { display: flex; flex-direction: column; gap: 8px; }
 .msg.tool.line.mem > .full > * { margin: 0; }
 .msg.tool.line.mem > .full > .meta { font: 500 12px/16px var(--sans); color: var(--mid); margin-bottom: -4px; }
-.msg.tool.line[open] .msg.tool.line[open] { border-color: var(--frame); }
 /* two panes, after the GNOME HIG (#199): a sidebar of the chats, each pane
    its own header of the same height, its title centred, and the chat one
    column centred in its pane, the jump buttons on the column's edge */
@@ -556,8 +554,7 @@ dialog.sched-dialog::backdrop { background: rgb(0 0 0 / .44); backdrop-filter: b
 @media (hover: hover) { .sched-cancel:hover { background: color-mix(in srgb, var(--del) 14%, transparent); color: var(--del); } }
 .sched-cancel:active { background: color-mix(in srgb, var(--del) 22%, transparent); color: var(--del); }
 .sched-card .msg.tool.line { width: 100%; max-width: 100%; margin: 0; }
-.sched-card .msg.tool.line > .sum { display: flex; align-items: baseline; gap: 6px; min-height: var(--row); padding: 6px 12px; overflow: hidden; border-radius: var(--tool-rad); background: var(--block); white-space: nowrap; }
-.sched-card .msg.tool.line > .sum > .ic { flex: none; display: flex; justify-content: center; align-items: center; align-self: center; width: 1.5em; height: 1.5em; }
+.sched-card .msg.tool.line > .sum { display: flex; align-items: center; gap: 8px; min-height: var(--row); padding: 6px 12px; overflow: hidden; border-radius: var(--tool-rad); background: var(--block); white-space: nowrap; }
 .sched-card .msg.tool.line > .sum > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink); font-weight: 600; }
 .sched-card .msg.tool.line > .full { padding: 8px 12px 10px; border-top: 1px solid var(--hair); }
 .sched-card .msg.tool.line > .full pre { margin: 0; border: 0; font: inherit; white-space: pre-wrap; word-break: break-word; color: var(--ink); background: none; padding: 0; }
@@ -643,12 +640,12 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 #log .flow > .rows:empty + .tail > :first-child { margin-top: 0; }
 #log .flow > :is(.rows, .tail) > .msg.tool.line:not(.agent) + .msg.tool.line:not(.agent),
 #log .flow > .rows:has(> .msg.tool.line:not(.agent):last-child) + .tail > .msg.tool.line:not(.agent):first-child { margin-top: 4px; }
-#log .flow > :is(.rows, .tail) > :is(.msg.mind, .msg.tool:not(.agent), .msg.echo, .reply-wrap, .block.one, .cap) + :is(.msg.user, .msg.work, .msg.tool.line.agent),
-#log .flow > :is(.rows, .tail) > :is(.msg.user, .msg.work, .msg.tool.line.agent) + :is(.msg.mind, .msg.tool:not(.agent), .msg.echo, .reply-wrap, .block.one, .cap),
+#log .flow > :is(.rows, .tail) > :is(.work-fold, .msg.mind, .msg.tool:not(.agent), .msg.echo, .reply-wrap, .block.one, .cap) + :is(.msg.user, .msg.work, .msg.tool.line.agent),
+#log .flow > :is(.rows, .tail) > :is(.msg.user, .msg.work, .msg.tool.line.agent) + :is(.work-fold, .msg.mind, .msg.tool:not(.agent), .msg.echo, .reply-wrap, .block.one, .cap),
 #log .flow > :is(.rows, .tail) > .msg.note + *,
 #log .flow > :is(.rows, .tail) > * + .msg.note,
-#log .flow > .rows:has(> :is(.msg.mind, .msg.tool:not(.agent), .msg.echo, .reply-wrap, .block.one, .cap):last-child) + .tail > :is(.msg.user, .msg.work, .msg.tool.line.agent):first-child,
-#log .flow > .rows:has(> :is(.msg.user, .msg.work, .msg.tool.line.agent):last-child) + .tail > :is(.msg.mind, .msg.tool:not(.agent), .msg.echo, .reply-wrap, .block.one, .cap):first-child,
+#log .flow > .rows:has(> :is(.work-fold, .msg.mind, .msg.tool:not(.agent), .msg.echo, .reply-wrap, .block.one, .cap):last-child) + .tail > :is(.msg.user, .msg.work, .msg.tool.line.agent):first-child,
+#log .flow > .rows:has(> :is(.msg.user, .msg.work, .msg.tool.line.agent):last-child) + .tail > :is(.work-fold, .msg.mind, .msg.tool:not(.agent), .msg.echo, .reply-wrap, .block.one, .cap):first-child,
 #log .flow > .rows:has(> .msg.note:last-child) + .tail > :first-child,
 #log .flow > .rows:not(:empty) + .tail > .msg.note:first-child { margin-top: 24px; }
 
@@ -658,7 +655,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .msg:has(> .more:not([open])) > .clip { max-height: 320px; overflow: hidden; }
 .more > summary { display: block; margin-top: 6px; font: 13px/20px var(--sans); color: var(--mid); cursor: pointer; }
 .more > summary::after { content: "Show all"; }
-.more[open] > summary::after { content: "Fold"; }
+.more[open]:not(.closing) > summary::after { content: "Fold"; }
 @media (hover: hover) { .more > summary:hover { color: var(--ink); } } @media (hover: none) { .more > summary:active { color: var(--ink); } }
 
 /* Exact integer vertical metrics across chat log typography (0.00px expand/collapse shift) */
@@ -672,7 +669,8 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .msg li.task > input { margin: 0 7px 0 -20px; vertical-align: -2px; }
 .msg code { font: 13px/20px var(--mono); background: var(--block); border-radius: 5px; padding: 1px 5px; }
 .msg pre { position: relative; font: 13.5px/22px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--block); border-radius: var(--rad); border: 0; padding: 12px 16px; }
-.msg:is(.tool, .echo) pre, .msg pre.diff { margin: 6px 0; padding: 6px 10px; font: 12.5px/20px var(--mono); background: none; border: 1px solid var(--frame); border-radius: 6px; }
+.msg:is(.tool, .echo) pre, .msg pre.diff { margin: 0; padding: 0; font: 12.5px/20px var(--mono); background: none; border: 0; border-radius: 0; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.msg.tool > .full > pre + pre, .msg.tool > .full > p:not(.call) + pre, .msg.tool > .full > pre + p { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hair); }
 .msg pre code { font: inherit; background: none; padding: 0; }
 .msg blockquote { padding-left: 1.2em; font: italic 16px/25px var(--serif); }
 .msg .table { max-width: 100%; overflow-x: auto; }
@@ -729,7 +727,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   font: 14.5px/22px var(--sans);
   color: var(--ink);
 }
-.msg.tool.line.agent[open] > summary { border-radius: 0; border-bottom: 1px solid var(--hair); }
+.msg.tool.line.agent[open]:not(.closing) > summary { border-radius: 0; border-bottom: 1px solid var(--hair); }
 @media (hover: hover) { .msg.tool.line.agent > summary:hover { background: var(--btn-face); } }
 @media (hover: none) { .msg.tool.line.agent > summary:active { background: var(--btn-face); } }
 .msg.tool.line.agent > summary > .ic { width: 22px; height: 22px; opacity: 1; }
@@ -741,46 +739,132 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .msg.queued, .msg.tool.line.agent.queued { outline: none; border-style: dotted; border-width: 1px; border-color: var(--edge); }
 
 /* Left work lane: exact same max-width cap as bubbles */
-#log .flow > :is(.rows, .tail) > :is(.msg.mind, .msg.tool.line:not(.agent), .msg.tool:not(.line), .msg.echo, .msg.note, .block.one) {
+#log .flow > :is(.rows, .tail) > :is(.work-fold, .msg.mind, .msg.tool.line:not(.agent), .msg.tool:not(.line), .msg.echo, .msg.note, .block.one) {
   width: 100%;
   max-width: min(var(--msg-max), calc(100% - var(--lane-gutter)));
   margin-left: 0;
   margin-right: auto;
+  min-width: 0;
+  box-sizing: border-box;
 }
 #log .msg.tool.line.mem > .full .msg.user,
 #log .msg.tool.line.mem > .full .msg.work,
-#log .msg.tool.line.mem > .full .msg.tool.line.agent { max-width: 100%; }
+#log .msg.tool.line.mem > .full .msg.tool.line.agent,
+#log .msg.tool.line.mem > .full .work-fold { max-width: 100%; }
 
-/* Quiet tool rows in chat log (transparent closed, calm open surface, 1px reserved border) */
+/* Quiet-line collapsible work blocks (#382) */
+.work-fold {
+  border: 0;
+  border-radius: var(--rad);
+  background: transparent;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.work-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 6px 10px 6px 6px;
+  margin-left: -6px;
+  border-radius: var(--rad);
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  font: 13px/20px var(--sans);
+  color: var(--mid);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.work-fold > summary::-webkit-details-marker { display: none; }
+@media (hover: hover) {
+  .work-fold > summary:hover { background: var(--btn-face); color: var(--ink); }
+  .work-fold > summary:hover .wk-chev, .work-fold > summary:hover .wk-ic { color: var(--ink); }
+}
+@media (hover: none) {
+  .work-fold > summary:active { background: var(--btn-face); color: var(--ink); }
+}
+.work-fold > summary .wk-label-box { position: relative; display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.work-fold > summary .wk-label { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-fold > summary .wk-label .wk-ic { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; color: var(--soft); }
+.work-fold > summary .wk-label .wk-ic svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; display: block; }
+.work-fold > summary .wk-label .wk-mono { flex: none; font: 560 12.5px/20px var(--mono); color: inherit; }
+.work-fold > summary .wk-label .wk-arg { flex: 0 1 auto; min-width: 0; font: 12.5px/20px var(--mono); color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-fold > summary .wk-label .wk-arg.path { direction: rtl; text-align: left; }
+.work-fold > summary .wk-bad { flex: none; color: var(--red); font: 700 12px/20px var(--sans); }
+.work-fold > summary .wk-chev { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; color: var(--soft); transition: transform .16s ease, color .12s; }
+.work-fold[open]:not(.closing) > summary .wk-chev { transform: rotate(90deg); color: var(--mid); }
+.work-fold.live > summary .wk-label {
+  color: var(--ink);
+  -webkit-mask-image: linear-gradient(90deg, rgb(0 0 0 / .44) 0%, rgb(0 0 0 / .44) 34%, rgb(0 0 0 / 1) 50%, rgb(0 0 0 / .44) 66%, rgb(0 0 0 / .44) 100%);
+  mask-image: linear-gradient(90deg, rgb(0 0 0 / .44) 0%, rgb(0 0 0 / .44) 34%, rgb(0 0 0 / 1) 50%, rgb(0 0 0 / .44) 66%, rgb(0 0 0 / .44) 100%);
+  -webkit-mask-size: 240% 100%;
+  mask-size: 240% 100%;
+  animation: wk-shimmer 2s linear infinite;
+}
+@keyframes wk-shimmer {
+  from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
+  to   { -webkit-mask-position: -100% 0; mask-position: -100% 0; }
+}
+.work-fold > .wk-clip { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.work-fold .wk-body {
+  margin: 4px 0 4px 5px;
+  padding: 4px 0 4px 12px;
+  border-left: 1.5px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: calc(100% - 5px);
+  box-sizing: border-box;
+}
+.work-fold .wk-body > .wk-mind,
+.work-fold .wk-body > .msg.tool.line { margin: 0; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.work-fold .wk-body > .msg.tool.line + .msg.tool.line { margin-top: -2px; }
+.work-fold .wk-body > .wk-mind + .msg.tool.line,
+.work-fold .wk-body > .msg.tool.line + .wk-mind { margin-top: 2px; }
+
+/* Quiet tool rows in chat log: transparent closed, single borderless surface when open */
 #log .msg.tool.line:not(.agent) {
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--rad);
   padding: 0;
   background: transparent;
   color: var(--mid);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 #log .msg.tool.line:not(.agent) > summary {
   align-items: center;
+  gap: 8px;
   min-height: 32px;
+  max-width: 100%;
   padding: 6px 10px;
-  line-height: 20px;
-  border-radius: calc(var(--rad) - 1px);
+  font: 12.5px/20px var(--mono);
+  border-radius: var(--rad);
   background: transparent;
 }
-#log .msg.tool.line:not(.agent)[open] > summary { border-radius: calc(var(--rad) - 1px) calc(var(--rad) - 1px) 0 0; }
-#log .msg.tool.line:not(.agent) > .full { padding: 2px 10px 10px; }
-#log .msg.tool.line:not(.agent) > summary > .ic { width: 20px; height: 20px; line-height: 20px; font-size: 14px; opacity: .72; }
+#log .msg.tool.line:not(.agent)[open]:not(.closing) > summary { border-radius: var(--rad) var(--rad) 0 0; border-bottom: 1px solid var(--hair); }
+#log .msg.tool.line:not(.agent) > .full { padding: 8px 10px 10px; min-width: 0; max-width: 100%; box-sizing: border-box; }
+#log .msg.tool.line:not(.agent) > summary > .ic { width: 16px; height: 16px; color: var(--soft); opacity: 1; }
 #log .msg.tool.line:not(.agent) > summary > b { font-weight: 560; color: color-mix(in srgb, var(--ink) 72%, var(--mid)); }
 #log .msg.tool.line:not(.agent) > summary > .arg { color: var(--mid); }
 @media (hover: hover) {
   #log .msg.tool.line:not(.agent) > summary:hover { background: var(--btn-face); color: var(--ink); }
-  #log .msg.tool.line:not(.agent) > summary:hover > .ic { opacity: 1; }
+  #log .msg.tool.line:not(.agent) > summary:hover > .ic { color: var(--ink); }
   #log .msg.tool.line:not(.agent) > summary:hover > b { color: var(--ink); }
 }
 @media (hover: none) { #log .msg.tool.line:not(.agent) > summary:active { background: var(--btn-face); color: var(--ink); } }
-#log .msg.tool.line:not(.agent)[open] { background: var(--pane); border-color: var(--hair); color: var(--ink); }
-#log .msg.tool.line:not(.agent)[open] > summary > .ic { opacity: 1; }
-#log .msg.tool.line:not(.agent)[open] > summary > b { color: var(--ink); }
+#log .msg.tool.line:not(.agent):not(.mem)[open]:not(.closing) { background: var(--bub-bg); color: var(--ink); }
+#log .msg.tool.line.mem[open]:not(.closing) { background: var(--pane); color: var(--ink); }
+#log .msg.tool.line:not(.agent)[open]:not(.closing) > summary > .ic { color: var(--ink); }
+#log .msg.tool.line:not(.agent)[open]:not(.closing) > summary > b { color: var(--ink); }
 
 /* Thinking typography: 13px/20px Sans + Bright code */
 .msg.mind { font: 13px/20px var(--sans); color: var(--mid); }
@@ -788,12 +872,12 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .msg.note { text-align: left; font: 12.5px/20px var(--sans); color: var(--soft); }
 .msg.user p, .msg.work p, .msg.echo p { white-space: pre-wrap; }
 .msg.tool, .msg.echo { font: 12.5px/20px var(--mono); }
-.msg.tool:not(.line) { padding: 9px 14px; background: var(--pane); border: 1px solid var(--hair); border-radius: var(--rad); }
+.msg.tool:not(.line) { padding: 9px 14px; background: var(--bub-bg); border: 0; border-radius: var(--rad); }
 .msg.note[data-who]::before { content: attr(data-who); display: block; font: 700 12px/18px var(--sans); font-style: normal; color: var(--soft); }
 .msg.echo[data-who]::before { content: attr(data-who); display: block; margin: 6px 0 -2px; font: 600 11px/16px var(--sans); color: var(--mid); }
 .msg.tool p, .msg.echo p { margin: 0; }
 .call { margin: 0; font: 12.5px/20px var(--mono); color: var(--ink); white-space: pre-wrap; }
-.call .ic { margin-right: 8px; font-size: 15px; }
+.call .ic { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; margin-right: 8px; vertical-align: -2.5px; color: var(--soft); }
 .call b { font-weight: 700; }
 .call .on { float: right; margin-left: 1em; color: var(--soft); }
 .msg.echo p + p { margin-top: 10px; }
@@ -1034,6 +1118,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .muted { margin: 0; font-size: 14px; color: var(--mid); }
 .meta { margin: 0; font-size: 12.5px; color: var(--mid); }
 #account section.general { display: flex; flex-direction: column; gap: 6px; }
+#account section.general:has(> .notify-slot:empty) { display: none; }
 #account .notify-slot:empty { display: none; }
 #account .mcp { display: flex; flex-direction: column; gap: 6px; }
 #account :is(.senders, .peers) { display: flex; flex-direction: column; gap: 8px; }

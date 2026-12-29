@@ -83,7 +83,6 @@ type ChatSet = {
 
 type ServerSays = {
   agent?    : string;
-  thinking? : boolean;
   voice?    : boolean;
   tts?      : boolean;
   tts_max?  : number;
@@ -235,7 +234,8 @@ export type Row =
   | { $: "Sum"; id: number; ref: string; level: number | null; meta: string; text: string; full: string; rows: Row[] | null }
   | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; media?: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmds?: string[]; stub?: Stub }
   | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase; stub_ids?: number[]; failed?: true; bg?: string }
-  | { $: "Cap"; text: string; think?: true }
+  | { $: "Work"; key: string; rows: Row[]; live: boolean; active: Extract<Row, { $: "Line" }> | null; tools: number; failed: boolean; secs?: number }
+  | { $: "Cap"; text: string }
 
 // a tool call while it's written, then while it runs (#129)
 type Phase = "typing" | "running";
@@ -1053,7 +1053,7 @@ export function view_copy(v: View, from: number, agent = v.agent): Server[] {
   for (const at of [...(before === undefined ? [] : [c.firsts.get(before) ?? before]), ...parts.flatMap(([id, n, ref]) => (ref === undefined && n === 1 ? [c.firsts.get(id) ?? id] : []))]) {
     const entry = c.whole.get(at);
     if (entry !== undefined) {
-      whole[at] = v.thinking === false ? unminded(entry) : entry;
+      whole[at] = entry;
     }
   }
   for (const [id, n, ref] of parts) {
@@ -1069,14 +1069,13 @@ export function view_copy(v: View, from: number, agent = v.agent): Server[] {
     if (at !== end && !Object.hasOwn(whole, at)) {
       return [];
     }
-    const kept = v.thinking === false ? items.filter((a) => a.kind !== "mind") : items;
-    return kept.length > 0 ? [[at, kept]] : [];
+    return items.length > 0 ? [[at, items]] : [];
   }));
   const dims = copy_dims(v.dims, agent, Object.values(whole), c.live);
   const { busy, wait, sums, again, importing, limit, queue, sent, pick, timers, mcp, talk, bg, draft, draft_rev } = c;
-  const { providers, provider_names, profiles, catalog, efforts, thinking, voice, tts, tts_max, tts_key, tts_speed, skills } = v;
-  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, providers, provider_names, profiles, catalog, efforts, timers, mcp, talk, bg, draft, draft_rev, recording: [], transcribing: false, thinking, voice, tts, tts_max, tts_key, tts_speed, skills };
-  return [{ $: "state", agent, ...state }, { $: "know", nodes, whole, notes, ...(Object.keys(dims).length > 0 ? { dims } : {}) }, { $: "view", parts, turn: c.turn }, { $: "live", live: copy_live(c.live, thinking !== false) }];
+  const { providers, provider_names, profiles, catalog, efforts, voice, tts, tts_max, tts_key, tts_speed, skills } = v;
+  const state = { busy, wait, sums, again, importing, limit, queue, sent, pick, providers, provider_names, profiles, catalog, efforts, timers, mcp, talk, bg, draft, draft_rev, recording: [], transcribing: false, voice, tts, tts_max, tts_key, tts_speed, skills };
+  return [{ $: "state", agent, ...state }, { $: "know", nodes, whole, notes, ...(Object.keys(dims).length > 0 ? { dims } : {}) }, { $: "view", parts, turn: c.turn }, { $: "live", live: c.live }];
 }
 
 export function view_copy_ids(v: View, agent: string): number[] {
@@ -1111,16 +1110,6 @@ function copy_dims(all: ReadonlyMap<string, Dims>, agent: string, entries: Entry
   return out;
 }
 
-function copy_live(live: Live[], minds: boolean): Live[] {
-  return minds ? live : live.map((piece) => piece.kind === "mind" ? { ...piece, text: "" } : piece);
-}
-
-// an entry without the reasoning a copy needn't hold while it is hidden
-function unminded(entry: Entry): Entry {
-  const { mind, ...rest } = entry;
-  return mind === undefined ? entry : rest;
-}
-
 // a copy of the wanted chat, or a page's first messages, while the view
 // holds none of it: held as a link's chat is over a reconnect (#114), so
 // the link's own replaces it in place (#185)
@@ -1134,7 +1123,7 @@ export function view_adopt(v: View, copy: Server[]): void {
   if (v.held !== "" || made.held !== v.agent) {
     return;
   }
-  for (const k of [...CHAT, "providers", "provider_names", "profiles", "catalog", "efforts", "thinking", "voice", "tts", "tts_max", "tts_key", "tts_speed", "skills"] as const) {
+  for (const k of [...CHAT, "providers", "provider_names", "profiles", "catalog", "efforts", "voice", "tts", "tts_max", "tts_key", "tts_speed", "skills"] as const) {
     Object.assign(v, { [k]: made[k] });
   }
   v.held = v.agent;
@@ -1199,10 +1188,150 @@ export function view_act(v: View, act: Act): Client[] {
   }
 }
 
-export function view_body(v: View): Row[] {
+function is_work_row(r: Row): boolean {
+  if (r.$ === "Line") {
+    return true;
+  }
+  if (r.$ === "Msg") {
+    if (r.from !== undefined || r.queued === true) {
+      return false;
+    }
+    return r.kind === "mind" || r.kind === "tool" || r.kind === "echo";
+  }
+  return false;
+}
+
+function row_id(r: Row): number | null {
+  return r.$ === "Sum" || r.$ === "Msg" || r.$ === "Line" ? r.id : null;
+}
+
+function entry_ms(v: View, id: number | null): number {
+  if (id === null) return Number.NaN;
+  const d = v.whole.get(id)?.date;
+  return d === undefined ? Number.NaN : Date.parse(d);
+}
+
+function work_secs(v: View, run: Row[], next: Row | undefined): number | undefined {
+  let first = Number.NaN;
+  let last = Number.NaN;
+  for (const r of run) {
+    if (r.$ === "Line") {
+      const t0 = entry_ms(v, r.id);
+      if (Number.isFinite(t0)) {
+        if (!Number.isFinite(first)) first = t0;
+        last = t0;
+      }
+      for (const inner of r.rows) {
+        const ti = entry_ms(v, row_id(inner));
+        if (Number.isFinite(ti)) {
+          if (!Number.isFinite(first)) first = ti;
+          last = ti;
+        }
+      }
+    } else if (r.$ === "Msg") {
+      const t = entry_ms(v, r.id);
+      if (Number.isFinite(t)) {
+        if (!Number.isFinite(first)) first = t;
+        last = t;
+      }
+    }
+  }
+  if (next !== undefined && next.$ === "Msg" && next.kind === "reply" && next.id !== null) {
+    const tr = entry_ms(v, next.id);
+    if (Number.isFinite(tr) && (!Number.isFinite(last) || tr >= last)) {
+      last = tr;
+    }
+  }
+  if (Number.isFinite(first) && Number.isFinite(last) && last - first >= 1000) {
+    return Math.round((last - first) / 1000);
+  }
+  return undefined;
+}
+
+function make_work(v: View, key: string, run: Row[], live: boolean, next?: Row): Extract<Row, { $: "Work" }> {
+  let tools = 0;
+  let active: Extract<Row, { $: "Line" }> | null = null;
+  let last_tool: Extract<Row, { $: "Line" }> | null = null;
+  for (const r of run) {
+    if (r.$ === "Line") {
+      tools += 1;
+      last_tool = r;
+      if (live && (r.phase === "running" || r.phase === "typing")) {
+        active = r;
+      }
+    } else if (r.$ === "Msg" && r.kind === "tool") {
+      tools += 1;
+    }
+  }
+  const failed = !live && last_tool !== null && (last_tool.failed === true || last_tool.echo?.startsWith("error") === true);
+  const secs = live ? undefined : work_secs(v, run, next);
+  return { $: "Work", key, rows: run, live, active, tools, failed, ...(secs === undefined ? {} : { secs }) };
+}
+
+function group_work(v: View, rows: Row[], prefix = ""): Row[] {
+  const out: Row[] = [];
+  const seen = new Map<string, number>();
+  let last_non_work_id = 0;
+  let i = 0;
+  while (i < rows.length) {
+    const r = rows[i];
+    if (r.$ === "Sum" && r.rows !== null) {
+      const grouped = group_work(v, r.rows, r.ref + ":");
+      out.push({ ...r, rows: grouped });
+      last_non_work_id = r.id;
+      i++;
+      continue;
+    }
+    if (!is_work_row(r)) {
+      out.push(r);
+      const id = row_id(r);
+      if (id !== null) last_non_work_id = id;
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < rows.length && is_work_row(rows[j])) {
+      j++;
+    }
+    const base = prefix + "w-" + last_non_work_id;
+    const ord = seen.get(base) ?? 0;
+    seen.set(base, ord + 1);
+    const key = ord === 0 ? base : base + "-" + ord;
+    out.push(make_work(v, key, rows.slice(i, j), false, rows[j]));
+    i = j;
+  }
+  return out;
+}
+
+function raw_body_rows(v: View): Row[] {
   const last = v.parts.at(-1);
   const rows = view_lines([...view_rows(v, v.parts).flat(), ...aside_rows(v, last === undefined ? 0 : last[0] + last[1])]);
   return backgrounded(v.busy ? running(rows, v.turn) : rows, v.bg);
+}
+
+function split_trailing_work(rows: Row[]): { before: Row[]; trailing: Row[]; prev_id: number } {
+  let k = rows.length;
+  while (k > 0 && is_work_row(rows[k - 1])) {
+    k--;
+  }
+  let prev_id = 0;
+  for (let i = k - 1; i >= 0; i--) {
+    const id = row_id(rows[i]);
+    if (id !== null) {
+      prev_id = id;
+      break;
+    }
+  }
+  return { before: rows.slice(0, k), trailing: rows.slice(k), prev_id };
+}
+
+export function view_body(v: View): Row[] {
+  const raw = raw_body_rows(v);
+  if (v.busy || v.live.length > 0) {
+    const { before } = split_trailing_work(raw);
+    return group_work(v, before);
+  }
+  return group_work(v, raw);
 }
 
 // each tool call and its result are one line that opens in place (#121);
@@ -1304,20 +1433,18 @@ function view_rows(v: View, parts: Part[]): Row[][] {
   return parts.map((part) => part_rows(v, part, drawn));
 }
 
-// a busy agent looks busy (#129): waiting for its model, writing, thinking,
-// writing a tool call, waiting for its result
-const THINKING: Row = { $: "Cap", text: "Thinking", think: true };
-
-// thinking starts with no text yet (#154): "Thinking" until its text comes,
+// thinking starts with no text yet (#154): placeholder until its text comes,
 // nothing once the model goes on without any
 function thinks(live: Live[], k: number): boolean {
   return live[k].kind === "mind" && (live[k].text !== "" || k === live.length - 1);
 }
 
+const EMPTY_MIND: Row = { $: "Msg", id: null, kind: "mind", who: "", text: "", body: [], call: null, images: [] };
+
 // what streams in now: the text being written, a tool call being written
 // or waiting to run
 function live_rows(live: Live[], writing: boolean): Row[] {
-  return live.flatMap((l, k) => l.kind === "mind" && l.text === "" ? (thinks(live, k) ? [THINKING] : []) : view_lines(entry_rows(null, l.kind, l.text, [], undefined, undefined, l.of)).map((r): Row => {
+  return live.flatMap((l, k) => l.kind === "mind" && l.text === "" ? (thinks(live, k) ? [EMPTY_MIND] : []) : view_lines(entry_rows(null, l.kind, l.text, [], undefined, undefined, l.of)).map((r): Row => {
     if (r.$ === "Line") {
       return l.of === undefined && l.at?.done === true ? r : { ...r, phase: l.of === undefined ? "typing" : "running" };
     }
@@ -1347,13 +1474,6 @@ function backgrounded(rows: Row[], bg: BgJob[]): Row[] {
   });
 }
 
-// hidden thinking that just ended (#163) stays "Thinking" until what the
-// model goes on with comes
-function thought_last(v: View): boolean {
-  const last = v.parts.at(-1);
-  return last !== undefined && v.minds.has(last[0] + last[1] - 1);
-}
-
 // the rows of the messages that wait in the tail, queued or unsent, made
 // once while they wait, so each is parsed and drawn once, not at each paint
 let WAITS = new Map<string, Row[]>();
@@ -1367,8 +1487,26 @@ export function view_tail(v: View): Row[] {
     WAITS.set(key, rows);
     return rows;
   };
-  const thought = v.thinking === false && (v.live.some((_, k) => thinks(v.live, k)) || (v.live.length === 0 && v.busy && v.wait === "" && thought_last(v))) ? [THINKING] : [];
-  const rows = [...thought, ...live_rows(v.live.filter((l) => v.thinking !== false || l.kind !== "mind"), v.busy && v.wait === "")];
+  const live_all = live_rows(v.live, v.busy && v.wait === "");
+  let rows: Row[];
+  if (v.busy || v.live.length > 0) {
+    const { trailing, prev_id } = split_trailing_work(raw_body_rows(v));
+    let lead = 0;
+    while (lead < live_all.length && is_work_row(live_all[lead])) {
+      lead++;
+    }
+    const merged = [...trailing, ...live_all.slice(0, lead)];
+    const rest = live_all.slice(lead);
+    if (merged.length > 0) {
+      const live = rest.length === 0 && v.limit === null && ((v.busy && v.wait === "") || lead > 0);
+      const work = make_work(v, "w-" + prev_id, merged, live, rest[0]);
+      rows = [work, ...group_work(v, rest, "tail:")];
+    } else {
+      rows = group_work(v, rest, "tail:");
+    }
+  } else {
+    rows = [];
+  }
   const load = v.importing !== null ? [Cap(progress_show(v.importing))] : [];
   const said = !v.up ? v.out.flatMap((p) => (p.msg.agent === v.agent ? waits("user", p.said, false) : [])) : [];
   const kept = said.length > 0 ? [...said, Cap(UNSENT)] : [];
@@ -1931,7 +2069,7 @@ function part_rows(v: View, [id, n, ref]: Part, drawn: Set<number>, inside = fal
       return sum_rows(id, key, v.nodes.get(key), true);
     }
     if (n === 1 && entry !== undefined) {
-      const shown = v.thinking !== false && !inside;
+      const shown = !inside;
       const after = shown ? (v.minds.get(id) ?? []).flatMap((x) => entry_rows(null, "mind", x)) : [];
       if (drawn.has(at)) {
         return after;
@@ -1959,7 +2097,6 @@ const ROWS          = new WeakMap<Entry | Node, Row[]>();
 const APART         = new WeakMap<Entry, Row[]>();
 const MINDS         = new WeakMap<Entry, Row[]>();
 const ASIDES        = new WeakMap<Aside[], Row[]>();
-const ASIDES_NOMIND = new WeakMap<Aside[], Row[]>();
 
 // the reasoning a message keeps, before it (#204), made once
 function mind_rows(entry: Entry): Row[] {
@@ -1971,23 +2108,18 @@ function mind_rows(entry: Entry): Row[] {
 }
 
 // the app's notes and unclaimed thinking that came before message at (#223, #277)
-function aside_list_rows(items: Aside[] | undefined, shown: boolean): Row[] {
+function aside_rows(v: View, at: number): Row[] {
+  const items = v.asides.get(at);
   if (items === undefined) {
     return [];
   }
-  const cache = shown ? ASIDES : ASIDES_NOMIND;
-  const cached = cache.get(items);
+  const cached = ASIDES.get(items);
   if (cached !== undefined) {
     return cached;
   }
-  const list = shown ? items : items.filter((a) => a.kind !== "mind");
-  const rows = list.flatMap((a) => entry_rows(null, a.kind, a.text));
-  cache.set(items, rows);
+  const rows = items.flatMap((a) => entry_rows(null, a.kind, a.text));
+  ASIDES.set(items, rows);
   return rows;
-}
-
-function aside_rows(v: View, at: number): Row[] {
-  return aside_list_rows(v.asides.get(at), v.thinking !== false);
 }
 
 function stub_rows(id: number | null, entry: Entry, of: Of): Row[] {

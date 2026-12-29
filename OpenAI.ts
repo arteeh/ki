@@ -262,9 +262,13 @@ export namespace OpenAI {
     const openrouter = prov !== undefined && is_openrouter_url(prov.url);
     const defs: object[] = tools.map((t) => ({ type: "function", name: t.name, description: t.info, parameters: t.schema, ...(LOOSE.includes(t.name) ? { strict: false } : {}) }));
     const system = { role: openrouter ? "developer" : "system", content: [{ type: "input_text", text: OpenAI.system(ask) }] };
-    const reasoning = ask.effort === "" && ask.minds !== true
-      ? undefined
-      : { ...(ask.effort === "" ? {} : { effort: ask.effort }), ...(ask.minds === true ? { summary: "auto" } : {}) };
+    const reasoning = ask.effort === "none"
+      ? { effort: "none" }
+      : ask.effort !== ""
+        ? { effort: ask.effort, summary: "auto" }
+        : openrouter
+          ? { summary: "auto" }
+          : undefined;
     const modalities = openrouter ? Pick.modalities(ask, config.OFFER.catalog) : [];
     const state: MediaState = { paths: new Set(), cache };
     const input: unknown[] = [system];

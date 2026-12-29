@@ -5,7 +5,6 @@ import { Pick, type Catalog } from "../../Pick.ts";
 import type { Peer } from "../../Peers.ts";
 import type { Sender } from "../../Senders.ts";
 import type { ApiProviderView, Page, Row } from "../../Settings.ts";
-import * as Theme from "../../Theme.ts";
 import * as Timer from "../../Timer.ts";
 import * as View from "../../View.ts";
 
@@ -21,6 +20,51 @@ const TALL = 4000;
 export const SHEETS = `<svg viewBox="0 0 16 16" width="15" height="15"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M10.5 3.5v-.2A1.8 1.8 0 0 0 8.7 1.5H4.3A1.8 1.8 0 0 0 2.5 3.3v4.4a1.8 1.8 0 0 0 1.8 1.8h.2"/></svg>`;
 export const CHECK  = `<svg viewBox="0 0 16 16" width="15" height="15"><path d="M3 8.5l3.2 3L13 4.5"/></svg>`;
 const REMOVE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>`;
+const CHEV = `<svg class="wk-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
+const BRAIN_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.5a3 3 0 0 0-5.4-1.8A3 3 0 0 0 4.2 8 3 3 0 0 0 4 13a3 3 0 0 0 3 4.6A3 3 0 0 0 12 19.5zM12 5.5a3 3 0 0 1 5.4-1.8A3 3 0 0 1 19.8 8a3 3 0 0 1 .2 5 3 3 0 0 1-3 4.6 3 3 0 0 1-5 1.9M12 5.5v14M8.5 10.5a2.5 2.5 0 0 0 3.5 0M15.5 13.5a2.5 2.5 0 0 0-3.5 0"/></svg>`;
+const TOOL_SVGS: Record<string, string> = {
+  shell         : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg>`,
+  view_media    : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.5"/><path d="M20.5 16l-5-5-6 6.5"/></svg>`,
+  view_image    : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.5"/><path d="M20.5 16l-5-5-6 6.5"/></svg>`,
+  view_video    : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.5"/><path d="M20.5 16l-5-5-6 6.5"/></svg>`,
+  search_memory : BRAIN_SVG,
+  zoom          : BRAIN_SVG,
+  message       : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4.5h11a3 3 0 0 1 3 3v6.5a3 3 0 0 1-3 3H11.5L7 20.5V17h-.5a3 3 0 0 1-3-3V7.5a3 3 0 0 1 3-3z"/></svg>`,
+  tell          : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4.5h11a3 3 0 0 1 3 3v6.5a3 3 0 0 1-3 3H11.5L7 20.5V17h-.5a3 3 0 0 1-3-3V7.5a3 3 0 0 1 3-3z"/></svg>`,
+  agent         : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/><path d="M12 10v3m0 0l-4 2.5m4-2.5l4 2.5"/></svg>`,
+  spawn         : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/><path d="M12 10v3m0 0l-4 2.5m4-2.5l4 2.5"/></svg>`,
+  schedule      : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/></svg>`,
+  schedules     : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/></svg>`,
+  unschedule    : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/></svg>`,
+  stop_job      : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
+  stop          : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`,
+  web_search    : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5a13 13 0 0 1 0 17M12 3.5a13 13 0 0 0 0 17"/></svg>`,
+  upload        : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V5m0 0l-4.5 4.5M12 5l4.5 4.5M5 19h14"/></svg>`,
+  download      : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>`,
+  read          : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v13h-12z"/><path d="M14.5 3.5v4h4M9.5 12.5h5M9.5 16h3.5"/></svg>`,
+  write         : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v13h-12z"/><path d="M14.5 3.5v4h4M9.5 12.5h5M9.5 16h3.5"/></svg>`,
+  edit          : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v13h-12z"/><path d="M14.5 3.5v4h4M9.5 12.5h5M9.5 16h3.5"/></svg>`,
+  host          : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v13h-12z"/><path d="M14.5 3.5v4h4M9.5 12.5h5M9.5 16h3.5"/></svg>`,
+};
+const TOOL_PLUG_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0V8zM12 17v4"/></svg>`;
+
+function tool_svg(name: string): string {
+  return TOOL_SVGS[name] ?? TOOL_PLUG_SVG;
+}
+
+const WORK_SECS = new Map<string, number>();
+
+export function work_secs_set(key: string, secs: number): void {
+  WORK_SECS.set(key, secs);
+}
+
+function fmt_dur(secs: number): string {
+  const s = Math.max(1, Math.round(secs));
+  if (s < 60) return s + "s";
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem === 0 ? m + "m" : m + "m " + rem + "s";
+}
 const TTS_CTRLS_SVG = (id: number) => `<div class="tts-ctrls" data-state="idle"><button type="button" class="play-btn" data-play="${id}" title="Play" aria-label="Play"><svg class="ic-play" viewBox="0 0 24 24"><path d="M6.5 4.5v15L19 12z"/></svg><svg class="ic-pause" viewBox="0 0 24 24"><rect x="6" y="4.5" width="4" height="15" rx="1.2"/><rect x="14" y="4.5" width="4" height="15" rx="1.2"/></svg><svg class="prog" viewBox="0 0 30 30"><path pathLength="100" d="M15 1.5 H20 A8.5 8.5 0 0 1 28.5 10 V20 A8.5 8.5 0 0 1 20 28.5 H10 A8.5 8.5 0 0 1 1.5 20 V10 A8.5 8.5 0 0 1 10 1.5 Z"/></svg></button><button type="button" class="restart-btn" data-restart="${id}" title="Restart" aria-label="Restart" tabindex="-1" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button></div>`;
 
 const MARKS: Record<Md.Line["s"], string> = { " ": "", "-": "del", "+": "add" };
@@ -214,7 +258,7 @@ function row_make(row: View.Row): string {
         return `<div class="block one" data-a="${row.id}"><div>${esc(row.text)}</div></div>`;
       }
       const act = act_html({ $: row.rows === null ? "Open" : "Shut", ref: row.ref });
-      const head = `<summary${act}><span class="ic" aria-hidden="true">🧠</span><b>LVL${row.level}</b><span class="arg">${esc(row.text)}</span></summary>`;
+      const head = `<summary${act}><span class="ic" aria-hidden="true">${BRAIN_SVG}</span><b>LVL${row.level}</b><span class="arg">${esc(row.text)}</span></summary>`;
       const meta = row.meta === "" ? "" : `<p class="meta">${esc(row.meta)}</p>`;
       const rows = (row.rows ?? []).map(row_html).join("");
       return `<details class="msg tool line mem"${row.rows === null ? "" : " open"} data-a="${row.id}">${head}<div class="full">${meta}<p class="call">${esc(row.full)}</p>${rows}</div></details>`;
@@ -250,10 +294,13 @@ function row_make(row: View.Row): string {
       return tall || row.call !== null ? html : parts_keep(html, open + "</div>", [...blocks, ...(pics === "" ? [] : [pics])]);
     }
     case "Cap": {
-      return `<p class="cap${row.think === true ? " think" : ""}">${esc(row.text)}</p>`;
+      return `<p class="cap">${esc(row.text)}</p>`;
     }
     case "Line": {
       return line_html(row);
+    }
+    case "Work": {
+      return work_html(row);
     }
   }
 }
@@ -271,7 +318,7 @@ function line_html(row: Extract<View.Row, { $: "Line" }>): string {
   const what = arg === "" ? "" : c.name === "view_media" || c.name === "view_image" ? `<span class="arg path"><bdi>${esc(arg)}</bdi></span>` : `<span class="arg">${esc(arg)}</span>`;
   const name = c.name === "" ? "" : `<b>${esc(c.name)}</b>`;
   const where = c.device === "" ? "" : `<span class="on">· ${esc(c.device)}</span>`;
-  const head = `<summary><span class="ic">${Theme.tool_glyph(c.name)}</span>${name}${what}${fail}${where}</summary>`;
+  const head = `<summary><span class="ic">${tool_svg(c.name)}</span>${name}${what}${fail}${where}</summary>`;
   const phase = row.phase === undefined ? "" : " " + row.phase;
   if (row.stub_ids !== undefined && row.stub_ids.length > 0) {
     return `<details class="msg tool line${phase}"${at}${of} data-stub="${row.stub_ids.join(",")}">${head}</details>`;
@@ -299,10 +346,51 @@ function view_media_html(urls: string[] | undefined, label: string): string {
   return `<div class="view-media" data-lazy="${esc(label + "\n" + urls.join("\n"))}"><template class="lazy">${items}</template></div>`;
 }
 
+function work_html(row: Extract<View.Row, { $: "Work" }>): string {
+  let label_html: string;
+  let label_sig: string;
+  if (row.live) {
+    if (row.active !== null) {
+      const c = row.active.call;
+      const arg = c.head.trim().replace(/\s*\n\s*/g, " ");
+      const is_path = c.name === "view_media" || c.name === "view_image";
+      const arg_html = arg === "" ? "" : is_path ? `<span class="wk-arg path"><bdi>${esc(arg)}</bdi></span>` : `<span class="wk-arg">${esc(arg)}</span>`;
+      label_html = `<span class="wk-ic">${tool_svg(c.name)}</span><span class="wk-mono"><b>${esc(c.name)}</b></span>${arg_html}`;
+      label_sig = "tool:" + c.name + ":" + arg;
+    } else {
+      label_html = `<span>Thinking</span>`;
+      label_sig = "thinking";
+    }
+  } else {
+    const secs = WORK_SECS.get(row.key) ?? row.secs;
+    const dur = secs !== undefined && secs >= 1 ? fmt_dur(secs) : "";
+    const text = row.tools > 0
+      ? (dur !== "" ? "Worked for " + dur : "Worked") + " · " + row.tools + (row.tools === 1 ? " tool" : " tools")
+      : dur !== "" ? "Thought for " + dur : "Thought";
+    label_html = `<span>${esc(text)}</span>`;
+    label_sig = "done:" + text;
+  }
+  const bad = row.failed ? `<span class="wk-bad" title="A tool failed">✕</span>` : "";
+  const inner = row.rows
+    .filter((r) => !(r.$ === "Msg" && r.kind === "mind" && r.text === ""))
+    .map((r) => {
+      if (r.$ === "Msg" && r.kind === "mind") {
+        const at = r.id === null ? "" : ` data-a="${r.id}"`;
+        const blocks = r.body.map(block_kept).join("");
+        return `<div class="msg mind wk-mind"${at}>${blocks}</div>`;
+      }
+      return row_html(r);
+    })
+    .join("");
+  const first_id = row.rows.find((r) => (r.$ === "Msg" || r.$ === "Line") && r.id !== null);
+  const at = first_id !== undefined && (first_id.$ === "Msg" || first_id.$ === "Line") && first_id.id !== null ? ` data-a="${first_id.id}"` : "";
+  return `<details class="work-fold${row.live ? " live" : ""}" data-wk="${esc(row.key)}"${at}><summary><span class="wk-label-box"><span class="wk-label" data-lbl="${esc(label_sig)}">${label_html}</span></span>${bad}${CHEV}</summary><div class="wk-clip"><div class="wk-body">${inner}</div></div></details>`;
+}
+
 function call_html(c: Call.Call): string {
   const where = c.device === "" ? "" : `<span class="on">· ${esc(c.device)}</span>`;
   const verb  = c.name === "" ? "" : `<b>${esc(c.name)}</b> `;
-  return `<p class="call">${where}<span class="ic">${Theme.tool_glyph(c.name)}</span>${verb}${esc(c.head)}</p>` + c.blocks.map(block_kept).join("");
+  return `<p class="call">${where}<span class="ic">${tool_svg(c.name)}</span>${verb}${esc(c.head)}</p>` + c.blocks.map(block_kept).join("");
 }
 
 function images_html(names: string[]): string {
@@ -539,9 +627,9 @@ export function timers_html(timers: Timer.Timer[], open_tools: Set<string>, expa
     const is_shell = t.device !== undefined && t.command !== undefined;
     const is_to = t.to !== undefined;
     const tool_block = is_shell
-      ? `<details class="msg tool line" data-tool="${esc(t.id)}"${open_tools.has(t.id) ? " open" : ""}><summary><span class="ic" aria-hidden="true">⌨️</span><b>shell</b><span class="arg">${esc(t.command ?? "")}</span><span class="on">· ${esc(t.device ?? "")}</span></summary><div class="full"><pre>${esc(t.command ?? "")}</pre></div></details>`
+      ? `<details class="msg tool line" data-tool="${esc(t.id)}"${open_tools.has(t.id) ? " open" : ""}><summary><span class="ic" aria-hidden="true">${tool_svg("shell")}</span><b>shell</b><span class="arg">${esc(t.command ?? "")}</span><span class="on">· ${esc(t.device ?? "")}</span></summary><div class="full"><pre>${esc(t.command ?? "")}</pre></div></details>`
       : is_to
-        ? `<div class="msg tool line"><div class="sum"><span class="ic" aria-hidden="true">💬</span><b>message</b><span class="arg">${esc(t.to ?? "")}</span></div></div>`
+        ? `<div class="msg tool line"><div class="sum"><span class="ic" aria-hidden="true">${tool_svg("message")}</span><b>message</b><span class="arg">${esc(t.to ?? "")}</span></div></div>`
         : "";
     const cond_block = is_shell ? `<p class="sched-cond">${esc(humanize_condition(t))}</p>` : "";
     const is_long = t.text !== "" && (t.text.length > 220 || t.text.split("\n").length > 4);
@@ -749,8 +837,7 @@ export function settings_html(page: Page): string {
   const all = new Map(page.settings.filter((r) => r.web).map((r) => [r.key, r]));
   const error = page.error === null ? "" : `<p class="why bad">${esc(page.error)}</p>`;
   const none = page.none === null ? "" : `<p class="why bad">${esc(page.none).replace(/`([^`]+)`/g, "<code>$1</code>")}.</p>`;
-  const thinking = all.get("thinking");
-  const general = `<section class="general"><h2>General</h2>${thinking === undefined ? "" : switch_html(thinking, "Show thinking", thinking.value === "on")}<div class="notify-slot"></div></section>`;
+  const general = `<section class="general"><h2>General</h2><div class="notify-slot"></div></section>`;
   const providers = `<h3>Providers</h3><div class="cards providers-cards">${provider_cards_html(page, all)}</div><button type="button" class="madd prov-add">Add provider</button>`;
   const profiles = `<h3>Profiles</h3>${page.profiles_env ? `<p class="meta">Set by KI_PROFILES</p>` : ""}<div class="set profiles" data-key="profiles"><div class="field"></div><p class="err"></p></div>`;
   const comp = all.get("compactor");

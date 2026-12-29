@@ -791,7 +791,7 @@ export namespace Codex {
         threadId    : thread.id,
         input,
         effort      : ask.effort === "" ? null : ask.effort,
-        summary     : ask.minds === true ? "auto" : "none",
+        summary     : "auto",
         serviceTier : config.provider_fast("openai-sub") ? "priority" : null,
       };
       id = (await app.call<TurnStartResponse>("turn/start", params)).turn.id;

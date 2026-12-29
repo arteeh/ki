@@ -257,6 +257,341 @@ function draft_from_server(agent: string, text: string, rev: number, by?: string
 let LAST_TTS_PAGE_SIG: string | null = null;
 let LAST_LOG_W = 0;
 let HEADER_AGENT = "";
+const OPENED_WORK = new Set<string>();
+const WORK_TIMERS = new Map<string, number>();
+const MEM_OPENING = new Set<string>();
+
+type FoldAnim = {
+  kind   : "open" | "close";
+  body   : HTMLElement;
+  anim   : Animation;
+  cancel : () => void;
+};
+
+const FOLD_ANIMS = new WeakMap<HTMLElement, FoldAnim>();
+const FOLD_BODIES = new WeakSet<HTMLElement>();
+let FOLD_ANIMATING = 0;
+
+function fold_cancel(details: HTMLElement): { h: number; op: number; kind: "open" | "close" } | null {
+  const cur = FOLD_ANIMS.get(details);
+  if (cur === undefined) {
+    return null;
+  }
+  const h = cur.body.getBoundingClientRect().height;
+  const op = Number(getComputedStyle(cur.body).opacity);
+  cur.cancel();
+  return { h, op: Number.isFinite(op) ? op : 1, kind: cur.kind };
+}
+
+function fold_animate(
+  details: HTMLDetailsElement,
+  body: HTMLElement,
+  opening: boolean,
+  inside_log: boolean,
+  on_done?: () => void,
+): void {
+  if (inside_log) {
+    glide_stop();
+    if (opening) {
+      end_set(false);
+      SCROLL.flushDist = 250;
+    }
+  }
+  const prev = fold_cancel(details);
+  if (STILL.matches) {
+    details.classList.remove("closing");
+    details.open = opening;
+    body.style.height = "";
+    body.style.overflowY = "";
+    body.style.opacity = "";
+    on_done?.();
+    if (inside_log) {
+      if (!opening && at_end() && !HELD.pending) {
+        end_set(true);
+      }
+      SCROLL.y = LOG.scrollTop;
+      spot_sync();
+      mine_show();
+    }
+    return;
+  }
+  if (opening) {
+    details.classList.remove("closing");
+    details.open = true;
+    body.style.height = "";
+    body.style.overflowY = "clip";
+    const target_h = body.scrollHeight;
+    const start_h = prev !== null ? prev.h : 0;
+    const start_op = prev !== null ? prev.op : 0;
+    if (target_h <= 0 || Math.abs(target_h - start_h) < 0.5) {
+      body.style.overflowY = "";
+      on_done?.();
+      if (inside_log) {
+        SCROLL.y = LOG.scrollTop;
+        spot_sync();
+        mine_show();
+      }
+      return;
+    }
+    FOLD_ANIMATING++;
+    FOLD_BODIES.add(body);
+    let alive = true;
+    const anim = body.animate(
+      [{ height: start_h.toFixed(2) + "px", opacity: start_op }, { height: target_h.toFixed(2) + "px", opacity: 1 }],
+      { duration: 220, easing: "cubic-bezier(0.3, 0.1, 0.1, 1)" },
+    );
+    const cleanup = () => {
+      if (!alive) return;
+      alive = false;
+      FOLD_ANIMATING = Math.max(0, FOLD_ANIMATING - 1);
+      FOLD_ANIMS.delete(details);
+      FOLD_BODIES.delete(body);
+      body.style.height = "";
+      body.style.overflowY = "";
+      body.style.opacity = "";
+    };
+    const rec: FoldAnim = {
+      kind   : "open",
+      body,
+      anim,
+      cancel : () => {
+        cleanup();
+        anim.cancel();
+      },
+    };
+    FOLD_ANIMS.set(details, rec);
+    anim.onfinish = () => {
+      if (!alive) return;
+      cleanup();
+      on_done?.();
+      if (inside_log) {
+        SCROLL.y = LOG.scrollTop;
+        spot_sync();
+        mine_show();
+      }
+    };
+    anim.oncancel = () => cleanup();
+    return;
+  }
+  // Closing
+  const start_h = prev !== null ? prev.h : body.getBoundingClientRect().height;
+  const start_op = prev !== null ? prev.op : 1;
+  details.open = true;
+  details.classList.add("closing");
+  if (start_h <= 0) {
+    details.classList.remove("closing");
+    details.open = false;
+    body.style.height = "";
+    body.style.overflowY = "";
+    body.style.opacity = "";
+    on_done?.();
+    if (inside_log) {
+      if (at_end() && !HELD.pending) {
+        end_set(true);
+      }
+      SCROLL.y = LOG.scrollTop;
+      spot_sync();
+      mine_show();
+    }
+    return;
+  }
+  body.style.overflowY = "clip";
+  FOLD_ANIMATING++;
+  FOLD_BODIES.add(body);
+  let alive = true;
+  const anim = body.animate(
+    [{ height: start_h.toFixed(2) + "px", opacity: start_op }, { height: "0px", opacity: 0 }],
+    { duration: 210, easing: "cubic-bezier(0.3, 0.1, 0.1, 1)" },
+  );
+  const cleanup = () => {
+    if (!alive) return;
+    alive = false;
+    FOLD_ANIMATING = Math.max(0, FOLD_ANIMATING - 1);
+    FOLD_ANIMS.delete(details);
+    FOLD_BODIES.delete(body);
+    body.style.height = "";
+    body.style.overflowY = "";
+    body.style.opacity = "";
+  };
+  const rec: FoldAnim = {
+    kind   : "close",
+    body,
+    anim,
+    cancel : () => {
+      cleanup();
+      anim.cancel();
+    },
+  };
+  FOLD_ANIMS.set(details, rec);
+  anim.onfinish = () => {
+    if (!alive) return;
+    cleanup();
+    details.classList.remove("closing");
+    details.open = false;
+    on_done?.();
+    if (inside_log) {
+      if (at_end() && !HELD.pending) {
+        end_set(true);
+      }
+      SCROLL.y = LOG.scrollTop;
+      spot_sync();
+      mine_show();
+    }
+  };
+  anim.oncancel = () => cleanup();
+}
+
+function fold_grow(details: HTMLDetailsElement, body: HTMLElement, from_h: number): void {
+  if (STILL.matches || !details.open || details.classList.contains("closing")) {
+    return;
+  }
+  fold_cancel(details);
+  body.style.height = "";
+  body.style.overflowY = "clip";
+  const target_h = body.scrollHeight;
+  if (Math.abs(target_h - from_h) < 1) {
+    body.style.overflowY = "";
+    return;
+  }
+  FOLD_ANIMATING++;
+  FOLD_BODIES.add(body);
+  let alive = true;
+  const anim = body.animate(
+    [{ height: from_h.toFixed(2) + "px", opacity: from_h === 0 ? 0 : 1 }, { height: target_h.toFixed(2) + "px", opacity: 1 }],
+    { duration: 220, easing: "cubic-bezier(0.3, 0.1, 0.1, 1)" },
+  );
+  const cleanup = () => {
+    if (!alive) return;
+    alive = false;
+    FOLD_ANIMATING = Math.max(0, FOLD_ANIMATING - 1);
+    FOLD_ANIMS.delete(details);
+    FOLD_BODIES.delete(body);
+    body.style.height = "";
+    body.style.overflowY = "";
+    body.style.opacity = "";
+  };
+  const rec: FoldAnim = {
+    kind   : "open",
+    body,
+    anim,
+    cancel : () => {
+      cleanup();
+      anim.cancel();
+    },
+  };
+  FOLD_ANIMS.set(details, rec);
+  anim.onfinish = () => {
+    if (!alive) return;
+    cleanup();
+    SCROLL.y = LOG.scrollTop;
+    spot_sync();
+    mine_show();
+  };
+  anim.oncancel = () => cleanup();
+}
+
+function fold_animate_more(details: HTMLDetailsElement, clip: HTMLElement, opening: boolean): void {
+  glide_stop();
+  if (opening) {
+    end_set(false);
+    SCROLL.flushDist = 250;
+  }
+  const prev = fold_cancel(details);
+  if (STILL.matches) {
+    details.classList.remove("closing");
+    details.open = opening;
+    clip.style.maxHeight = "";
+    clip.style.height = "";
+    clip.style.overflowY = "";
+    if (!opening && at_end() && !HELD.pending) {
+      end_set(true);
+    }
+    SCROLL.y = LOG.scrollTop;
+    spot_sync();
+    mine_show();
+    return;
+  }
+  if (opening) {
+    const start_h = prev !== null ? prev.h : clip.getBoundingClientRect().height;
+    details.classList.remove("closing");
+    details.open = true;
+    clip.style.maxHeight = "none";
+    clip.style.overflowY = "clip";
+    const target_h = clip.scrollHeight;
+    if (Math.abs(target_h - start_h) < 1) {
+      clip.style.maxHeight = "";
+      clip.style.overflowY = "";
+      SCROLL.y = LOG.scrollTop;
+      spot_sync();
+      mine_show();
+      return;
+    }
+    FOLD_ANIMATING++;
+    FOLD_BODIES.add(clip);
+    let alive = true;
+    const anim = clip.animate(
+      [{ height: start_h.toFixed(2) + "px" }, { height: target_h.toFixed(2) + "px" }],
+      { duration: 220, easing: "cubic-bezier(0.3, 0.1, 0.1, 1)" },
+    );
+    const cleanup = () => {
+      if (!alive) return;
+      alive = false;
+      FOLD_ANIMATING = Math.max(0, FOLD_ANIMATING - 1);
+      FOLD_ANIMS.delete(details);
+      FOLD_BODIES.delete(clip);
+      clip.style.maxHeight = "";
+      clip.style.height = "";
+      clip.style.overflowY = "";
+    };
+    FOLD_ANIMS.set(details, { kind: "open", body: clip, anim, cancel: () => { cleanup(); anim.cancel(); } });
+    anim.onfinish = () => {
+      if (!alive) return;
+      cleanup();
+      SCROLL.y = LOG.scrollTop;
+      spot_sync();
+      mine_show();
+    };
+    anim.oncancel = () => cleanup();
+    return;
+  }
+  const start_h = prev !== null ? prev.h : clip.getBoundingClientRect().height;
+  details.open = true;
+  details.classList.add("closing");
+  clip.style.maxHeight = "none";
+  clip.style.overflowY = "clip";
+  const target_h = Math.min(320, start_h);
+  FOLD_ANIMATING++;
+  FOLD_BODIES.add(clip);
+  let alive = true;
+  const anim = clip.animate(
+    [{ height: start_h.toFixed(2) + "px" }, { height: target_h.toFixed(2) + "px" }],
+    { duration: 210, easing: "cubic-bezier(0.3, 0.1, 0.1, 1)" },
+  );
+  const cleanup = () => {
+    if (!alive) return;
+    alive = false;
+    FOLD_ANIMATING = Math.max(0, FOLD_ANIMATING - 1);
+    FOLD_ANIMS.delete(details);
+    FOLD_BODIES.delete(clip);
+    clip.style.maxHeight = "";
+    clip.style.height = "";
+    clip.style.overflowY = "";
+  };
+  FOLD_ANIMS.set(details, { kind: "close", body: clip, anim, cancel: () => { cleanup(); anim.cancel(); } });
+  anim.onfinish = () => {
+    if (!alive) return;
+    cleanup();
+    details.classList.remove("closing");
+    details.open = false;
+    if (at_end() && !HELD.pending) {
+      end_set(true);
+    }
+    SCROLL.y = LOG.scrollTop;
+    spot_sync();
+    mine_show();
+  };
+  anim.oncancel = () => cleanup();
+}
 
 function glide_stop(): void {
   for (const target of [ROWS_EL, TAIL_EL, ...TAIL_EL.children]) {
@@ -980,15 +1315,27 @@ function chat(): void {
   };
   $("#schedules .sched-close").onclick = () => sched_close();
   bind_backdrop(SCHED_DLG, () => sched_close());
-  SCHED_BODY.addEventListener("toggle", (ev) => {
-    const det = ev.target;
-    if (det instanceof HTMLDetailsElement && det.dataset.tool !== undefined) {
-      if (det.open) SCHED_OPEN_TOOLS.add(det.dataset.tool);
-      else SCHED_OPEN_TOOLS.delete(det.dataset.tool);
-    }
-  }, true);
   SCHED_BODY.addEventListener("click", (ev) => {
     const t = ev.target as HTMLElement;
+    const sched_sum = t.closest<HTMLElement>("details.msg.tool.line[data-tool] > summary");
+    if (sched_sum !== null && sched_sum.parentElement instanceof HTMLDetailsElement) {
+      ev.preventDefault();
+      const det = sched_sum.parentElement;
+      const tool_id = det.dataset.tool ?? "";
+      const full = det.querySelector<HTMLElement>(":scope > .full");
+      const opening = !det.open || det.classList.contains("closing");
+      if (full !== null) {
+        if (opening) {
+          SCHED_OPEN_TOOLS.add(tool_id);
+          fold_animate(det, full, true, false);
+        } else {
+          fold_animate(det, full, false, false, () => {
+            SCHED_OPEN_TOOLS.delete(tool_id);
+          });
+        }
+      }
+      return;
+    }
     const more = t.closest<HTMLElement>("[data-more]");
     if (more !== null && more.dataset.more !== undefined) {
       const id = more.dataset.more;
@@ -1082,7 +1429,7 @@ function chat(): void {
     }
     pages_fit();
     pick_place();
-    if (SCROLL.end && !LOG.hidden) {
+    if (SCROLL.end && !LOG.hidden && FOLD_ANIMATING === 0) {
       follow_snap();
     }
     draw();
@@ -1111,7 +1458,7 @@ function chat(): void {
     const dist = dist_from_bottom();
     if (HELD.pending && dist <= 4) {
       flush_in_place();
-    } else if (!HELD.pending && dist <= 2) {
+    } else if (!HELD.pending && dist <= 2 && FOLD_ANIMATING === 0) {
       end_set(true);
       SCROLL.flushDist = 250;
       SCROLL.at = null;
@@ -1140,7 +1487,7 @@ function chat(): void {
     }
     if (HELD.pending && ((scrollingDown && dist <= SCROLL.flushDist) || dist <= 4)) {
       flush_in_place();
-    } else if (!HELD.pending && dist <= 2) {
+    } else if (!HELD.pending && dist <= 2 && FOLD_ANIMATING === 0) {
       end_set(true);
       SCROLL.flushDist = 250;
     }
@@ -1164,7 +1511,7 @@ function chat(): void {
       LAST_LOG_W = lw;
       classify_wraps(true);
     }
-    if (SCROLL.end && !LOG.hidden) {
+    if (SCROLL.end && !LOG.hidden && FOLD_ANIMATING === 0) {
       follow_snap();
     }
   });
@@ -1172,12 +1519,12 @@ function chat(): void {
   keep.observe($("footer"), { box: "border-box" });
   keep.observe(COMP, { box: "border-box" });
   keep.observe(BOX);
-  // Handle every collapsible <summary> in #log synchronously: disable .follow before opening so top-down column expands strictly downwards with 0px drift
+  // Handle every collapsible <summary> in #log with smooth downward-pinned animations
   LOG.addEventListener("click", (ev) => {
     if (!(ev.target instanceof Element) || ev.target.closest("a, button") !== null) {
       return;
     }
-    const sum = ev.target.closest<HTMLElement>("details.line > summary, details.more > summary");
+    const sum = ev.target.closest<HTMLElement>("details.work-fold > summary, details.line > summary, details.more > summary");
     const details = sum?.parentElement;
     if (sum === null || !(details instanceof HTMLDetailsElement)) {
       return;
@@ -1185,6 +1532,20 @@ function chat(): void {
     const sel = getSelection();
     if (sel !== null && !sel.isCollapsed && sum.contains(sel.focusNode)) {
       ev.preventDefault();
+      return;
+    }
+    if (details.classList.contains("work-fold")) {
+      ev.preventDefault();
+      const clip = details.querySelector<HTMLElement>(":scope > .wk-clip");
+      const opening = !details.open || details.classList.contains("closing");
+      const wk = details.dataset.wk ?? null;
+      if (wk !== null) {
+        if (opening) OPENED_WORK.add(wk);
+        else OPENED_WORK.delete(wk);
+      }
+      if (clip !== null) {
+        fold_animate(details, clip, opening, true);
+      }
       return;
     }
     if (details.classList.contains("mem") && sum.dataset.act !== undefined) {
@@ -1196,67 +1557,87 @@ function chat(): void {
       if (opening) {
         end_set(false);
         SCROLL.flushDist = 250;
-      }
-      act(action);
-      if (!opening && (!SCROLL.end || HELD.pending) && action.$ === "Shut") {
-        hydrate_mem_in_place(action.ref);
-        if (at_end() && !HELD.pending) {
-          end_set(true);
+        if (action.$ === "Open") {
+          MEM_OPENING.add(action.ref);
         }
-        mine_show();
+        act(action);
+      } else if (action.$ === "Shut") {
+        const ref = action.ref;
+        const full = details.querySelector<HTMLElement>(":scope > .full");
+        if (full !== null) {
+          fold_animate(details, full, false, true, () => {
+            act({ $: "Shut", ref });
+            if (!SCROLL.end || HELD.pending) {
+              hydrate_mem_in_place(ref);
+            }
+          });
+        } else {
+          act(action);
+          if (!SCROLL.end || HELD.pending) {
+            hydrate_mem_in_place(ref);
+          }
+        }
       }
       return;
     }
     if (details.classList.contains("more")) {
       ev.preventDefault();
-      glide_stop();
-      const opening = !details.open;
-      if (opening) {
-        end_set(false);
-        SCROLL.flushDist = 250;
+      const opening = !details.open || details.classList.contains("closing");
+      const clip = details.previousElementSibling;
+      if (clip instanceof HTMLElement && clip.classList.contains("clip")) {
+        fold_animate_more(details, clip, opening);
+      } else {
+        glide_stop();
+        if (opening) {
+          end_set(false);
+          SCROLL.flushDist = 250;
+        }
+        details.open = opening;
+        if (!opening && at_end() && !HELD.pending) end_set(true);
+        SCROLL.y = LOG.scrollTop;
+        spot_sync();
+        mine_show();
       }
-      details.open = opening;
-      if (!opening && at_end() && !HELD.pending) {
-        end_set(true);
-      }
-      SCROLL.y = LOG.scrollTop;
-      spot_sync();
-      mine_show();
       return;
     }
     if (details.classList.contains("line")) {
       ev.preventDefault();
-      glide_stop();
-      const opening = !details.open;
+      const opening = !details.open || details.classList.contains("closing");
       const of = details.dataset.of ?? null;
-      if (opening) {
-        end_set(false);
-        SCROLL.flushDist = 250;
+      if (of !== null) {
+        if (opening) OPENED.add(of);
+        else OPENED.delete(of);
+        opened_keep();
       }
-      details.open = opening;
       if (opening) {
         if (details.dataset.stub !== undefined) {
           stub_fill(details);
         } else {
           lazy_open(details);
         }
-      } else if (details.dataset.stub !== undefined) {
-        details.querySelector(":scope > .full")?.remove();
-      }
-      if (of !== null) {
-        if (opening) {
-          OPENED.add(of);
+        const full = details.querySelector<HTMLElement>(":scope > .full");
+        if (full !== null) {
+          fold_animate(details, full, true, true);
         } else {
-          OPENED.delete(of);
+          glide_stop();
+          end_set(false);
+          SCROLL.flushDist = 250;
+          details.open = true;
         }
-        opened_keep();
+      } else {
+        const full = details.querySelector<HTMLElement>(":scope > .full");
+        if (full !== null) {
+          fold_animate(details, full, false, true, () => {
+            if (details.dataset.stub !== undefined) {
+              details.querySelector(":scope > .full")?.remove();
+            }
+          });
+        } else {
+          glide_stop();
+          details.open = false;
+          if (at_end() && !HELD.pending) end_set(true);
+        }
       }
-      if (!opening && at_end() && !HELD.pending) {
-        end_set(true);
-      }
-      SCROLL.y = LOG.scrollTop;
-      spot_sync();
-      mine_show();
     }
   }, true);
   addEventListener("resize", resized);
@@ -2039,6 +2420,9 @@ function find_row_by_line(rows: View.Row[], id: number | null, of: string | null
       if ((id !== null && r.id === id) || (of !== null && r_of === of)) {
         return r;
       }
+    } else if (r.$ === "Work") {
+      const hit = find_row_by_line(r.rows, id, of);
+      if (hit !== null) return hit;
     } else if (r.$ === "Sum" && r.rows !== null) {
       const hit = find_row_by_line(r.rows, id, of);
       if (hit !== null) return hit;
@@ -2053,13 +2437,19 @@ function hydrate_mem_in_place(ref: string): void {
   for (const s of ROWS_EL.querySelectorAll<HTMLElement>("details.mem > summary[data-act]")) {
     try {
       const parsed = JSON.parse(s.dataset.act ?? "") as { ref?: string };
-      if (parsed.ref === ref && s.parentElement instanceof HTMLElement) {
+      if (parsed.ref === ref && s.parentElement instanceof HTMLDetailsElement) {
         const next = morph(s.parentElement, Html.row_html(row));
         if (next !== s.parentElement) {
           s.parentElement.replaceWith(next);
         }
         Box.box_sizes(next);
         tts_rebind();
+        if (next instanceof HTMLDetailsElement && next.open && MEM_OPENING.delete(ref)) {
+          const full = next.querySelector<HTMLElement>(":scope > .full");
+          if (full !== null) {
+            fold_grow(next, full, 0);
+          }
+        }
         SCROLL.y = LOG.scrollTop;
         return;
       }
@@ -2081,11 +2471,19 @@ function hydrate_stubs_in_place(): void {
     const of = d.dataset.of ?? null;
     const row = find_row_by_line(body, id, of);
     if (row === null) continue;
+    const prev_full = d.querySelector<HTMLElement>(":scope > .full");
+    const from_h = prev_full?.getBoundingClientRect().height ?? 0;
     const next = morph(d, Html.row_html(row));
     if (next !== d) {
       d.replaceWith(next);
     }
     Box.box_sizes(next);
+    if (next instanceof HTMLDetailsElement && next.open) {
+      const full = next.querySelector<HTMLElement>(":scope > .full");
+      if (full !== null) {
+        fold_grow(next, full, from_h);
+      }
+    }
     SCROLL.y = LOG.scrollTop;
   }
 }
@@ -2750,14 +3148,18 @@ function opened_keep(): void {
 }
 
 // classes a row's state turns on and off, not what row it is
-const PASSING = new Set(["writing", "queued", "typing", "running"]);
+const PASSING = new Set(["writing", "queued", "typing", "running", "live", "closing"]);
 
-// a markup's opening tag, and what row it is: its message's id, or its kind
+// a markup's opening tag, and what row it is: its work key, message id, or kind
 function open_of(html: string): string {
   return html.slice(0, html.indexOf(">") + 1);
 }
 
 function key_of(open: string, own = true): string {
+  const wk = own ? / data-wk="([^"]*)"/.exec(open) : null;
+  if (wk !== null) {
+    return "#wk:" + wk[1];
+  }
   const id = own ? / data-a="([^"]*)"/.exec(open) : null;
   const tag = /^<([a-z0-9]+)/.exec(open)?.[1] ?? "";
   const kind = (/ class="([^"]*)"/.exec(open)?.[1] ?? "").split(" ").filter((c) => !PASSING.has(c)).join(" ");
@@ -2805,15 +3207,24 @@ function markup(el: Element, htmls: string[], spares: Element[] | null = null): 
     child.remove();
   }
   const created = kids.filter((k) => !k.isConnected);
-  // a tool row the user opened stays open when it is made anew (#121)
-  for (const kid of created.filter(() => OPENED.size > 0)) {
-    for (const d of [kid, ...kid.querySelectorAll("details.line[data-of]")]) {
-      if (d instanceof HTMLDetailsElement && d.dataset.of !== undefined && OPENED.has(d.dataset.of)) {
-        d.open = true;
-        if (d.dataset.stub !== undefined) {
-          stub_fill(d);
-        } else {
-          lazy_open(d);
+  // a tool row or work block the user opened stays open when made anew (#121, #382)
+  for (const kid of created) {
+    if (OPENED_WORK.size > 0) {
+      for (const w of [kid, ...kid.querySelectorAll("details.work-fold[data-wk]")]) {
+        if (w instanceof HTMLDetailsElement && w.dataset.wk !== undefined && OPENED_WORK.has(w.dataset.wk)) {
+          w.open = true;
+        }
+      }
+    }
+    if (OPENED.size > 0) {
+      for (const d of [kid, ...kid.querySelectorAll("details.line[data-of]")]) {
+        if (d instanceof HTMLDetailsElement && d.dataset.of !== undefined && OPENED.has(d.dataset.of)) {
+          d.open = true;
+          if (d.dataset.stub !== undefined) {
+            stub_fill(d);
+          } else {
+            lazy_open(d);
+          }
         }
       }
     }
@@ -2880,8 +3291,13 @@ function morph(was: Element, html: string): Element {
       nodes_set(was, html_parse(html));
     }
   }
+  for (const w of [was, ...was.querySelectorAll("details.work-fold[data-wk]")]) {
+    if (w instanceof HTMLDetailsElement && w.dataset.wk !== undefined && OPENED_WORK.has(w.dataset.wk) && !w.open && !FOLD_ANIMS.has(w)) {
+      w.open = true;
+    }
+  }
   for (const d of [was, ...was.querySelectorAll("details.line[data-of]")]) {
-    if (d instanceof HTMLDetailsElement && d.dataset.of !== undefined && OPENED.has(d.dataset.of) && !d.open) {
+    if (d instanceof HTMLDetailsElement && d.dataset.of !== undefined && OPENED.has(d.dataset.of) && !d.open && !FOLD_ANIMS.has(d)) {
       d.open = true;
     }
   }
@@ -3016,21 +3432,35 @@ function lazy_open(el: HTMLDetailsElement): void {
 function attrs_set(was: Element, now: Element): void {
   const was_of = was.getAttribute("data-of");
   const now_of = now.getAttribute("data-of");
+  const was_wk = was.getAttribute("data-wk");
+  const now_wk = now.getAttribute("data-wk");
   const promoted = was instanceof HTMLDetailsElement && was.matches("details.line:not(.agent)") && was.open && was_of === null && now_of !== null;
   if (promoted) {
     OPENED.add(now_of);
     opened_keep();
   }
+  const anim_det = was instanceof HTMLDetailsElement ? FOLD_ANIMS.get(was) : undefined;
+  const keep_style = was instanceof HTMLElement && FOLD_BODIES.has(was);
   const is_mem = was.classList.contains("mem") || now.classList.contains("mem");
-  const mine = (a: Attr) => (a.name === "open" && !is_mem && (was_of === now_of || promoted)) || (a.name === "style" && was.matches("iframe.page"));
+  const is_wk = was.classList.contains("work-fold") || now.classList.contains("work-fold");
+  const is_more = was.classList.contains("more") || now.classList.contains("more");
+  const keep_open = anim_det !== undefined || (!is_mem && (is_wk ? was_wk === now_wk : is_more || was_of === now_of || promoted));
+  const label_swapped = !STILL.matches && was.classList.contains("wk-label") && was.getAttribute("data-lbl") !== now.getAttribute("data-lbl") && was.closest(".work-fold.live") !== null;
+  const mine = (a: Attr) => (a.name === "open" && keep_open) || (a.name === "style" && (was.matches("iframe.page") || keep_style));
   for (const a of [...was.attributes].filter((a) => !mine(a) && !now.hasAttribute(a.name))) {
     was.removeAttribute(a.name);
   }
-  for (const a of [...now.attributes].filter((a) => was.getAttribute(a.name) !== a.value)) {
+  for (const a of [...now.attributes].filter((a) => !mine(a) && was.getAttribute(a.name) !== a.value)) {
     was.setAttribute(a.name, a.value);
   }
-  if (was instanceof HTMLDetailsElement && is_mem) {
+  if (anim_det !== undefined && was instanceof HTMLDetailsElement) {
+    was.open = true;
+    was.classList.toggle("closing", anim_det.kind === "close");
+  } else if (was instanceof HTMLDetailsElement && is_mem) {
     was.open = now.hasAttribute("open");
+  }
+  if (label_swapped) {
+    was.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }], { duration: 200, easing: "ease-out" });
   }
 }
 
@@ -3118,19 +3548,66 @@ function paint_now(): void {
   mine_show();
 }
 
+function track_work_times(rows: View.Row[]): void {
+  const now = Date.now();
+  for (const r of rows) {
+    if (r.$ === "Work") {
+      if (r.live) {
+        if (!WORK_TIMERS.has(r.key)) {
+          WORK_TIMERS.set(r.key, now);
+        }
+      } else {
+        const started = WORK_TIMERS.get(r.key);
+        if (started !== undefined) {
+          WORK_TIMERS.delete(r.key);
+          Html.work_secs_set(r.key, Math.max(1, Math.round((now - started) / 1000)));
+        }
+      }
+    }
+  }
+}
+
 function render_log_dom(shown: string, redraw_rows: boolean): { rows_created: Element[]; tail_created: Element[] } {
+  const stub_heights = new Map<HTMLDetailsElement, number>();
+  if (redraw_rows) {
+    for (const d of ROWS_EL.querySelectorAll<HTMLDetailsElement>("details.line[open][data-stub]")) {
+      const full = d.querySelector<HTMLElement>(":scope > .full");
+      if (full !== null) stub_heights.set(d, full.getBoundingClientRect().height);
+    }
+  }
   const spares = P.drawn === shown ? [...TAIL_EL.children] : null;
   let body_sig = HELD.body_sig;
   let rows_created: Element[] = [];
-  if (redraw_rows) {
-    const body_html = View.view_body(v).map(Html.row_html);
+  const body_rows = redraw_rows ? View.view_body(v) : null;
+  const tail_rows = View.view_tail(v);
+  if (body_rows !== null) track_work_times(body_rows);
+  track_work_times(tail_rows);
+  if (body_rows !== null) {
+    const body_html = body_rows.map(Html.row_html);
     body_sig = body_html.join("\0");
     rows_created = markup(ROWS_EL, body_html, spares);
     Box.box_sizes(ROWS_EL);
     P.rows = false;
     P.drawn = shown;
+    for (const [d, from_h] of stub_heights) {
+      if (d.isConnected && d.open && d.dataset.stub === undefined) {
+        const full = d.querySelector<HTMLElement>(":scope > .full");
+        if (full !== null) fold_grow(d, full, from_h);
+      }
+    }
+    if (MEM_OPENING.size > 0) {
+      for (const s of ROWS_EL.querySelectorAll<HTMLElement>("details.mem[open] > summary[data-act]")) {
+        try {
+          const parsed = JSON.parse(s.dataset.act ?? "") as { ref?: string };
+          if (parsed.ref !== undefined && MEM_OPENING.delete(parsed.ref) && s.parentElement instanceof HTMLDetailsElement) {
+            const full = s.parentElement.querySelector<HTMLElement>(":scope > .full");
+            if (full !== null) fold_grow(s.parentElement, full, 0);
+          }
+        } catch {}
+      }
+    }
   }
-  const tail_html = View.view_tail(v).map(Html.row_html);
+  const tail_html = tail_rows.map(Html.row_html);
   const tail_created = markup(TAIL_EL, tail_html, spares === null ? null : []);
   Box.box_sizes(TAIL_EL);
   HELD.body_sig = body_sig;
@@ -3246,7 +3723,7 @@ function paint(force_flush = false): void {
     SCROLL.flushDist = 250;
   }
   const animate_live = same_live && v.on === v.agent && !force_flush && RENEW.back === null && !SCROLL.jump;
-  const want_glide = animate_live && follow && !STILL.matches;
+  const want_glide = animate_live && follow && !STILL.matches && FOLD_ANIMATING === 0;
   const old_rows = animate_live ? new Set<Element>(ROWS_EL.children) : null;
   const ref = want_glide ? (ROWS_EL.lastElementChild ?? TAIL_EL.firstElementChild) : null;
   const ref_top = ref?.getBoundingClientRect().top ?? 0;
@@ -5963,10 +6440,6 @@ function settings_draw(page: Page, seq: number, root: ParentNode = $("#account")
     }
   };
   const sync = (previous: Page, skip_key = "") => {
-    if (!dirty.has("thinking")) {
-      const box_el = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
-      if (box_el !== null) box_el.checked = row("thinking")?.value === "on";
-    }
     if (!dirty.has("openai_fast")) {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="openai_fast"]`);
       if (box_el !== null) box_el.checked = row("openai_fast")?.value === "on";
@@ -6045,9 +6518,7 @@ function settings_draw(page: Page, seq: number, root: ParentNode = $("#account")
     } else if (key === "tts_zdr") {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="tts_zdr"]`);
       if (box_el !== null) box_el.checked = row("tts_zdr")?.value === "on";
-    } else if (key === "thinking") {
-      const box_el = form.querySelector<HTMLInputElement>(`input[name="thinking"]`);
-      if (box_el !== null) box_el.checked = row("thinking")?.value === "on";
+
     } else if (key === "openai_fast") {
       const box_el = form.querySelector<HTMLInputElement>(`input[name="openai_fast"]`);
       if (box_el !== null) box_el.checked = row("openai_fast")?.value === "on";

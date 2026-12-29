@@ -15,33 +15,6 @@ const KIND: Record<Kind, Look> = {
   team : { dim: true, it: false },
 };
 
-const TOOL: Record<string, string> = {
-  zoom          : "🔍",
-  search_memory : "🔎",
-  shell         : "⌨️",
-  view_media    : "🖼️",
-  schedule      : "⏰",
-  message       : "💬",
-  agent         : "🤖",
-  stop_job      : "✋",
-  // history-only glyphs for removed tools
-  spawn         : "🐣",
-  tell          : "💬",
-  stop          : "✋",
-  view_image    : "🖼️",
-  read          : "📖",
-  write         : "📄",
-  edit          : "📝",
-  view_video    : "🎞️",
-  schedules     : "⏰",
-  unschedule    : "⏰",
-};
-const TOOL_ANY = "🔧";
-
-export function tool_glyph(name: string): string {
-  return TOOL[name] ?? TOOL_ANY;
-}
-
 export function theme_css(): string {
   return Object.entries(KIND).map(([k, look]) => look_css(k, look)).join("");
 }

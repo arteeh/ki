@@ -1253,7 +1253,7 @@ namespace Chat {
     const context = talking ? { at: () => chat.mem.count, bytes: (from: number, to: number) => Memory.talk_size(chat.mem, to, from) } : undefined;
     const is_temp = (Team.get(chat.id)?.temp ?? 0) !== 0;
     const fresh = is_temp && !Chat.has_acted(chat);
-    const ask = { ...Pick.ask(chat.pick, config.OFFER.catalog), ...Chat.system(chat), chat: chat.id, searches: true, server, blocks, talk: talking, no_wait: true, fresh, limits, who: chat.who, warm, used, cut, context, minds: config.THINKING };
+    const ask = { ...Pick.ask(chat.pick, config.OFFER.catalog), ...Chat.system(chat), chat: chat.id, searches: true, server, blocks, talk: talking, no_wait: true, fresh, limits, who: chat.who, warm, used, cut, context };
     chat.model = model;
     chat.asked = true;
     return ask;
@@ -3247,7 +3247,7 @@ namespace Chat {
     const sent = run.sent.flatMap(({ m }) => Array.from({ length: m.end - m.id }, (_, k) => m.id + k));
     const bg = Tools.bg(chat.tools, (agent) => agent === chat.who);
     const ag = Team.get(chat.id);
-    return { $: "state", agent: chat.id, busy: run.busy || Chat.has_deferred_turn(chat), wait: Chat.waits(chat), pick: chat.pick, ...config.OFFER, importing, limit: run.limit, queue, sent, sums: Chat.sums(chat), again: chat.mem.again, timers, mcp, talk, bg, draft: chat.mem.draft, draft_rev: chat.draft_rev, recording: [...chat.recording].map((s) => s.data.tab), transcribing: chat.transcribing > 0, build: BUILD, thinking: config.THINKING, voice: config.voice_ready(), tts: config.tts_ready(), tts_max: config.tts_max_chars_active(), tts_key: config.tts_fingerprint(ag?.tts_voice), tts_speed: ag?.tts_speed ?? config.TTS_SPEED, skills: Tools.slashes(chat.tools) };
+    return { $: "state", agent: chat.id, busy: run.busy || Chat.has_deferred_turn(chat), wait: Chat.waits(chat), pick: chat.pick, ...config.OFFER, importing, limit: run.limit, queue, sent, sums: Chat.sums(chat), again: chat.mem.again, timers, mcp, talk, bg, draft: chat.mem.draft, draft_rev: chat.draft_rev, recording: [...chat.recording].map((s) => s.data.tab), transcribing: chat.transcribing > 0, build: BUILD, voice: config.voice_ready(), tts: config.tts_ready(), tts_max: config.tts_max_chars_active(), tts_key: config.tts_fingerprint(ag?.tts_voice), tts_speed: ag?.tts_speed ?? config.TTS_SPEED, skills: Tools.slashes(chat.tools) };
   }
 
   export function sums(chat: Chat): Sums | null {

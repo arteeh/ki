@@ -36,7 +36,6 @@ type Made = {
   memory_context    : number;
   after             : string;
   hops              : number;
-  thinking          : boolean;
   off               : string[];
 };
 
@@ -84,7 +83,6 @@ export const SETTINGS: Setting[] = [
   { key: "summary_max_bytes", def: "768",                          server_only: true },
   { key: "memory_context",    def: "128",                          server_only: true },
   { key: "hops",              def: "4",                            server_only: true },
-  { key: "thinking",          def: "off",                          server_only: false },
   { key: "after",             def: "",                             server_only: true },
 ];
 
@@ -392,7 +390,6 @@ export let   TTS_SPEED      = MADE.tts_speed;
 export let   TTS_ZDR        = MADE.tts_zdr;
 export let   AFTER          = MADE.after;
 export let   HOPS           = MADE.hops;
-export let   THINKING       = MADE.thinking;
 
 export let   COMPACTOR         = MADE.compactor;
 export let   COMPACTOR_WHY     = MADE.compactor_why;
@@ -838,7 +835,6 @@ export function config_make(file: Record<string, unknown>): Made {
     memory_context    : config_int("memory_context", config_value(file, "memory_context"), 16, 1024) * 1000,
     after             : config_value(file, "after"),
     hops              : config_hops(config_value(file, "hops")),
-    thinking          : config_value(file, "thinking") === "on",
     off               : items(file.mcp_off).filter((name): name is string => typeof name === "string"),
   };
 }
@@ -1281,7 +1277,6 @@ export function config_reload(): void {
   MEMORY_CONTEXT = made.memory_context;
   AFTER = made.after;
   HOPS = made.hops;
-  THINKING = made.thinking;
   MCP_OFF = made.off;
   FOLLOWED = config_usable().join();
   RELOAD++;
