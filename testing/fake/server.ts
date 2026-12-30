@@ -5,12 +5,12 @@ import { CASES, type Kind, type Vendor } from "./cases.ts";
 
 export type UsageMode = "none" | "zero" | "late" | "dup" | "after";
 
-type DbStepSpec = { step_type: number; status?: number; payload: string };
+type DbStepSpec = { step_type: number; status?: number; payload: string; raw_blob_b64?: string };
 
 export type Order =
   | { what: "reply"; text: string; think?: string; pace?: number; usage?: UsageMode; no_db?: boolean }
   | { what: "tool"; calls: Array<[string, unknown]>; pace?: number; usage?: UsageMode; no_db?: boolean }
-  | { what: "error"; kind: Kind; reset: number; prefix?: string; meta?: "update" | "result"; split?: boolean; text?: string; think?: string; stop_reason?: string; db_step?: DbStepSpec; no_db?: boolean; once?: boolean }
+  | { what: "error"; kind: Kind; reset: number; prefix?: string; meta?: "update" | "result"; meta_extra?: Record<string, unknown>; split?: boolean; text?: string; think?: string; stop_reason?: string; db_step?: DbStepSpec; no_db?: boolean; once?: boolean }
   | { what: "stall"; ms: number }
   | { what: "cut" };
 

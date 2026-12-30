@@ -1898,6 +1898,13 @@ namespace Chat {
       Chat.ran(chat, run, ev);
       return;
     }
+    if (ev.$ === "Clear") {
+      const kept = run.live.filter((l) => l.kind !== ev.kind);
+      if (kept.length !== run.live.length) {
+        Chat.live(chat, run, kept);
+      }
+      return;
+    }
     const answered = ev.$ === "Entry" && ev.kind === "echo" && ev.of !== undefined ? run.calls.get(ev.of) : undefined;
     if (answered !== undefined) {
       answered.answered = true;

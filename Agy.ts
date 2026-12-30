@@ -136,19 +136,26 @@ const SPAN = SPAN_PART + "(?:(?:" + WS + "*," + WS + "*(?:and" + WS + "+)?|" + W
 const ISO = "\\d{4}-\\d\\d-\\d\\dT[\\d:.]+(?:Z|[+-]\\d\\d:?\\d\\d)?";
 
 // agy masks upstream errors behind end_turn/refusal and writes step_type 17
-// to conversations/<sessionId>.db (#385); hold trailing ⚠ lines until turn end
+// to conversations/<sessionId>.db (#385); hold trailing banner lines until turn end
 const QUOTA_PREFIX = new RegExp("^⚠[\\uFE0E\\uFE0F]?" + WS + "+");
 const QUOTA_HOLD_MAX = 2048;
 const SESSION_ID_RE = /^[\w-]+$/;
 const STEP_ERROR = 17;
-const QUOTA_FALLBACK = /\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|code\s+429|HTTP\s+429|too\s+many\s+requests|(?:quota|(?:usage|rate|third[\s-]+party(?:\s+usage)?)\s+limit)\s+(?:has\s+been\s+|is\s+|was\s+)?(?:reached|exceeded|exhausted))\b/i;
+const QUOTA_FALLBACK = /\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|code\s+429|HTTP\s+429|too\s+many\s+requests|(?:(?:quota|usage|rate|daily|third[\s-]+party(?:\s+usage)?)\s+limit|quota)\s+(?:has\s+been\s+|is\s+|was\s+)?(?:reached|exceeded|exhausted)|(?:reached|exceeded|exhausted)\s+(?:your\s+)?(?:(?:quota|usage|rate|daily|third[\s-]+party(?:\s+usage)?)\s+limit|quota))\b/i;
 const NETWORK_BANNER = /^There was a network issue connecting to the server\b/i;
+const AGENT_ERR_BANNER = /^Agent execution terminated due to error\.?$/i;
+const HOLD_BANNERS = [
+  "there was a network issue connecting to the server",
+  "agent execution terminated due to error",
+  "eof",
+];
 const TRANSPORT_ERR = /stream idle timeout|network issue connecting to the server|unexpected eof|(?:stream|transport|read|write|http|rpc|conn)[^.\n]*\beof\b|:\s*eof\b|^eof$|connection reset|broken pipe|i\/o timeout|tls handshake timeout|context deadline exceeded|transport error|dial tcp|no such host/i;
 const GO_DUR_PART = /(\d+(?:\.\d+)?)\s*(ns|us|µs|μs|ms|[dhms])(?![a-zµμ])/gi;
-const RESETS_IN_GO = /\bResets?\s+in\s+((?:\d+(?:\.\d+)?\s*(?:ns|us|µs|μs|ms|[dhms])\s*)+)/i;
-const QUOTA_RESET_TS = new RegExp("quotaResetTimeStamp[\"']?\\s*[:=]\\s*[\"']?(" + ISO + ")", "gi");
-const QUOTA_RESET_DELAY = /quotaResetDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?:[ \t]*\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms]))*)/gi;
-const RETRY_DELAY = /retryDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?:[ \t]*\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms]))*)/gi;
+const RESETS_IN_GO = /\bResets?\s+in\s+((?:\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?![a-zµμ]))(?:[ \t]*\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?![a-zµμ]))*)(?![ \t]*\d|[a-zµμ])/i;
+const ISO_EXACT = new RegExp("^" + ISO + "$");
+const QUOTA_RESET_TS = /quotaResetTimeStamp["']?\s*[:=]\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,"'}\]);\r\n]+))/gi;
+const QUOTA_RESET_DELAY = /quotaResetDelay["']?\s*[:=]\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,"'}\]);\r\n]+))/gi;
+const RETRY_DELAY = /retryDelay["']?\s*[:=]\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,"'}\]);\r\n]+))/gi;
 const QUOTA_RESET_SPAN = new RegExp(
   "\\b(?:reset(?:s|ting)?|try" + WS + "+again|retr(?:y|ying))(?::?" + WS + "+(?:in|after))?[: \\t\\u00A0]+(" + SPAN + ")",
   "i",
@@ -159,8 +166,9 @@ const QUOTA_RESET_ISO = new RegExp(
 );
 const QUOTA_ISO = new RegExp(ISO);
 
-type DbMark = { path: string; idx: number; dev: number | null; ino: number | null } | null;
-type DbStep = { idx: number; step_type: number; status: number | string | null; payload: string };
+type QuotaMeta = { why: string; sources: string[] };
+type DbMark = { idx: number; dev: number | null; ino: number | null } | null;
+type DbStep = { step_type: number; payload: Uint8Array | string };
 type CallEnd = Partial<End> & { limit?: { until: number | null; why: string }; preload?: boolean; stale?: boolean };
 
 // agy's words for a sign-in it doesn't have, or has no longer
@@ -277,7 +285,7 @@ type Turn = {
   raw_len       : number;
   raw_trim      : number;
   held          : string;
-  quota         : string | null;
+  quota         : QuotaMeta | null;
   quota_say     : string;
   replies       : string[];
   mind          : string;
@@ -1241,34 +1249,51 @@ export namespace Agy {
       if (s.id !== "") {
         LIVE_IDS.delete(s.id);
       }
-      const state = path.join(Agy.home(), ".gemini", "antigravity-cli");
-      const kept = [...LIVE_IDS];
-      for (const sub of ["conversations", "brain", "annotations", "implicit", "log", "crashes"]) {
-        const at = path.join(state, sub);
-        let entries: string[] = [];
-        try {
-          entries = fs.existsSync(at) ? fs.readdirSync(at) : [];
-        } catch {
-          continue;
-        }
-        for (const f of entries) {
-          if (kept.some((id) => f.startsWith(id))) {
-            continue;
-          }
-          let old = false;
-          try {
-            old = (fs.statSync(path.join(at, f), { throwIfNoEntry: false })?.mtimeMs ?? Infinity) < Date.now() - OLD;
-          } catch {}
-          if ((s.id !== "" && f.startsWith(s.id)) || old) {
+      const safe_home = Agy.verified_home();
+      if (safe_home !== null) {
+        const state = Agy.verified_dir(safe_home, [".gemini", "antigravity-cli"]);
+        const kept = [...LIVE_IDS];
+        if (state !== null) {
+          for (const sub of ["conversations", "brain", "annotations", "implicit", "log", "crashes"]) {
+            const at = Agy.verified_dir(state, [sub]);
+            if (at === null) {
+              continue;
+            }
+            let entries: string[] = [];
             try {
-              fs.rmSync(path.join(at, f), { recursive: true, force: true });
-            } catch {}
+              entries = fs.readdirSync(at);
+            } catch {
+              continue;
+            }
+            for (const f of entries) {
+              if (kept.some((id) => f.startsWith(id))) {
+                continue;
+              }
+              const target = path.join(at, f);
+              let st: fs.Stats | undefined;
+              try {
+                st = fs.lstatSync(target, { throwIfNoEntry: false });
+              } catch {
+                continue;
+              }
+              if (st === undefined || st.isSymbolicLink()) {
+                continue;
+              }
+              const old = st.mtimeMs < Date.now() - OLD;
+              if ((s.id !== "" && f.startsWith(s.id)) || old) {
+                Agy.rm_no_follow(target);
+              }
+            }
+          }
+        }
+        const calls_dir = Agy.verified_dir(safe_home, ["calls"]);
+        if (calls_dir !== null) {
+          const base = path.basename(s.dir);
+          if (base !== "" && base !== "." && base !== ".." && path.join(calls_dir, base) === path.resolve(calls_dir, path.relative(path.join(Agy.home(), "calls"), s.dir))) {
+            Agy.rm_no_follow(path.join(calls_dir, base));
           }
         }
       }
-      try {
-        fs.rmSync(s.dir, { recursive: true, force: true });
-      } catch {}
     } finally {
       if (s.id !== "") {
         LIVE_IDS.delete(s.id);
@@ -1532,7 +1557,7 @@ export namespace Agy {
   // one session: Ki's view as its prompt, at the model and thinking level
   // picked; quiet too long (Ki's tools running aside) or stopped, at any
   // step from agy's start on, it ends
-  export async function call(ask: Ask, blocks: Block[], ask_handoff: Block[], init_steers: Block[], done_handoff: Block[], emit: Emit, push_seen: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steered: (say: Say) => void): Promise<Partial<End> & { limit?: { until: number | null; why: string }; preload?: boolean; stale?: boolean }> {
+  export async function call(ask: Ask, blocks: Block[], ask_handoff: Block[], init_steers: Block[], done_handoff: Block[], emit: Emit, push_seen: Emit, on: (ev: Event) => void, signal: AbortSignal, acted: { v: boolean }, fresh: () => void, steered: (say: Say) => void): Promise<CallEnd> {
     const start_at = ask.context?.at() ?? 0;
     const t: Turn = { ask, emit, on, acted, fresh, tools: new Map(), words: "", line: "", fence: null, link: link_filter(), raw_len: 0, raw_trim: 0, held: "", quota: null, quota_say: "", replies: [], mind: "", thought: false, spoke: false, prompting: false, step_at: start_at, step_updates: 0, step_streamed: false, pending_used: null, last_used: null, last_at: start_at, missed_step: false, handed: new Map() };
     let timer: Timer | undefined;
@@ -1990,72 +2015,40 @@ export namespace Agy {
       const stopped = str(get(got, "stopReason"));
       if (stopped === "end_turn" || stopped === "refusal") {
         const held = t.held;
-        const meta_quota = t.quota ?? Agy.quota_meta(got);
+        const result_meta = Agy.quota_meta(got);
+        const meta_quota: QuotaMeta | null = t.quota === null
+          ? result_meta
+          : result_meta === null
+            ? t.quota
+            : { why: t.quota.why, sources: [...new Set([...t.quota.sources, ...result_meta.sources])] };
         const db_res = Agy.read_db_step(id, db_mark);
         const err_step = db_res.ok && db_res.step !== null && db_res.step.step_type === STEP_ERROR ? db_res.step : null;
         if (err_step !== null) {
           s.invalidated = true;
           t.held = "";
-          Agy.flush_links(t);
-          const out = Agy.classify_step_error(err_step.payload, held, t.quota_say, meta_quota, stopped);
+          const { end: out, banners } = Agy.classify_step_error_detail(err_step.payload, held, t.quota_say, meta_quota, stopped);
           const err_why_str = out.limit?.why ?? out.why ?? out.text ?? "";
-          if (t.words !== "") {
-            const cleaned = Agy.strip_error_banner(t.words, err_why_str, err_step.payload);
-            if (cleaned.trim() !== "") {
-              t.words = cleaned;
-              Agy.flush_mind(t);
-              Agy.flush(t);
-            } else {
-              Agy.flush_mind(t);
-              Agy.discard_words(t);
-            }
-          } else {
-            Agy.flush_mind(t);
-          }
+          Agy.finish_error_words(t, [err_why_str, ...banners]);
           if (ask.patient !== true && err_why_str !== "") {
             console.error("google-sub: " + err_why_str.slice(0, 300));
           }
           return out;
         }
         if (stopped === "refusal" || meta_quota !== null) {
-          s.invalidated = true;
-          t.held = "";
-          if (held !== "" && stopped !== "refusal" && !QUOTA_PREFIX.test(held.trimStart())) {
+          const warned = Agy.quota_warning(held) ?? (t.quota !== null && held !== "" ? Agy.quota_warning(held + t.quota_say) : null);
+          const why_str = meta_quota?.why ?? warned ?? Agy.quota_warning(t.quota_say) ?? (held.trim().replace(QUOTA_PREFIX, "") || "usage limit reached");
+          const cands = [why_str, ...(warned === null ? [] : [warned]), t.quota_say.trim()].filter((v) => v !== "");
+          if (held !== "" && stopped !== "refusal" && !Agy.is_banner_text(held, cands)) {
+            t.held = "";
             Agy.filter_links(t, held);
           }
-          Agy.flush_links(t);
-          if (t.words.trim() !== "") {
-            Agy.flush_mind(t);
-            Agy.flush(t);
-          } else {
-            Agy.flush_mind(t);
-          }
-          const warned = Agy.quota_warning(held) ?? (t.quota !== null && held !== "" ? Agy.quota_warning(held + t.quota_say) : null);
-          const why_str = meta_quota ?? warned ?? Agy.quota_warning(t.quota_say) ?? (held.trim().replace(QUOTA_PREFIX, "") || "usage limit reached");
-          const until = Agy.parse_reset([why_str, t.quota_say, held]);
-          if (ask.patient !== true) {
-            console.error("google-sub: " + why_str.slice(0, 300));
-          }
-          return { limit: { until, why: why_str } };
+          return Agy.finish_limit(ask, s, t, why_str, [...(meta_quota?.sources ?? []), why_str, t.quota_say, held], cands);
         }
         const db_ok_non_err = db_res.ok && db_res.step !== null;
         if (!db_ok_non_err) {
           const warned = Agy.quota_warning(held);
           if (warned !== null) {
-            s.invalidated = true;
-            t.held = "";
-            Agy.flush_links(t);
-            if (t.words.trim() !== "") {
-              Agy.flush_mind(t);
-              Agy.flush(t);
-            } else {
-              Agy.flush_mind(t);
-            }
-            const until = Agy.parse_reset([warned, t.quota_say, held]);
-            if (ask.patient !== true) {
-              console.error("google-sub: " + warned.slice(0, 300));
-            }
-            return { limit: { until, why: warned } };
+            return Agy.finish_limit(ask, s, t, warned, [warned, t.quota_say, held], [warned]);
           }
         }
         if (held !== "") {
@@ -2163,7 +2156,7 @@ export namespace Agy {
       if (signal.aborted || why === "stop") {
         t.emit = push_seen;
       }
-      if (t.held !== "" && warned === null && combined === null) {
+      if (t.held !== "" && warned === null && combined === null && !Agy.is_banner_text(t.held, [])) {
         const held = t.held;
         t.held = "";
         Agy.filter_links(t, held);
@@ -2194,7 +2187,7 @@ export namespace Agy {
 
   // what a call that failed ends as: a quota or rate limit's wait, a sign-in
   // gone, a prompt too long
-  export function failed(ask: Ask, err: unknown): Partial<End> & { limit?: { until: number | null; why: string }; preload?: boolean } {
+  export function failed(ask: Ask, err: unknown): CallEnd {
     const why = err_why(err);
     if (ask.patient !== true) {
       console.error("google-sub: " + why.slice(0, 300));
@@ -2225,7 +2218,43 @@ export namespace Agy {
     return at > now ? at : null;
   }
 
-  export function quota_meta(x: unknown): string | null {
+  export function meta_reset_sources(x: unknown, depth = 0, out: string[] = []): string[] {
+    if (depth > 6 || x === null || x === undefined) {
+      return out;
+    }
+    if (Array.isArray(x)) {
+      for (const item of x) {
+        Agy.meta_reset_sources(item, depth + 1, out);
+      }
+      return out;
+    }
+    if (!rec(x)) {
+      return out;
+    }
+    const push_val = (k: string, v: unknown) => {
+      if (typeof v === "string" && v.trim() !== "") {
+        out.push(k + '="' + v.trim() + '"');
+      } else if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+        if (k === "quotaResetTimeStamp") {
+          const ms = v > 1e12 ? v : v * 1e3;
+          out.push(k + '="' + new Date(ms).toISOString() + '"');
+        } else {
+          out.push(k + '="' + v + 's"');
+        }
+      }
+    };
+    push_val("quotaResetTimeStamp", x.quotaResetTimeStamp ?? x.resetAt ?? x.reset_at ?? x.resetsAt ?? x.resets_at);
+    push_val("quotaResetDelay", x.quotaResetDelay ?? x.resetDelay ?? x.reset_delay);
+    push_val("retryDelay", x.retryDelay ?? x.retry_delay ?? x.retryAfter ?? x.retry_after);
+    for (const v of Object.values(x)) {
+      if (rec(v) || Array.isArray(v)) {
+        Agy.meta_reset_sources(v, depth + 1, out);
+      }
+    }
+    return out;
+  }
+
+  export function quota_meta(x: unknown): QuotaMeta | null {
     const meta = get(x, "_meta");
     const bags = [meta, get(meta, "antigravity"), get(meta, "error"), get(x, "error")].filter(rec);
     for (const bag of bags) {
@@ -2233,7 +2262,12 @@ export namespace Agy {
       const reason = [bag.message, bag.reason, bag.error, bag.status, bag.code, bag.type].map((v) => text_of(v)).filter((v) => v !== "");
       const flagged = code === 429 || bag.quotaReached === true || bag.resourceExhausted === true || reason.some((v) => QUOTA.test(v));
       if (flagged) {
-        return reason.find((v) => QUOTA.test(v)) ?? reason[0] ?? "quota reached";
+        const why = reason.find((v) => QUOTA.test(v)) ?? reason[0] ?? "quota reached";
+        const sources = Agy.meta_reset_sources(bag);
+        if (rec(meta) && meta !== bag) {
+          Agy.meta_reset_sources(meta, 0, sources);
+        }
+        return { why, sources };
       }
     }
     return null;
@@ -2275,7 +2309,11 @@ export namespace Agy {
       QUOTA_RESET_TS.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = QUOTA_RESET_TS.exec(src)) !== null) {
-        const at = Date.parse(m[1]);
+        const raw = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+        if (!ISO_EXACT.test(raw)) {
+          continue;
+        }
+        const at = Date.parse(raw);
         if (Number.isFinite(at) && at > now) {
           return at;
         }
@@ -2285,7 +2323,8 @@ export namespace Agy {
       QUOTA_RESET_DELAY.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = QUOTA_RESET_DELAY.exec(src)) !== null) {
-        const ms = Agy.parse_go_duration(m[1]);
+        const raw = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+        const ms = Agy.parse_go_duration(raw);
         if (ms !== null && Number.isSafeInteger(now + ms)) {
           return now + ms;
         }
@@ -2295,7 +2334,8 @@ export namespace Agy {
       RETRY_DELAY.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = RETRY_DELAY.exec(src)) !== null) {
-        const ms = Agy.parse_go_duration(m[1]);
+        const raw = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+        const ms = Agy.parse_go_duration(raw);
         if (ms !== null && Number.isSafeInteger(now + ms)) {
           return now + ms;
         }
@@ -2319,11 +2359,122 @@ export namespace Agy {
     return null;
   }
 
+  // canonicalize above Ki's home (so /home -> /var/home on Linux or /tmp -> /private/tmp
+  // on macOS stays valid) while verifying every component from Ki's home down to
+  // Agy.home() is a real directory, never a symlink
+  export function verified_home(): string | null {
+    const raw_home = Agy.home();
+    const dir_parent = path.dirname(config.DIR);
+    let base: string;
+    let parts: string[];
+    const rel = path.relative(dir_parent, raw_home);
+    if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+      try {
+        base = fs.realpathSync(dir_parent);
+      } catch {
+        return null;
+      }
+      parts = rel.split(path.sep).filter((p) => p !== "" && p !== ".");
+    } else {
+      try {
+        base = fs.realpathSync(path.dirname(raw_home));
+      } catch {
+        return null;
+      }
+      parts = [path.basename(raw_home)];
+    }
+    return Agy.verified_dir(base, parts);
+  }
+
+  export function verified_dir(base: string, parts: string[]): string | null {
+    let cur = base;
+    for (const part of parts) {
+      cur = path.join(cur, part);
+      let st: fs.Stats | undefined;
+      try {
+        st = fs.lstatSync(cur, { throwIfNoEntry: false });
+      } catch {
+        return null;
+      }
+      if (st === undefined || st.isSymbolicLink() || !st.isDirectory()) {
+        return null;
+      }
+    }
+    return cur;
+  }
+
+  export function rm_no_follow(target: string): void {
+    let st: fs.Stats | undefined;
+    try {
+      st = fs.lstatSync(target, { throwIfNoEntry: false });
+    } catch {
+      return;
+    }
+    if (st === undefined || st.isSymbolicLink()) {
+      return;
+    }
+    if (!st.isDirectory()) {
+      try {
+        fs.unlinkSync(target);
+      } catch {}
+      return;
+    }
+    let names: string[];
+    try {
+      names = fs.readdirSync(target);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      Agy.rm_no_follow(path.join(target, name));
+    }
+    try {
+      fs.rmdirSync(target);
+    } catch {}
+  }
+
+  export function check_regular_nofollow(file: string): fs.Stats | null | "invalid" {
+    let lst: fs.Stats | undefined;
+    try {
+      lst = fs.lstatSync(file, { throwIfNoEntry: false });
+    } catch {
+      return "invalid";
+    }
+    if (lst === undefined) {
+      return null;
+    }
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      return "invalid";
+    }
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      const fst = fs.fstatSync(fd);
+      if (!fst.isFile() || fst.dev !== lst.dev || fst.ino !== lst.ino) {
+        return "invalid";
+      }
+      return fst;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      return code === "ENOENT" ? null : "invalid";
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+  }
+
   export function session_db_path(session_id: string): { path: string; stat: fs.Stats | null } | null {
     if (!SESSION_ID_RE.test(session_id)) {
       return null;
     }
-    let cur = Agy.home();
+    const home = Agy.verified_home();
+    if (home === null) {
+      return null;
+    }
+    let cur = home;
     const parts = [".gemini", "antigravity-cli", "conversations"];
     const db_file = path.join(cur, ...parts, session_id + ".db");
     for (const part of parts) {
@@ -2341,92 +2492,337 @@ export namespace Agy {
         return null;
       }
     }
-    let st: fs.Stats | undefined;
-    try {
-      st = fs.lstatSync(db_file, { throwIfNoEntry: false });
-    } catch {
+    for (const ext of ["-wal", "-shm"]) {
+      if (Agy.check_regular_nofollow(db_file + ext) === "invalid") {
+        return null;
+      }
+    }
+    const db_st = Agy.check_regular_nofollow(db_file);
+    if (db_st === "invalid") {
       return null;
     }
-    if (st === undefined) {
-      return { path: db_file, stat: null };
-    }
-    if (st.isSymbolicLink() || !st.isFile()) {
-      return null;
-    }
-    return { path: db_file, stat: st };
+    return { path: db_file, stat: db_st };
   }
 
-  export function snapshot_db(session_id: string): DbMark {
+  // bind SQLite read to an O_NOFOLLOW-opened fd whose (dev, ino) is verified both
+  // before and after the query while held open, failing closed on any swap or sidecar symlink
+  export function with_verified_db<T>(session_id: string, expected: { dev: number | null; ino: number | null } | null, fn: (db: Database) => T): { ok: true; value: T; stat: fs.Stats } | { ok: false; absent?: true } {
     const found = Agy.session_db_path(session_id);
     if (found === null) {
-      return null;
+      return { ok: false };
     }
     if (found.stat === null) {
-      return { path: found.path, idx: -1, dev: null, ino: null };
+      return { ok: false, absent: true };
     }
+    if (expected !== null && expected.dev !== null && expected.ino !== null && (found.stat.dev !== expected.dev || found.stat.ino !== expected.ino)) {
+      return { ok: false };
+    }
+    let fd1: number | null = null;
     let db: Database | null = null;
     try {
+      fd1 = fs.openSync(found.path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      const st1 = fs.fstatSync(fd1);
+      if (!st1.isFile() || st1.dev !== found.stat.dev || st1.ino !== found.stat.ino) {
+        return { ok: false };
+      }
+      if (expected !== null && expected.dev !== null && expected.ino !== null && (st1.dev !== expected.dev || st1.ino !== expected.ino)) {
+        return { ok: false };
+      }
       db = new Database(found.path, { readonly: true });
       db.run("PRAGMA busy_timeout = 100");
-      const row = db.query("SELECT max(idx) AS max_idx FROM steps").get() as { max_idx?: unknown } | null;
-      const idx = typeof row?.max_idx === "number" && Number.isFinite(row.max_idx) ? row.max_idx : -1;
-      return { path: found.path, idx, dev: found.stat.dev, ino: found.stat.ino };
+      const value = fn(db);
+      const after = Agy.session_db_path(session_id);
+      if (after === null || after.stat === null || after.stat.dev !== st1.dev || after.stat.ino !== st1.ino) {
+        return { ok: false };
+      }
+      return { ok: true, value, stat: st1 };
     } catch {
-      return { path: found.path, idx: -1, dev: found.stat.dev, ino: found.stat.ino };
+      return { ok: false };
     } finally {
       try {
         db?.close();
       } catch {}
+      if (fd1 !== null) {
+        try {
+          fs.closeSync(fd1);
+        } catch {}
+      }
     }
+  }
+
+  export function snapshot_db(session_id: string): DbMark {
+    const res = Agy.with_verified_db(session_id, null, (db) => {
+      const has = db.query("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'steps'").get();
+      if (has === null) {
+        return -1;
+      }
+      const row = db.query("SELECT max(idx) AS max_idx FROM steps").get() as { max_idx?: unknown } | null;
+      if (row === null || row.max_idx === null) {
+        return -1;
+      }
+      if (typeof row.max_idx === "number" && Number.isFinite(row.max_idx)) {
+        return row.max_idx;
+      }
+      throw new Error("unexpected max_idx");
+    });
+    if (!res.ok) {
+      return res.absent === true ? { idx: -1, dev: null, ino: null } : null;
+    }
+    return { idx: res.value, dev: res.stat.dev, ino: res.stat.ino };
   }
 
   export function read_db_step(session_id: string, mark: DbMark): { ok: true; step: DbStep | null } | { ok: false } {
     if (mark === null) {
       return { ok: false };
     }
-    const found = Agy.session_db_path(session_id);
-    if (found === null || found.stat === null) {
-      return { ok: false };
-    }
-    if (mark.dev !== null && mark.ino !== null && (found.stat.dev !== mark.dev || found.stat.ino !== mark.ino)) {
-      return { ok: false };
-    }
-    let db: Database | null = null;
-    try {
-      db = new Database(found.path, { readonly: true });
-      db.run("PRAGMA busy_timeout = 100");
-      const row = db.query("SELECT idx, step_type, status, substr(step_payload, 1, 16384) AS payload FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1").get(mark.idx) as { idx?: unknown; step_type?: unknown; status?: unknown; payload?: unknown } | null;
-      if (row === null || typeof row.idx !== "number" || typeof row.step_type !== "number") {
-        return { ok: true, step: null };
+    const res = Agy.with_verified_db(session_id, mark, (db) => {
+      const row = db.query("SELECT step_type, substr(step_payload, 1, 16384) AS payload FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1").get(mark.idx) as { step_type?: unknown; payload?: unknown } | null;
+      if (row === null || typeof row.step_type !== "number") {
+        return null;
       }
-      const payload = typeof row.payload === "string"
-        ? row.payload
-        : row.payload instanceof Uint8Array
-          ? Buffer.from(row.payload).toString("utf8")
+      const payload: Uint8Array | string = row.payload instanceof Uint8Array
+        ? new Uint8Array(row.payload)
+        : typeof row.payload === "string"
+          ? row.payload
           : typeof row.payload === "number" || typeof row.payload === "bigint" || typeof row.payload === "boolean"
             ? String(row.payload)
             : "";
-      const status = typeof row.status === "number" || typeof row.status === "string" ? row.status : null;
-      return { ok: true, step: { idx: row.idx, step_type: row.step_type, status, payload } };
-    } catch {
-      return { ok: false };
-    } finally {
-      try {
-        db?.close();
-      } catch {}
-    }
+      return { step_type: row.step_type, payload };
+    });
+    return res.ok ? { ok: true, step: res.value } : { ok: false };
   }
 
-  export function classify_step_error(payload: string, held: string, quota_say: string, meta_quota: string | null, stopped: string): CallEnd {
-    const texts: string[] = [payload];
+  // extract UTF-8 string fields from a protobuf-encoded step_payload BLOB,
+  // recursing into nested messages and handling truncated trailing slices cleanly
+  export function extract_proto_strings(buf: Uint8Array, depth = 0): string[] {
+    if (depth > 6 || buf.length === 0) {
+      return [];
+    }
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const decode_clean = (slice: Uint8Array): string | null => {
+      try {
+        const s = decoder.decode(slice);
+        if (s.trim() === "" || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uFFFD]/.test(s)) {
+          return null;
+        }
+        return s;
+      } catch {
+        return null;
+      }
+    };
+    const parse_msg = (data: Uint8Array, d: number, strict: boolean): { ok: boolean; strings: string[] } => {
+      const strings: string[] = [];
+      let pos = 0;
+      let fields = 0;
+      const read_varint = (): number | null => {
+        let val = 0;
+        let shift = 0;
+        while (pos < data.length && shift <= 35) {
+          const b = data[pos++];
+          val += (b & 0x7f) * (2 ** shift);
+          if ((b & 0x80) === 0) {
+            return val;
+          }
+          shift += 7;
+        }
+        return null;
+      };
+      while (pos < data.length) {
+        const tag = read_varint();
+        if (tag === null || tag <= 0) {
+          return { ok: false, strings };
+        }
+        const field = Math.floor(tag / 8);
+        const wire = tag & 7;
+        if (field < 1 || field > 1_000_000) {
+          return { ok: false, strings };
+        }
+        fields += 1;
+        if (wire === 0) {
+          if (read_varint() === null) {
+            return { ok: false, strings };
+          }
+        } else if (wire === 1) {
+          if (pos + 8 > data.length) {
+            return { ok: false, strings };
+          }
+          pos += 8;
+        } else if (wire === 5) {
+          if (pos + 4 > data.length) {
+            return { ok: false, strings };
+          }
+          pos += 4;
+        } else if (wire === 2) {
+          const len = read_varint();
+          if (len === null || len < 0) {
+            return { ok: false, strings };
+          }
+          const truncated = pos + len > data.length;
+          if (truncated && strict) {
+            return { ok: false, strings };
+          }
+          const slice = data.subarray(pos, truncated ? data.length : pos + len);
+          pos = truncated ? data.length : pos + len;
+          if (slice.length === 0) {
+            continue;
+          }
+          const plain = decode_clean(slice);
+          const has_ctrl = plain === null;
+          if (d < 6 && slice.length >= 2 && (has_ctrl || slice[0] < 0x20)) {
+            const nested = parse_msg(slice, d + 1, !truncated);
+            if (nested.ok && nested.strings.length > 0) {
+              strings.push(...nested.strings);
+              continue;
+            }
+          }
+          if (plain !== null) {
+            strings.push(plain);
+          } else if (truncated) {
+            // drop incomplete trailing UTF-8 sequence on a 16 KiB-truncated BLOB
+            for (let drop = 1; drop <= 4 && slice.length > drop; drop++) {
+              const trimmed = decode_clean(slice.subarray(0, slice.length - drop));
+              if (trimmed !== null) {
+                strings.push(trimmed);
+                break;
+              }
+            }
+          }
+        } else {
+          return { ok: false, strings };
+        }
+      }
+      return { ok: fields > 0 && pos === data.length, strings };
+    };
+    const top = parse_msg(buf, depth, false);
+    return top.strings;
+  }
+
+  export function extract_json_objects(text: string): unknown[] {
+    const out: unknown[] = [];
+    let attempts = 0;
+    for (let i = 0; i < text.length && attempts < 32; i++) {
+      if (text[i] !== "{") {
+        continue;
+      }
+      attempts += 1;
+      let depth = 0;
+      let in_str = false;
+      let esc = false;
+      let end = -1;
+      for (let j = i; j < text.length; j++) {
+        const ch = text[j];
+        if (in_str) {
+          if (esc) {
+            esc = false;
+          } else if (ch === "\\") {
+            esc = true;
+          } else if (ch === '"') {
+            in_str = false;
+          }
+        } else if (ch === '"') {
+          in_str = true;
+        } else if (ch === "{") {
+          depth += 1;
+        } else if (ch === "}") {
+          depth -= 1;
+          if (depth === 0) {
+            end = j;
+            break;
+          }
+        }
+      }
+      if (end > i) {
+        try {
+          const parsed: unknown = JSON.parse(text.slice(i, end + 1));
+          if (rec(parsed)) {
+            out.push(parsed);
+            i = end;
+          }
+        } catch {}
+      }
+    }
+    return out;
+  }
+
+  export function strip_stack_trace(s: string): string {
+    const lines = s.split(/\r\n|[\r\n]/);
+    const kept: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trim = line.trim();
+      if (
+        /^goroutine \d+\b/.test(trim)
+        || /^runtime\/debug\./.test(trim)
+        || /^stack trace:/i.test(trim)
+        || (/^\t/.test(line) && /\.go:\d+/.test(trim))
+        || /^at\s+\S+\s*\(.*:\d+:\d+\)/.test(trim)
+      ) {
+        break;
+      }
+      if (/^[\w./*-]+\(.*\)$/.test(trim) && i + 1 < lines.length && /\.go:\d+/.test(lines[i + 1])) {
+        break;
+      }
+      kept.push(line);
+    }
+    return kept.join("\n").trim();
+  }
+
+  export function classify_step_error(payload: Uint8Array | string, held: string, quota_say: string, meta_quota: QuotaMeta | null, stopped: string): CallEnd {
+    return Agy.classify_step_error_detail(payload, held, quota_say, meta_quota, stopped).end;
+  }
+
+  export function classify_step_error_detail(payload: Uint8Array | string, held: string, quota_say: string, meta_quota: QuotaMeta | null, stopped: string): { end: CallEnd; banners: string[] } {
+    const clean_re = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uFFFD]/;
+    const is_clean = (s: string) => s.trim() !== "" && !clean_re.test(s);
+    const raw_segments: string[] = [];
+    let trusted_text: boolean;
+    const add_seg = (s: string) => {
+      const stripped = Agy.strip_stack_trace(s);
+      if (stripped !== "" && !raw_segments.includes(stripped)) {
+        raw_segments.push(stripped);
+      }
+    };
+    if (payload instanceof Uint8Array) {
+      const proto = Agy.extract_proto_strings(payload);
+      if (proto.length > 0) {
+        trusted_text = true;
+        for (const s of proto) {
+          add_seg(s);
+        }
+      } else {
+        const decoded = Buffer.from(payload).toString("utf8");
+        trusted_text = !clean_re.test(decoded);
+        for (const run of decoded.split(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uFFFD]+/)) {
+          add_seg(run);
+        }
+      }
+    } else {
+      trusted_text = !clean_re.test(payload);
+      for (const run of payload.split(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uFFFD]+/)) {
+        add_seg(run);
+      }
+    }
+
+    const reset_texts: string[] = [...raw_segments];
+    const extracted_msgs: string[] = [];
     let code: number | null = null;
     let rpc_status: string | null = null;
     let reason: string | null = null;
     let validation_url: string | null = null;
     let best_msg = "";
-    const pick_msg = (v: unknown) => {
-      if (typeof v === "string" && v.trim() !== "" && best_msg === "") {
-        best_msg = v.trim();
+    const add_msg = (v: unknown) => {
+      if (typeof v !== "string") {
+        return;
+      }
+      const trimmed = Agy.strip_stack_trace(v).trim();
+      if (!is_clean(trimmed) || AGENT_ERR_BANNER.test(trimmed)) {
+        return;
+      }
+      if (!extracted_msgs.includes(trimmed)) {
+        extracted_msgs.push(trimmed);
+      }
+      if (best_msg === "" && !trimmed.startsWith("{")) {
+        best_msg = trimmed;
       }
     };
     const walk = (x: unknown, depth: number) => {
@@ -2434,16 +2830,12 @@ export namespace Agy {
         return;
       }
       if (typeof x === "string") {
-        if (x !== "" && !texts.includes(x)) {
-          texts.push(x);
+        const cleaned = Agy.strip_stack_trace(x);
+        if (cleaned !== "" && !reset_texts.includes(cleaned)) {
+          reset_texts.push(cleaned);
         }
-        const trimmed = x.trim();
-        const jb = trimmed.indexOf("{");
-        const je = trimmed.lastIndexOf("}");
-        if (jb >= 0 && je > jb) {
-          try {
-            walk(JSON.parse(trimmed.slice(jb, je + 1)), depth + 1);
-          } catch {}
+        for (const obj of Agy.extract_json_objects(cleaned)) {
+          walk(obj, depth + 1);
         }
         return;
       }
@@ -2467,114 +2859,232 @@ export namespace Agy {
         if (validation_url === null && typeof x.validation_url === "string" && /^https?:\/\/\S+$/.test(x.validation_url.trim())) {
           validation_url = x.validation_url.trim();
         }
-        pick_msg(x.userErrorMessage);
-        pick_msg(x.shortError);
-        pick_msg(x.message);
+        add_msg(x.userErrorMessage);
+        add_msg(x.shortError);
+        add_msg(x.message);
         for (const v of Object.values(x)) {
           walk(v, depth + 1);
         }
       }
     };
-    const ptrim = payload.trim();
-    if (ptrim.startsWith("{") || ptrim.startsWith("[")) {
-      try {
-        walk(JSON.parse(ptrim), 0);
-      } catch {}
-    } else {
-      const jb = ptrim.indexOf("{");
-      const je = ptrim.lastIndexOf("}");
-      if (jb >= 0 && je > jb) {
+    for (const seg of raw_segments) {
+      for (const obj of Agy.extract_json_objects(seg)) {
         try {
-          walk(JSON.parse(ptrim.slice(jb, je + 1)), 0);
+          const s = JSON.stringify(obj);
+          if (!reset_texts.includes(s)) {
+            reset_texts.push(s);
+          }
         } catch {}
+        walk(obj, 0);
       }
     }
-    const all_text = texts.join("\n");
+
+    // structural extraction from clean (non-stack) segments
+    const structural_msgs: string[] = [];
+    const add_struct = (s: string) => {
+      const t = s.trim();
+      if (is_clean(t) && !AGENT_ERR_BANNER.test(t) && !t.startsWith("{") && !structural_msgs.includes(t)) {
+        structural_msgs.push(t);
+      }
+    };
+    for (const seg of raw_segments) {
+      const em = /(?<!\d)Error\s+([45]\d\d),\s*Message:\s*(.+?)(?:,\s*Status:\s*([A-Z][A-Z0-9_]{2,}))?(?:\r?\n|$)/i.exec(seg);
+      if (em !== null) {
+        if (code === null) {
+          code = Number(em[1]);
+        }
+        if (rpc_status === null && em[3] !== undefined) {
+          rpc_status = em[3];
+        }
+        add_struct(em[2]);
+      }
+      const sm = /([A-Z][A-Z0-9_]{2,})\s*\(code\s+([45]\d\d)\):\s*([^\p{Cc}\r\n]+)/u.exec(seg);
+      if (sm !== null) {
+        if (rpc_status === null) {
+          rpc_status = sm[1];
+        }
+        if (code === null) {
+          code = Number(sm[2]);
+        }
+        add_struct(sm[3]);
+      }
+      const nm = /There was a network issue connecting to the server[^\p{Cc}\r\n]*/iu.exec(seg);
+      if (nm !== null) {
+        add_struct(nm[0]);
+      }
+    }
+
+    const clean_all = [...raw_segments, ...extracted_msgs, ...structural_msgs].join("\n");
     if (code === null) {
-      const cm = /\bError\s+([45]\d\d)\b|\(code\s+([45]\d\d)\)|\bHTTP\s+([45]\d\d)\b|\b([45]\d\d)\s+(?:Bad Gateway|Service Unavailable|Gateway Timeout|Internal Server Error|Too Many Requests|Forbidden|Unauthorized|Bad Request|Not Found|Conflict|Request Timeout|Payload Too Large|Unprocessable|Overloaded)\b/i.exec(all_text)
-        ?? /^(?:HTTP\/[\d.]+\s+)?([45]\d\d)\b/m.exec(all_text);
+      const cm = /(?<!\d)Error\s+([45]\d\d)\b|\(code\s+([45]\d\d)\)|\bHTTP\s+([45]\d\d)\b|\b([45]\d\d)\s+(?:Bad Gateway|Service Unavailable|Gateway Timeout|Internal Server Error|Too Many Requests|Forbidden|Unauthorized|Bad Request|Not Found|Conflict|Request Timeout|Payload Too Large|Unprocessable|Overloaded)\b/i.exec(clean_all)
+        ?? /^(?:HTTP\/[\d.]+\s+)?([45]\d\d)\b/m.exec(clean_all);
       const raw_c = cm?.slice(1).find((v) => v !== undefined);
       if (raw_c !== undefined) {
         code = Number(raw_c);
       }
     }
     if (rpc_status === null) {
-      const sm = /\bStatus:\s*([A-Z][A-Z0-9_]{2,})|\b([A-Z][A-Z0-9_]{2,})\s*\(code\s+\d{3}\)/.exec(all_text);
+      const sm = /\bStatus:\s*([A-Z][A-Z0-9_]{2,})|\b([A-Z][A-Z0-9_]{2,})\s*\(code\s+\d{3}\)/.exec(clean_all);
       rpc_status = sm?.[1] ?? sm?.[2] ?? null;
     }
     if (reason === null) {
-      const rm = /\breason["']?\s*[:=]\s*["']?([A-Z][A-Z0-9_]+)/.exec(all_text);
+      const rm = /\breason["']?\s*[:=]\s*["']?([A-Z][A-Z0-9_]+)/.exec(clean_all);
       reason = rm?.[1] ?? null;
     }
     if (validation_url === null) {
-      const vm = /validation_url["']?\s*[:=]\s*["']?(https?:\/\/[^\s"'}\],]+)/.exec(all_text);
+      const vm = /validation_url["']?\s*[:=]\s*["']?(https?:\/\/[^\s"'}\],]+)/.exec(clean_all);
       if (vm !== null && /^https?:\/\/\S+$/.test(vm[1])) {
         validation_url = vm[1];
       }
     }
-    const msg = best_msg
-      || payload.trim().split(/\r?\n/).find((l) => l.trim() !== "")?.trim()
-      || held.trim().replace(QUOTA_PREFIX, "")
-      || "Antigravity CLI error";
+
+    // fallback to clean non-wrapper lines only when text was cleanly decoded (never raw binary fragments)
+    const fallback_line = trusted_text
+      ? (raw_segments
+        .flatMap((seg) => seg.split(/\r?\n/))
+        .map((l) => l.trim())
+        .find((l) => is_clean(l) && !AGENT_ERR_BANNER.test(l) && !l.startsWith("{") && !l.includes('{"error"') && !/^[\d\W]+$/.test(l) && l.length <= 500) ?? "")
+      : "";
+    const clean_held = held.trim().replace(QUOTA_PREFIX, "").trim();
+    const msg = (best_msg
+      || structural_msgs[0]
+      || fallback_line
+      || (is_clean(clean_held) ? clean_held : "")
+      || (rpc_status !== null && code !== null ? rpc_status + " (code " + code + ")" : code !== null ? "HTTP " + code : "Antigravity CLI error")).slice(0, 500);
+
+    const banners = [...new Set([msg, ...extracted_msgs, ...structural_msgs, ...(fallback_line !== "" ? [fallback_line] : [])].filter((v) => v !== ""))];
+    const classify_text = [msg, ...extracted_msgs, ...structural_msgs, ...(fallback_line !== "" ? [fallback_line] : []), rpc_status ?? "", reason ?? ""].filter((v) => v !== "").join("\n");
 
     const is_quota = stopped === "refusal"
       || meta_quota !== null
       || reason === "QUOTA_EXHAUSTED"
       || code === 429
       || rpc_status === "RESOURCE_EXHAUSTED"
-      || /\b(?:QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED)\b/.test(all_text)
+      || /\b(?:QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED)\b/.test(classify_text)
       || (code === null && Agy.quota_warning(held) !== null);
     if (is_quota) {
-      const why = meta_quota ?? msg;
-      const until = Agy.parse_reset([...texts, why, quota_say, held]);
-      return { limit: { until, why } };
+      const why = meta_quota?.why ?? msg;
+      const until = Agy.parse_reset([...reset_texts, ...(meta_quota?.sources ?? []), why, quota_say, held]);
+      return { end: { limit: { until, why } }, banners };
     }
-    if (SIGNED_OUT.test(all_text) || code === 401 || rpc_status === "UNAUTHENTICATED") {
-      Agy.signed(false);
-      return { text: SIGN_IN, why: msg, stop: "down", off: true };
-    }
-    if ((code === 403 || rpc_status === "PERMISSION_DENIED") && (reason === "VALIDATION_REQUIRED" || /\bVALIDATION_REQUIRED\b/.test(all_text))) {
+    if ((code === 403 || rpc_status === "PERMISSION_DENIED") && (reason === "VALIDATION_REQUIRED" || /\bVALIDATION_REQUIRED\b/.test(classify_text))) {
       const text = validation_url !== null
         ? "Verify your Google account, then retry: " + validation_url
         : "Verify your Google account, then retry";
-      return { text, why: msg, stop: "down", off: true };
+      return { end: { text, why: msg, stop: "down", off: true }, banners };
     }
-    if (TOO_LONG.test(all_text)) {
-      return { text: Agent.said(msg), why: msg, stop: "down", long: true };
+    if (code === 401 || rpc_status === "UNAUTHENTICATED" || SIGNED_OUT.test(classify_text)) {
+      Agy.signed(false);
+      return { end: { text: SIGN_IN, why: msg, stop: "down", off: true }, banners };
+    }
+    if (TOO_LONG.test(classify_text)) {
+      return { end: { text: Agent.said(msg), why: msg, stop: "down", long: true }, banners };
     }
     if (
       (code !== null && code >= 500 && code < 600)
       || rpc_status === "INTERNAL"
       || rpc_status === "UNAVAILABLE"
       || rpc_status === "DEADLINE_EXCEEDED"
-      || TRANSPORT_ERR.test(all_text)
+      || (code === null && TRANSPORT_ERR.test(classify_text))
     ) {
-      return { text: Agent.said(msg) || BUSY, why: msg, stop: "down", off: true };
+      return { end: { text: Agent.said(msg) || BUSY, why: msg, stop: "down", off: true }, banners };
     }
-    return { text: Agent.said(msg), why: msg, stop: "down" };
+    return { end: { text: Agent.said(msg), why: msg, stop: "down" }, banners };
   }
 
-  export function strip_error_banner(words: string, err_msg: string, payload: string): string {
-    const norm = (s: string) => s.trim().replace(QUOTA_PREFIX, "").replace(/\s+/g, " ").trim().toLowerCase();
-    const n_msg = norm(err_msg);
-    const n_pay = norm(payload);
+  export function is_banner_line(raw: string, candidates: string[]): boolean {
+    const trimmed = raw.trim();
+    if (trimmed === "") {
+      return false;
+    }
+    if (NETWORK_BANNER.test(trimmed) || AGENT_ERR_BANNER.test(trimmed) || QUOTA_PREFIX.test(trimmed)) {
+      return true;
+    }
+    const norm = (s: string) => s.trim().replace(QUOTA_PREFIX, "").replace(/^(?:(?:[A-Z][A-Z0-9_]{2,}\s*\(code\s+\d{3}\)|Error\s+\d{3}(?:,\s*Message)?):\s*)+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
+    const n_line = norm(trimmed);
+    if (n_line === "") {
+      return false;
+    }
+    for (const cand of candidates) {
+      for (const cl of cand.split(/\r\n|[\r\n]/)) {
+        const n_cand = norm(cl);
+        if (n_cand === "") {
+          continue;
+        }
+        if (n_line === n_cand) {
+          return true;
+        }
+        if (n_line.endsWith(": " + n_cand) || (n_line.length >= 3 && n_cand.endsWith(": " + n_line))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  export function is_banner_text(text: string, candidates: string[]): boolean {
+    const lines = text.trimEnd().split(/\r\n|[\r\n]/).map((l) => l.trim()).filter(Boolean);
+    return lines.length > 0 && lines.every((l) => Agy.is_banner_line(l, candidates));
+  }
+
+  export function strip_error_banner(words: string, candidates: string[]): string {
     const lines = words.trimEnd().split(/\r\n|[\r\n]/);
+    const fenced: boolean[] = [];
+    let fence: Fence | null = null;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (fence === null) {
+        const opened = fence_open(line);
+        fenced.push(opened !== null);
+        fence = opened;
+      } else {
+        fenced.push(true);
+        if (fence_close(line, fence)) {
+          fence = null;
+        }
+      }
+    }
     while (lines.length > 0) {
-      const raw = lines[lines.length - 1].trim();
+      const idx = lines.length - 1;
+      const raw = lines[idx].trim();
       if (raw === "") {
         lines.pop();
         continue;
       }
-      const n_line = norm(raw);
-      const matches_err = NETWORK_BANNER.test(raw)
-        || QUOTA_PREFIX.test(raw)
-        || (n_line.length >= 8 && ((n_pay !== "" && n_pay.includes(n_line)) || (n_msg !== "" && (n_msg.includes(n_line) || (n_msg.length >= 8 && n_line.includes(n_msg))))));
-      if (!matches_err) {
+      if (fenced[idx] || !Agy.is_banner_line(raw, candidates)) {
         break;
       }
       lines.pop();
     }
     return lines.join("\n");
+  }
+
+  export function finish_error_words(t: Turn, candidates: string[]): void {
+    Agy.flush_links(t);
+    if (t.words !== "") {
+      const cleaned = Agy.strip_error_banner(t.words, candidates);
+      if (cleaned.trim() !== "") {
+        t.words = cleaned;
+        Agy.flush_mind(t);
+        Agy.flush(t);
+      } else {
+        Agy.flush_mind(t);
+        Agy.discard_words(t);
+      }
+    } else {
+      Agy.flush_mind(t);
+    }
+  }
+
+  export function finish_limit(ask: Ask, s: Session, t: Turn, why_str: string, reset_sources: string[], candidates: string[]): CallEnd {
+    s.invalidated = true;
+    t.held = "";
+    Agy.finish_error_words(t, candidates);
+    const until = Agy.parse_reset(reset_sources);
+    if (ask.patient !== true) {
+      console.error("google-sub: " + why_str.slice(0, 300));
+    }
+    return { limit: { until, why: why_str } };
   }
 
   export function discard_words(t: Turn): void {
@@ -2587,6 +3097,7 @@ export namespace Agy {
     t.pending_used = null;
     t.step_streamed = false;
     t.fresh();
+    t.on({ $: "Clear", kind: "reply" });
   }
 
   // concise DB-absent fallback when conversations/<sessionId>.db is unavailable
@@ -2612,23 +3123,28 @@ export namespace Agy {
     if (tail.length > QUOTA_HOLD_MAX) {
       return false;
     }
+    const is_hold_complete = (s: string) => {
+      const t = s.trim();
+      return QUOTA_PREFIX.test(t) || NETWORK_BANNER.test(t) || AGENT_ERR_BANNER.test(t) || t.toLowerCase() === "eof";
+    };
     const lines = tail.split(/\r\n|[\r\n]/);
     const line = lines.pop() ?? "";
     const complete = lines.map((s) => s.trimEnd()).filter(Boolean);
-    if (complete.some((s) => !QUOTA_PREFIX.test(s))) {
+    if (complete.some((s) => !is_hold_complete(s))) {
       return false;
     }
     if (line === "" || (complete.length > 0 && line.trim() === "")) {
       return true;
     }
-    if (!line.startsWith("⚠")) {
-      return false;
+    if (line.startsWith("⚠")) {
+      let body = line.slice(1);
+      if (body !== "" && (body[0] === "\uFE0E" || body[0] === "\uFE0F")) {
+        body = body.slice(1);
+      }
+      return body === "" || /^[ \t\u00A0]/.test(body);
     }
-    let body = line.slice(1);
-    if (body !== "" && (body[0] === "\uFE0E" || body[0] === "\uFE0F")) {
-      body = body.slice(1);
-    }
-    return body === "" || /^[ \t\u00A0]/.test(body);
+    const low = line.toLowerCase();
+    return HOLD_BANNERS.some((b) => b.startsWith(low) || (b !== "eof" && low.startsWith(b)));
   }
 
   // prompt-result usage aggregates across the turn's tool loop, not live
@@ -3080,7 +3596,15 @@ export namespace Agy {
         const meta = Agy.quota_meta(u) ?? Agy.quota_meta(content) ?? Agy.quota_meta(m.params);
         const text = text_of(get(content, "text"));
         if (meta !== null || t.quota !== null) {
-          t.quota ??= meta;
+          if (t.quota === null) {
+            t.quota = meta;
+          } else if (meta !== null) {
+            for (const src of meta.sources) {
+              if (!t.quota.sources.includes(src)) {
+                t.quota.sources.push(src);
+              }
+            }
+          }
           t.quota_say += text;
           return;
         }

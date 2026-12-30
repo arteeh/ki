@@ -38,7 +38,57 @@ type Live = { id: number; steers: unknown[]; cancel: () => void; signal: AbortSi
 
 const sessions = new Map<string, { cwd: string; mcp: string; eager: string[]; tools: string[]; model: string; level: string; live: Live | null; history: string[]; prompts: number; step_idx: number }>();
 
-function write_step(sessionId: string, step_type: number, status: number, payload: string): void {
+function proto_varint(n: number): number[] {
+  const out: number[] = [];
+  let v = n >>> 0;
+  while (v >= 0x80) {
+    out.push((v & 0x7f) | 0x80);
+    v >>>= 7;
+  }
+  out.push(v);
+  return out;
+}
+
+function proto_bytes(field: number, data: Uint8Array): Uint8Array {
+  const head = [...proto_varint((field << 3) | 2), ...proto_varint(data.length)];
+  const out = new Uint8Array(head.length + data.length);
+  out.set(head, 0);
+  out.set(data, head.length);
+  return out;
+}
+
+function proto_str(field: number, s: string): Uint8Array {
+  return proto_bytes(field, Buffer.from(s, "utf8"));
+}
+
+function proto_concat(...parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+// realistic Antigravity step_type 17 protobuf BLOB with framing bytes,
+// generic wrapper, doubled error, and Go stack trace (#385)
+function encode_proto_error(payload: string): Uint8Array {
+  const stack = "\ngoroutine 1 [running]:\nruntime/debug.Stack()\n\t/usr/local/go/src/runtime/debug/stack.go:24 +0x5e\ngoogle.golang.org/antigravity/internal/agent.(*Runner).Run(0xc0001a2000)\n\t/workspace/internal/agent/runner.go:412 +0x1b4\n";
+  const inner = proto_concat(
+    proto_str(1, payload),
+    proto_str(2, "Agent execution terminated due to error."),
+    proto_str(3, payload + "\n" + payload + stack),
+  );
+  return proto_concat(
+    new Uint8Array([0x08, 0x01, 0x10, 0x04]),
+    proto_str(3, "Agent execution terminated due to error."),
+    proto_bytes(4, inner),
+  );
+}
+
+function write_step(sessionId: string, step_type: number, status: number, payload: string, raw_blob_b64?: string): void {
   const s = sessions.get(sessionId);
   if (s === undefined) {
     return;
@@ -47,9 +97,14 @@ function write_step(sessionId: string, step_type: number, status: number, payloa
   fs.mkdirSync(dir, { recursive: true });
   const db = new Database(path.join(dir, sessionId + ".db"));
   try {
-    db.run("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, step_payload TEXT NOT NULL)");
+    db.run("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, step_payload BLOB NOT NULL)");
     s.step_idx += 1;
-    db.query("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)").run(s.step_idx, step_type, status, payload);
+    const blob = raw_blob_b64 !== undefined
+      ? Buffer.from(raw_blob_b64, "base64")
+      : step_type === 17
+        ? encode_proto_error(payload)
+        : proto_str(1, payload);
+    db.query("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)").run(s.step_idx, step_type, status, blob);
   } finally {
     db.close();
   }
@@ -200,8 +255,9 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           const stop_reason = order.stop_reason ?? "end_turn";
           if (order.no_db !== true) {
             const step = order.db_step ?? { step_type: 17, status: 4, payload: warning.trim().replace(/^⚠[\uFE0E\uFE0F]?\s*/, "") || "RESOURCE_EXHAUSTED (code 429): quota reached" };
-            write_step(sessionId, step.step_type, step.status ?? 4, step.payload);
+            write_step(sessionId, step.step_type, step.status ?? 4, step.payload, step.raw_blob_b64);
           }
+          const meta_obj = { code: 429, message: warning.trim(), ...(order.meta_extra ?? {}) };
           if (order.meta === "result") {
             if (prefix !== "") {
               for (const text of chunks(prefix)) {
@@ -213,7 +269,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
             if (had) {
               usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
             }
-            send({ id: live.id, result: { stopReason: stop_reason, ...(had ? { usage } : {}), _meta: { code: 429, message: warning.trim() } } });
+            send({ id: live.id, result: { stopReason: stop_reason, ...(had ? { usage } : {}), _meta: meta_obj } });
             return;
           }
           if (order.meta === "update") {
@@ -223,7 +279,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
                 await Bun.sleep(15);
               }
             }
-            update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: warning }, _meta: { code: 429, message: warning.trim() } });
+            update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: warning }, _meta: meta_obj });
             const had = usage.inputTokens + usage.cachedReadTokens > 0;
             if (had) {
               usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;

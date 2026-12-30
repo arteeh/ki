@@ -100,6 +100,7 @@ export type Cap = "usage" | "credit" | "rate";
 
 export type Event =
   | { $: "Delta"; kind: Kind; text: string; fresh?: boolean; at?: At }
+  | { $: "Clear"; kind: Kind }
   | { $: "Entry"; kind: Kind; text: string; of?: string; queued?: boolean; imgs?: Img[]; media?: Media[] }
   | { $: "Start"; of: string }
   | { $: "Limit"; limit: Parked | null }
