@@ -1537,6 +1537,23 @@ function chat(): void {
       }
       let raf_id = 0;
       let interrupted = false;
+      let last_top = start_top;
+      const scroll_keys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+      const diverged = () => {
+        const expected = Math.min(last_top, Math.max(0, LOG.scrollHeight - LOG.clientHeight));
+        return Math.abs(LOG.scrollTop - expected) > 2;
+      };
+      const on_key = (kev: KeyboardEvent) => {
+        if (scroll_keys.has(kev.key)) {
+          stop_sync();
+        }
+      };
+      const on_pointer = (pev: PointerEvent) => {
+        if (pev.target instanceof Element && pev.target.closest(".wk-stem") === stem) {
+          return;
+        }
+        stop_sync();
+      };
       const stop_sync = () => {
         interrupted = true;
         if (raf_id !== 0) {
@@ -1545,13 +1562,17 @@ function chat(): void {
         }
         LOG.removeEventListener("wheel", stop_sync);
         LOG.removeEventListener("touchstart", stop_sync);
+        LOG.removeEventListener("pointerdown", on_pointer);
+        window.removeEventListener("keydown", on_key, { capture: true });
       };
       LOG.addEventListener("wheel", stop_sync, { passive: true });
       LOG.addEventListener("touchstart", stop_sync, { passive: true });
+      LOG.addEventListener("pointerdown", on_pointer, { passive: true });
+      window.addEventListener("keydown", on_key, { capture: true, passive: true });
       const need = start_top - target_top;
       const tick = () => {
         raf_id = 0;
-        if (interrupted || !details.isConnected || FOLD_ANIMS.get(details)?.kind !== "close") {
+        if (interrupted || !details.isConnected || FOLD_ANIMS.get(details)?.kind !== "close" || diverged()) {
           stop_sync();
           return;
         }
@@ -1561,7 +1582,8 @@ function chat(): void {
           ? Math.max(target_top, start_top - shrunk)
           : start_top - (shrunk / start_h) * need;
         LOG.scrollTop = next_top;
-        SCROLL.y = LOG.scrollTop;
+        last_top = LOG.scrollTop;
+        SCROLL.y = last_top;
         raf_id = requestAnimationFrame(tick);
       };
       fold_animate(
@@ -1570,7 +1592,7 @@ function chat(): void {
         false,
         true,
         () => {
-          const was_interrupted = interrupted;
+          const was_interrupted = interrupted || diverged();
           stop_sync();
           if (!was_interrupted) {
             LOG.scrollTop = target_top;
