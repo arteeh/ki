@@ -149,7 +149,7 @@ const HOLD_BANNERS = [
   "agent execution terminated due to error",
   "eof",
 ];
-const TRANSPORT_ERR = /stream idle timeout|network issue connecting to the server|unexpected eof|(?:stream|transport|read|write|http|rpc|conn)[^.\n]*\beof\b|:\s*eof\b|^eof$|connection reset|broken pipe|i\/o timeout|tls handshake timeout|context deadline exceeded|transport error|dial tcp|no such host/i;
+const TRANSPORT_ERR = /stream idle timeout|network issue connecting to the server|unexpected eof|(?:stream|transport|read|write|http|rpc|conn)[^.\n]*\beof\b|:\s*eof\b|^eof$|connection reset|broken pipe|i\/o timeout|tls handshake timeout|context deadline exceeded|transport error|dial tcp|no such host/im;
 const GO_DUR_PART = /(\d+(?:\.\d+)?)\s*(ns|us|µs|μs|ms|[dhms])(?![a-zµμ])/gi;
 const RESETS_IN_GO = /\bResets?\s+in\s+((?:\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?![a-zµμ]))(?:[ \t]*\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?![a-zµμ]))*)(?![ \t]*\d|[a-zµμ])/i;
 const ISO_EXACT = new RegExp("^" + ISO + "$");
