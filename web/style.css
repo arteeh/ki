@@ -791,15 +791,17 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 .work-fold[open]:not(.closing) > summary .wk-chev { transform: rotate(90deg); color: var(--mid); }
 .work-fold.live > summary .wk-label {
   color: var(--ink);
-  -webkit-mask-image: linear-gradient(90deg, rgb(0 0 0 / .44) 0%, rgb(0 0 0 / .44) 34%, rgb(0 0 0 / 1) 50%, rgb(0 0 0 / .44) 66%, rgb(0 0 0 / .44) 100%);
-  mask-image: linear-gradient(90deg, rgb(0 0 0 / .44) 0%, rgb(0 0 0 / .44) 34%, rgb(0 0 0 / 1) 50%, rgb(0 0 0 / .44) 66%, rgb(0 0 0 / .44) 100%);
-  -webkit-mask-size: 240% 100%;
-  mask-size: 240% 100%;
-  animation: wk-shimmer 2s linear infinite;
+  -webkit-mask-image: linear-gradient(90deg, rgb(0 0 0 / .44) 0%, rgb(0 0 0 / .44) 38%, rgb(0 0 0 / 1) 50%, rgb(0 0 0 / .44) 62%, rgb(0 0 0 / .44) 100%);
+  mask-image: linear-gradient(90deg, rgb(0 0 0 / .44) 0%, rgb(0 0 0 / .44) 38%, rgb(0 0 0 / 1) 50%, rgb(0 0 0 / .44) 62%, rgb(0 0 0 / .44) 100%);
+  -webkit-mask-size: 300% 100%;
+  mask-size: 300% 100%;
+  -webkit-mask-repeat: repeat;
+  mask-repeat: repeat;
+  animation: wk-shimmer 1.8s linear infinite;
 }
 @keyframes wk-shimmer {
   from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-  to   { -webkit-mask-position: -100% 0; mask-position: -100% 0; }
+  to   { -webkit-mask-position: 0% 0; mask-position: 0% 0; }
 }
 #log.still .work-fold.live > summary .wk-label { animation: none; -webkit-mask-image: none; mask-image: none; }
 .work-fold > .wk-clip { display: flow-root; min-width: 0; max-width: 100%; box-sizing: border-box; }

@@ -3560,7 +3560,10 @@ function attrs_set(was: Element, now: Element): void {
   const is_wk = was.classList.contains("work-fold") || now.classList.contains("work-fold");
   const is_more = was.classList.contains("more") || now.classList.contains("more");
   const keep_open = anim_det !== undefined || (!is_mem && (is_wk ? was_wk === now_wk : was_tool !== null ? was_tool === now_tool : is_more || was_of === now_of || promoted));
-  const label_swapped = !STILL.matches && was.classList.contains("wk-label") && was.getAttribute("data-lbl") !== now.getAttribute("data-lbl") && was.closest(".work-fold.live") !== null;
+  const was_lbl = was.getAttribute("data-lbl");
+  const now_lbl = now.getAttribute("data-lbl");
+  const same_typing = was_lbl !== null && now_lbl !== null && was_lbl.startsWith("typing:") && was_lbl.length > 7 && now_lbl.startsWith("tool:" + was_lbl.slice(7) + ":");
+  const label_swapped = !STILL.matches && was.classList.contains("wk-label") && was_lbl !== now_lbl && !same_typing && was.closest(".work-fold.live") !== null;
   const mine = (a: Attr) => (a.name === "open" && keep_open) || (a.name === "style" && (was.matches("iframe.page") || keep_style));
   for (const a of [...was.attributes].filter((a) => !mine(a) && !now.hasAttribute(a.name))) {
     was.removeAttribute(a.name);
