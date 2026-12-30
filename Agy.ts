@@ -151,7 +151,7 @@ const HOLD_BANNERS = [
 ];
 const TRANSPORT_ERR = /stream idle timeout|network issue connecting to the server|unexpected eof|(?:stream|transport|read|write|http|rpc|conn)[^.\n]*\beof\b|:\s*eof\b|^eof$|connection reset|broken pipe|i\/o timeout|tls handshake timeout|context deadline exceeded|transport error|dial tcp|no such host/im;
 const GO_DUR_PART = /(\d+(?:\.\d+)?)\s*(ns|us|µs|μs|ms|[dhms])(?![a-zµμ])/gi;
-const RESETS_IN_GO = /\bResets?\s+in\s+((?:\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?![a-zµμ]))(?:[ \t]*\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?![a-zµμ]))*)(?![ \t]*\d|[a-zµμ])/i;
+const RESETS_IN_GO = /\bResets?\s+in\s+((?:\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?![a-zµμ]))(?:[ \t]*\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?![a-zµμ]))*)(?![ \t]*(?:\d|and\b)|[a-zµμ])/i;
 const ISO_EXACT = new RegExp("^" + ISO + "$");
 const QUOTA_RESET_TS = /quotaResetTimeStamp["']?\s*[:=]\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,"'}\]);\r\n]+))/gi;
 const QUOTA_RESET_DELAY = /quotaResetDelay["']?\s*[:=]\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,"'}\]);\r\n]+))/gi;
@@ -2614,22 +2614,35 @@ export namespace Agy {
       const strings: string[] = [];
       let pos = 0;
       let fields = 0;
-      const read_varint = (): number | null => {
+      const read_varint = (allow64: boolean): { val: number | null; eof: boolean } => {
         let val = 0;
         let shift = 0;
-        while (pos < data.length && shift <= 35) {
+        const limit = allow64 ? 10 : 5;
+        for (let i = 0; i < limit; i++) {
+          if (pos >= data.length) {
+            return { val: null, eof: true };
+          }
           const b = data[pos++];
-          val += (b & 0x7f) * (2 ** shift);
+          if (shift < 49) {
+            val += (b & 0x7f) * (2 ** shift);
+          }
           if ((b & 0x80) === 0) {
-            return val;
+            if (i === 9 && b > 1) {
+              return { val: null, eof: false };
+            }
+            return { val, eof: false };
           }
           shift += 7;
         }
-        return null;
+        return { val: null, eof: false };
       };
       while (pos < data.length) {
-        const tag = read_varint();
-        if (tag === null || tag <= 0) {
+        const tag_res = read_varint(false);
+        if (tag_res.val === null) {
+          return { ok: !strict && fields > 0 && tag_res.eof, strings };
+        }
+        const tag = tag_res.val;
+        if (tag <= 0) {
           return { ok: false, strings };
         }
         const field = Math.floor(tag / 8);
@@ -2639,22 +2652,27 @@ export namespace Agy {
         }
         fields += 1;
         if (wire === 0) {
-          if (read_varint() === null) {
-            return { ok: false, strings };
+          const v_res = read_varint(true);
+          if (v_res.val === null) {
+            return { ok: !strict && fields > 1 && v_res.eof, strings };
           }
         } else if (wire === 1) {
           if (pos + 8 > data.length) {
-            return { ok: false, strings };
+            return { ok: !strict && fields > 1, strings };
           }
           pos += 8;
         } else if (wire === 5) {
           if (pos + 4 > data.length) {
-            return { ok: false, strings };
+            return { ok: !strict && fields > 1, strings };
           }
           pos += 4;
         } else if (wire === 2) {
-          const len = read_varint();
-          if (len === null || len < 0) {
+          const len_res = read_varint(false);
+          if (len_res.val === null) {
+            return { ok: !strict && fields > 1 && len_res.eof, strings };
+          }
+          const len = len_res.val;
+          if (len < 0) {
             return { ok: false, strings };
           }
           const truncated = pos + len > data.length;
@@ -2668,7 +2686,7 @@ export namespace Agy {
           }
           const plain = decode_clean(slice);
           const has_ctrl = plain === null;
-          if (d < 6 && slice.length >= 2 && (has_ctrl || slice[0] < 0x20)) {
+          if (d < 6 && slice.length >= 2 && (has_ctrl || slice[0] < 0x20 || !/^[A-Za-z0-9\s]/.test(plain))) {
             const nested = parse_msg(slice, d + 1, !truncated);
             if (nested.ok && nested.strings.length > 0) {
               strings.push(...nested.strings);
@@ -2888,7 +2906,7 @@ export namespace Agy {
       }
     };
     for (const seg of raw_segments) {
-      const em = /(?<!\d)Error\s+([45]\d\d),\s*Message:\s*(.+?)(?:,\s*Status:\s*([A-Z][A-Z0-9_]{2,}))?(?:\r?\n|$)/i.exec(seg);
+      const em = /(?<!\d)Error\s+([45]\d\d),\s*Message:\s*(.+?)(?:,\s*Status:\s*([A-Z][A-Z0-9_]{2,})|,\s*Details:|\r?\n|$)/i.exec(seg);
       if (em !== null) {
         if (code === null) {
           code = Number(em[1]);
@@ -2939,12 +2957,14 @@ export namespace Agy {
     }
 
     // fallback to clean non-wrapper lines only when text was cleanly decoded (never raw binary fragments)
-    const fallback_line = trusted_text
-      ? (raw_segments
+    const is_opaque_id = (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s) || /^[0-9a-f]{16,}$/i.test(s);
+    const fallback_lines = trusted_text
+      ? [...new Set(raw_segments
         .flatMap((seg) => seg.split(/\r?\n/))
         .map((l) => l.trim())
-        .find((l) => is_clean(l) && !AGENT_ERR_BANNER.test(l) && !l.startsWith("{") && !l.includes('{"error"') && !/^[\d\W]+$/.test(l) && l.length <= 500) ?? "")
-      : "";
+        .filter((l) => is_clean(l) && !AGENT_ERR_BANNER.test(l) && !l.startsWith("{") && !l.includes('{"error"') && !/^[\d\W]+$/.test(l) && !is_opaque_id(l) && l.length <= 500))]
+      : [];
+    const fallback_line = fallback_lines[0] ?? "";
     const clean_held = held.trim().replace(QUOTA_PREFIX, "").trim();
     const msg = (best_msg
       || structural_msgs[0]
@@ -2952,8 +2972,8 @@ export namespace Agy {
       || (is_clean(clean_held) ? clean_held : "")
       || (rpc_status !== null && code !== null ? rpc_status + " (code " + code + ")" : code !== null ? "HTTP " + code : "Antigravity CLI error")).slice(0, 500);
 
-    const banners = [...new Set([msg, ...extracted_msgs, ...structural_msgs, ...(fallback_line !== "" ? [fallback_line] : [])].filter((v) => v !== ""))];
-    const classify_text = [msg, ...extracted_msgs, ...structural_msgs, ...(fallback_line !== "" ? [fallback_line] : []), rpc_status ?? "", reason ?? ""].filter((v) => v !== "").join("\n");
+    const banners = [...new Set([msg, ...extracted_msgs, ...structural_msgs, ...fallback_lines].filter((v) => v !== ""))];
+    const classify_text = [msg, ...extracted_msgs, ...structural_msgs, ...fallback_lines, rpc_status ?? "", reason ?? ""].filter((v) => v !== "").join("\n");
 
     const is_quota = stopped === "refusal"
       || meta_quota !== null

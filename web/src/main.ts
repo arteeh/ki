@@ -3787,6 +3787,9 @@ function nodes_set(was: Element, now: Element): void {
       }
       attrs_set(x, y);
       nodes_set(x, y);
+      if (x instanceof HTMLDetailsElement && x.open && x.matches("details.line[data-of]")) {
+        lazy_open(x);
+      }
       MARKUP.delete(x);
     } else {
       x.replaceWith(y);
