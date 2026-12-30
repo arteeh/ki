@@ -20,6 +20,10 @@ const openai = (type: string | null, code: string | null, message: string) => ({
 
 const failed = (code: string, message: string) => (at: At) => ({ code, message, model: at.model });
 
+// agy 1.6.4, 2026-12-29 (59.beta2, #385, gemini-4-neon): HTTP 429
+// ResourceExhausted wrote step_type 17 to conversations/<sessionId>.db,
+// streamed "\n⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).\n",
+// and resolved session/prompt with stopReason "end_turn".
 // agy 1.5.21, 2026-12-03 (52.beta5, #249) and 2026-12-09 (53.beta5, #284,
 // claude-sonnet-5-5: "\n⚠ 5-hour third-party usage limit reached. Switch to
 // Gemini models or wait for your limit to reset. Resets in 3h47m44s.\n"):

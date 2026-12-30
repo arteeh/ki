@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { Database } from "bun:sqlite";
 import { get, list, rec, str } from "../../Json.ts";
 import { agy_quota_warning } from "./cases.ts";
 import { CONTROL, type Order } from "./server.ts";
@@ -35,7 +36,24 @@ const ITEM_MAX = 20 * 1024 * 1024;
 
 type Live = { id: number; steers: unknown[]; cancel: () => void; signal: AbortSignal };
 
-const sessions = new Map<string, { cwd: string; mcp: string; eager: string[]; tools: string[]; model: string; level: string; live: Live | null; history: string[]; prompts: number }>();
+const sessions = new Map<string, { cwd: string; mcp: string; eager: string[]; tools: string[]; model: string; level: string; live: Live | null; history: string[]; prompts: number; step_idx: number }>();
+
+function write_step(sessionId: string, step_type: number, status: number, payload: string): void {
+  const s = sessions.get(sessionId);
+  if (s === undefined) {
+    return;
+  }
+  const dir = path.join(STATE, "conversations");
+  fs.mkdirSync(dir, { recursive: true });
+  const db = new Database(path.join(dir, sessionId + ".db"));
+  try {
+    db.run("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, step_payload TEXT NOT NULL)");
+    s.step_idx += 1;
+    db.query("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)").run(s.step_idx, step_type, status, payload);
+  } finally {
+    db.close();
+  }
+}
 const PRELOAD_MS = 5000;
 
 function send(m: Omit<Rpc, "jsonrpc">): void {
@@ -176,11 +194,14 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           chunks(order.think || "Thinking it over.").forEach((text) => update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }));
           await Bun.sleep(30);
         }
-        if (order.kind === "usage-limit") {
-          // real agy 1.5.21 sends the quota warning as normal text chunks and
-          // ends with end_turn (no JSON-RPC error), keeping prior step usage if any
-          const warning = order.text ?? agy_quota_warning(order.reset);
+        if (order.kind === "usage-limit" || order.db_step !== undefined || order.stop_reason !== undefined) {
+          const warning = order.text ?? (order.kind === "usage-limit" ? agy_quota_warning(order.reset) : "");
           const prefix = order.prefix ?? "";
+          const stop_reason = order.stop_reason ?? "end_turn";
+          if (order.no_db !== true) {
+            const step = order.db_step ?? { step_type: 17, status: 4, payload: warning.trim().replace(/^⚠[\uFE0E\uFE0F]?\s*/, "") || "RESOURCE_EXHAUSTED (code 429): quota reached" };
+            write_step(sessionId, step.step_type, step.status ?? 4, step.payload);
+          }
           if (order.meta === "result") {
             if (prefix !== "") {
               for (const text of chunks(prefix)) {
@@ -192,7 +213,7 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
             if (had) {
               usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
             }
-            send({ id: live.id, result: { stopReason: "end_turn", ...(had ? { usage } : {}), _meta: { code: 429, message: warning.trim() } } });
+            send({ id: live.id, result: { stopReason: stop_reason, ...(had ? { usage } : {}), _meta: { code: 429, message: warning.trim() } } });
             return;
           }
           if (order.meta === "update") {
@@ -207,21 +228,23 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
             if (had) {
               usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
             }
-            send({ id: live.id, result: { stopReason: "end_turn", ...(had ? { usage } : {}) } });
+            send({ id: live.id, result: { stopReason: stop_reason, ...(had ? { usage } : {}) } });
             return;
           }
-          const parts_out = order.split
-            ? [...(prefix === "" ? [] : [prefix]), ...warning.match(/[\r\n]|⚠|[\uFE0E\uFE0F]|[^\uFE0E\uFE0F\r\n⚠]{1,8}/g) ?? [warning]]
-            : [prefix + warning];
-          for (const text of parts_out) {
-            update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
-            await Bun.sleep(15);
+          if (prefix !== "" || warning !== "") {
+            const parts_out = order.split
+              ? [...(prefix === "" ? [] : [prefix]), ...(warning === "" ? [] : warning.match(/[\r\n]|⚠|[\uFE0E\uFE0F]|[^\uFE0E\uFE0F\r\n⚠]{1,8}/g) ?? [warning])]
+              : [prefix + warning];
+            for (const text of parts_out) {
+              update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+              await Bun.sleep(15);
+            }
           }
           const had = usage.inputTokens + usage.cachedReadTokens > 0;
           if (had) {
             usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
           }
-          send({ id: live.id, result: { stopReason: "end_turn", ...(had ? { usage } : {}) } });
+          send({ id: live.id, result: { stopReason: stop_reason, ...(had ? { usage } : {}) } });
           return;
         }
         const words: Record<string, string> = {
@@ -282,6 +305,9 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
           update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
           await Bun.sleep(pace);
         }
+        if ((order.what === "reply" ? order.no_db : undefined) !== true) {
+          write_step(sessionId, 15, 3, JSON.stringify({ response: reply_text }));
+        }
         history.push(reply_text);
         if (mode === "after") {
           update(sessionId, { sessionUpdate: "usage_update", used: step_used + Math.ceil(reply_text.length / 4), size: ROOM });
@@ -295,6 +321,9 @@ async function prompt(id: number, sessionId: string, parts: unknown[]): Promise<
         usage.totalTokens = usage.inputTokens + usage.cachedReadTokens + usage.outputTokens;
         send({ id: live.id, result: { stopReason: stop.signal.aborted ? "cancelled" : "end_turn", usage } });
         return;
+      }
+      if (order.no_db !== true) {
+        write_step(sessionId, 14, 3, JSON.stringify({ calls: order.calls.map(([name]) => name) }));
       }
       const results: string[] = [];
       const seen: unknown[] = [];
@@ -422,9 +451,7 @@ async function call(m: Rpc): Promise<void> {
           preloaded = list(get(await mcp(mcp_url, "tools/list", {}, timeout), "tools")).map((t) => str(get(t, "name")) ?? "");
         } catch {}
       }
-      sessions.set(sid, { cwd, mcp: mcp_url, eager, tools: preloaded, model: "gemini-4-neon", level: "high", live: null, history: [], prompts: 0 });
-      fs.mkdirSync(path.join(STATE, "conversations"), { recursive: true });
-      fs.writeFileSync(path.join(STATE, "conversations", sid + ".db"), "");
+      sessions.set(sid, { cwd, mcp: mcp_url, eager, tools: preloaded, model: "gemini-4-neon", level: "high", live: null, history: [], prompts: 0, step_idx: 0 });
       fs.mkdirSync(path.join(STATE, "brain", sid), { recursive: true });
       fs.mkdirSync(path.join(STATE, "annotations"), { recursive: true });
       fs.writeFileSync(path.join(STATE, "annotations", sid + ".pbtxt"), "");

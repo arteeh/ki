@@ -5,10 +5,12 @@ import { CASES, type Kind, type Vendor } from "./cases.ts";
 
 export type UsageMode = "none" | "zero" | "late" | "dup" | "after";
 
+type DbStepSpec = { step_type: number; status?: number; payload: string };
+
 export type Order =
-  | { what: "reply"; text: string; think?: string; pace?: number; usage?: UsageMode }
-  | { what: "tool"; calls: Array<[string, unknown]>; pace?: number; usage?: UsageMode }
-  | { what: "error"; kind: Kind; reset: number; prefix?: string; meta?: "update" | "result"; split?: boolean; text?: string; think?: string }
+  | { what: "reply"; text: string; think?: string; pace?: number; usage?: UsageMode; no_db?: boolean }
+  | { what: "tool"; calls: Array<[string, unknown]>; pace?: number; usage?: UsageMode; no_db?: boolean }
+  | { what: "error"; kind: Kind; reset: number; prefix?: string; meta?: "update" | "result"; split?: boolean; text?: string; think?: string; stop_reason?: string; db_step?: DbStepSpec; no_db?: boolean; once?: boolean }
   | { what: "stall"; ms: number }
   | { what: "cut" };
 
@@ -650,7 +652,7 @@ function agy(asked: unknown): Response {
   const segs = list(get(asked, "segs")).map(String);
   const until = LIMITED["google-sub"] ?? 0;
   const order: Order = until > Date.now() ? { what: "error", kind: "usage-limit", reset: until } : pick(latest, TASK.test(first.replace(/<chat>[\s\S]*<\/chat>/, "")));
-  if (order.what === "error" && order.kind === "usage-limit") {
+  if (order.what === "error" && order.kind === "usage-limit" && order.once !== true && order.reset > Date.now()) {
     LIMITED["google-sub"] = order.reset;
   }
   LOG.push({ n: LOG.length + 1, at: new Date().toISOString(), vendor: "google-sub", path: "agy acp", model, answer: JSON.stringify(order), system, tools: list(get(asked, "tools")).map(String), said: [], latest, headers: {}, body: asked });

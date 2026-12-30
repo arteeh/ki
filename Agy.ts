@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { Database } from "bun:sqlite";
 import type { Subprocess } from "bun";
 import { AskAI, is_compactor, type Ask, type Block, type End, type Event, type Img, type Media, type Say, type Try } from "./AskAI.ts";
 import { Agent, BUSY, TOO_LONG, type Emit } from "./Agent.ts";
@@ -134,24 +135,20 @@ const SPAN_PART = "\\d+(?:\\.\\d+)?(?:" + WS + "*(?:days?|hours?|hrs?|minutes?|m
 const SPAN = SPAN_PART + "(?:(?:" + WS + "*," + WS + "*(?:and" + WS + "+)?|" + WS + "+and" + WS + "+|" + WS + "*)" + SPAN_PART + "){0,4}";
 const ISO = "\\d{4}-\\d\\d-\\d\\dT[\\d:.]+(?:Z|[+-]\\d\\d:?\\d\\d)?";
 
-// agy delivers HTTP 429 ResourceExhausted as normal assistant text followed by
-// end_turn (#249, #284); match only standalone trailing warning lines
+// agy masks upstream errors behind end_turn/refusal and writes step_type 17
+// to conversations/<sessionId>.db (#385); hold trailing ⚠ lines until turn end
 const QUOTA_PREFIX = new RegExp("^⚠[\\uFE0E\\uFE0F]?" + WS + "+");
-const QUOTA_NOUN = "(?:quota(?:" + WS + "+limit)?|(?:usage|rate|request|api|plan|subscription|account|model|daily|weekly|hourly|monthly|third[ \\t\\u00A0-]+party)[ \\t\\u00A0_-]+limit)";
-const QUOTA_END = "(?:(?:" + WS + "+(?:has" + WS + "+been|is|was))?" + WS + "+(?:reached|exceeded|exhausted)(?:" + WS + "+for" + WS + "+[^:\"'\\u201C\\u201D\\u2018\\u2019,;!?()\\[\\]]{1,60})?)";
-const QUOTA_HEAD_BAD = /^(?:["'\u201C\u201D\u2018\u2019([]|(?:if|when|whenever|unless|once|before|after|while|suppose|assuming|the[ \t\u00A0]+user|a[ \t\u00A0]+user|users?|someone|we|they|he|she)\b)/i;
-const QUOTA_FIRST = new RegExp(
-  "^(?:"
-  + "[^:\"'\\u201C\\u201D\\u2018\\u2019,;!?()\\[\\]]{0,100}\\b" + QUOTA_NOUN + QUOTA_END
-  + "|you(?:'ve|" + WS + "+have)?" + WS + "+(?:reached|exceeded|exhausted)" + WS + "+[^:\"'\\u201C\\u201D\\u2018\\u2019,;!?()\\[\\]]{0,60}\\b" + QUOTA_NOUN
-  + "|(?:[a-z0-9_-]+" + WS + "+){0,3}(?:resource[ \\t\\u00A0_-]+exhausted|too" + WS + "+many" + WS + "+requests|(?:out" + WS + "+of|insufficient)" + WS + "+(?:[a-z0-9_-]+" + WS + "+){0,2}quota)"
-  + ")$",
-  "i",
-);
-const QUOTA_CUE = new RegExp(
-  "\\b(?:reset(?:s|ting)?|try" + WS + "+again|retr(?:y|ying)|wait(?:ing)?|upgrad(?:e|ing)|switch(?:ing)?)\\b",
-  "i",
-);
+const QUOTA_HOLD_MAX = 2048;
+const SESSION_ID_RE = /^[\w-]+$/;
+const STEP_ERROR = 17;
+const QUOTA_FALLBACK = /\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|code\s+429|HTTP\s+429|too\s+many\s+requests|(?:quota|(?:usage|rate|third[\s-]+party(?:\s+usage)?)\s+limit)\s+(?:has\s+been\s+|is\s+|was\s+)?(?:reached|exceeded|exhausted))\b/i;
+const NETWORK_BANNER = /^There was a network issue connecting to the server\b/i;
+const TRANSPORT_ERR = /stream idle timeout|network issue connecting to the server|unexpected eof|(?:stream|transport|read|write|http|rpc|conn)[^.\n]*\beof\b|:\s*eof\b|^eof$|connection reset|broken pipe|i\/o timeout|tls handshake timeout|context deadline exceeded|transport error|dial tcp|no such host/i;
+const GO_DUR_PART = /(\d+(?:\.\d+)?)\s*(ns|us|µs|μs|ms|[dhms])(?![a-zµμ])/gi;
+const RESETS_IN_GO = /\bResets?\s+in\s+((?:\d+(?:\.\d+)?\s*(?:ns|us|µs|μs|ms|[dhms])\s*)+)/i;
+const QUOTA_RESET_TS = new RegExp("quotaResetTimeStamp[\"']?\\s*[:=]\\s*[\"']?(" + ISO + ")", "gi");
+const QUOTA_RESET_DELAY = /quotaResetDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?:[ \t]*\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms]))*)/gi;
+const RETRY_DELAY = /retryDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms])(?:[ \t]*\d+(?:\.\d+)?[ \t]*(?:ns|us|µs|μs|ms|[dhms]))*)/gi;
 const QUOTA_RESET_SPAN = new RegExp(
   "\\b(?:reset(?:s|ting)?|try" + WS + "+again|retr(?:y|ying))(?::?" + WS + "+(?:in|after))?[: \\t\\u00A0]+(" + SPAN + ")",
   "i",
@@ -161,7 +158,10 @@ const QUOTA_RESET_ISO = new RegExp(
   "i",
 );
 const QUOTA_ISO = new RegExp(ISO);
-const QUOTA_MAX = 500;
+
+type DbMark = { path: string; idx: number; dev: number | null; ino: number | null } | null;
+type DbStep = { idx: number; step_type: number; status: number | string | null; payload: string };
+type CallEnd = Partial<End> & { limit?: { until: number | null; why: string }; preload?: boolean; stale?: boolean };
 
 // agy's words for a sign-in it doesn't have, or has no longer
 const SIGNED_OUT = /authentication required|unauthenticated|not (signed|logged) in|please (sign|log) in|(sign|log).?in (has )?expired|invalid_grant/i;
@@ -1973,6 +1973,7 @@ export namespace Agy {
       if (ask.server !== "") {
         HOOKS.set(key, { route: new URL(ask.server).pathname, hook: { hand, start: start_tool, end: end_tool } });
       }
+      const db_mark = Agy.snapshot_db(id);
       void send(init_encoded.parts);
       const got = await Promise.race([finished, halted]).catch(async (err: unknown) => {
         closed = true;
@@ -1987,27 +1988,75 @@ export namespace Agy {
       t.prompting = false;
       Agy.used(ask, got);
       const stopped = str(get(got, "stopReason"));
-      if (stopped === "end_turn") {
+      if (stopped === "end_turn" || stopped === "refusal") {
         const held = t.held;
-        const warned = Agy.quota_warning(held);
-        const combined = t.quota !== null && held !== "" ? Agy.quota_warning(held + t.quota_say) : null;
-        const quota = t.quota ?? Agy.quota_meta(got) ?? warned;
-        if (quota !== null) {
+        const meta_quota = t.quota ?? Agy.quota_meta(got);
+        const db_res = Agy.read_db_step(id, db_mark);
+        const err_step = db_res.ok && db_res.step !== null && db_res.step.step_type === STEP_ERROR ? db_res.step : null;
+        if (err_step !== null) {
+          s.invalidated = true;
           t.held = "";
-          if (held !== "" && warned === null && combined === null) {
+          Agy.flush_links(t);
+          const out = Agy.classify_step_error(err_step.payload, held, t.quota_say, meta_quota, stopped);
+          const err_why_str = out.limit?.why ?? out.why ?? out.text ?? "";
+          if (t.words !== "") {
+            const cleaned = Agy.strip_error_banner(t.words, err_why_str, err_step.payload);
+            if (cleaned.trim() !== "") {
+              t.words = cleaned;
+              Agy.flush_mind(t);
+              Agy.flush(t);
+            } else {
+              Agy.flush_mind(t);
+              Agy.discard_words(t);
+            }
+          } else {
+            Agy.flush_mind(t);
+          }
+          if (ask.patient !== true && err_why_str !== "") {
+            console.error("google-sub: " + err_why_str.slice(0, 300));
+          }
+          return out;
+        }
+        if (stopped === "refusal" || meta_quota !== null) {
+          s.invalidated = true;
+          t.held = "";
+          if (held !== "" && stopped !== "refusal" && !QUOTA_PREFIX.test(held.trimStart())) {
             Agy.filter_links(t, held);
           }
           Agy.flush_links(t);
           if (t.words.trim() !== "") {
             Agy.flush_mind(t);
             Agy.flush(t);
+          } else {
+            Agy.flush_mind(t);
           }
-          const why = warned ?? combined ?? Agy.quota_warning(t.quota_say) ?? quota;
-          const until = Agy.reset(why) ?? Agy.reset(t.quota_say) ?? Agy.reset(held);
+          const warned = Agy.quota_warning(held) ?? (t.quota !== null && held !== "" ? Agy.quota_warning(held + t.quota_say) : null);
+          const why_str = meta_quota ?? warned ?? Agy.quota_warning(t.quota_say) ?? (held.trim().replace(QUOTA_PREFIX, "") || "usage limit reached");
+          const until = Agy.parse_reset([why_str, t.quota_say, held]);
           if (ask.patient !== true) {
-            console.error("google-sub: " + why.slice(0, 300));
+            console.error("google-sub: " + why_str.slice(0, 300));
           }
-          return { limit: { until, why } };
+          return { limit: { until, why: why_str } };
+        }
+        const db_ok_non_err = db_res.ok && db_res.step !== null;
+        if (!db_ok_non_err) {
+          const warned = Agy.quota_warning(held);
+          if (warned !== null) {
+            s.invalidated = true;
+            t.held = "";
+            Agy.flush_links(t);
+            if (t.words.trim() !== "") {
+              Agy.flush_mind(t);
+              Agy.flush(t);
+            } else {
+              Agy.flush_mind(t);
+            }
+            const until = Agy.parse_reset([warned, t.quota_say, held]);
+            if (ask.patient !== true) {
+              console.error("google-sub: " + warned.slice(0, 300));
+            }
+            return { limit: { until, why: warned } };
+          }
         }
         if (held !== "") {
           t.held = "";
@@ -2190,40 +2239,389 @@ export namespace Agy {
     return null;
   }
 
-  export function quota_line(text: string): string | null {
-    if (text.length > QUOTA_MAX || /[\r\n]/.test(text) || !QUOTA_PREFIX.test(text)) {
+  export function parse_go_duration(raw: string): number | null {
+    const s = raw.trim();
+    if (s === "" || s.startsWith("-")) {
       return null;
     }
-    const body = text.replace(QUOTA_PREFIX, "").trimEnd();
-    const split = /^([^.!?;]+)[.!?;]+(?:[ \t\u00A0]+(.*))?$/.exec(body);
-    if (split === null) {
+    const UNIT: Record<string, number> = { d: 86400e3, h: 3600e3, m: 60e3, s: 1e3, ms: 1, us: 1e-3, "µs": 1e-3, "μs": 1e-3, ns: 1e-6 };
+    let total = 0;
+    let pos = 0;
+    let count = 0;
+    GO_DUR_PART.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = GO_DUR_PART.exec(s)) !== null) {
+      if (s.slice(pos, m.index).trim() !== "") {
+        return null;
+      }
+      const n = Number(m[1]);
+      const u = UNIT[m[2].toLowerCase()];
+      if (!Number.isFinite(n) || u === undefined) {
+        return null;
+      }
+      total += n * u;
+      pos = m.index + m[0].length;
+      count += 1;
+    }
+    if (count === 0 || s.slice(pos).trim() !== "" || !(total > 0) || !Number.isFinite(total)) {
       return null;
     }
-    const first = split[1].trim();
-    const rest = (split[2] ?? "").trim();
-    if (first === "" || rest === "" || QUOTA_HEAD_BAD.test(first)) {
-      return null;
-    }
-    return QUOTA_FIRST.test(first) && QUOTA_CUE.test(rest) ? body : null;
+    return Math.max(1, Math.ceil(total));
   }
 
+  export function parse_reset(sources: string[], now = Date.now()): number | null {
+    const list_src = sources.filter((s) => s !== "");
+    for (const src of list_src) {
+      QUOTA_RESET_TS.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = QUOTA_RESET_TS.exec(src)) !== null) {
+        const at = Date.parse(m[1]);
+        if (Number.isFinite(at) && at > now) {
+          return at;
+        }
+      }
+    }
+    for (const src of list_src) {
+      QUOTA_RESET_DELAY.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = QUOTA_RESET_DELAY.exec(src)) !== null) {
+        const ms = Agy.parse_go_duration(m[1]);
+        if (ms !== null && Number.isSafeInteger(now + ms)) {
+          return now + ms;
+        }
+      }
+    }
+    for (const src of list_src) {
+      RETRY_DELAY.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = RETRY_DELAY.exec(src)) !== null) {
+        const ms = Agy.parse_go_duration(m[1]);
+        if (ms !== null && Number.isSafeInteger(now + ms)) {
+          return now + ms;
+        }
+      }
+    }
+    for (const src of list_src) {
+      const m = RESETS_IN_GO.exec(src);
+      if (m !== null) {
+        const ms = Agy.parse_go_duration(m[1]);
+        if (ms !== null && Number.isSafeInteger(now + ms)) {
+          return now + ms;
+        }
+      }
+    }
+    for (const src of list_src) {
+      const at = Agy.reset(src, now);
+      if (at !== null) {
+        return at;
+      }
+    }
+    return null;
+  }
+
+  export function session_db_path(session_id: string): { path: string; stat: fs.Stats | null } | null {
+    if (!SESSION_ID_RE.test(session_id)) {
+      return null;
+    }
+    let cur = Agy.home();
+    const parts = [".gemini", "antigravity-cli", "conversations"];
+    const db_file = path.join(cur, ...parts, session_id + ".db");
+    for (const part of parts) {
+      cur = path.join(cur, part);
+      let st: fs.Stats | undefined;
+      try {
+        st = fs.lstatSync(cur, { throwIfNoEntry: false });
+      } catch {
+        return null;
+      }
+      if (st === undefined) {
+        return { path: db_file, stat: null };
+      }
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return null;
+      }
+    }
+    let st: fs.Stats | undefined;
+    try {
+      st = fs.lstatSync(db_file, { throwIfNoEntry: false });
+    } catch {
+      return null;
+    }
+    if (st === undefined) {
+      return { path: db_file, stat: null };
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return null;
+    }
+    return { path: db_file, stat: st };
+  }
+
+  export function snapshot_db(session_id: string): DbMark {
+    const found = Agy.session_db_path(session_id);
+    if (found === null) {
+      return null;
+    }
+    if (found.stat === null) {
+      return { path: found.path, idx: -1, dev: null, ino: null };
+    }
+    let db: Database | null = null;
+    try {
+      db = new Database(found.path, { readonly: true });
+      db.run("PRAGMA busy_timeout = 100");
+      const row = db.query("SELECT max(idx) AS max_idx FROM steps").get() as { max_idx?: unknown } | null;
+      const idx = typeof row?.max_idx === "number" && Number.isFinite(row.max_idx) ? row.max_idx : -1;
+      return { path: found.path, idx, dev: found.stat.dev, ino: found.stat.ino };
+    } catch {
+      return { path: found.path, idx: -1, dev: found.stat.dev, ino: found.stat.ino };
+    } finally {
+      try {
+        db?.close();
+      } catch {}
+    }
+  }
+
+  export function read_db_step(session_id: string, mark: DbMark): { ok: true; step: DbStep | null } | { ok: false } {
+    if (mark === null) {
+      return { ok: false };
+    }
+    const found = Agy.session_db_path(session_id);
+    if (found === null || found.stat === null) {
+      return { ok: false };
+    }
+    if (mark.dev !== null && mark.ino !== null && (found.stat.dev !== mark.dev || found.stat.ino !== mark.ino)) {
+      return { ok: false };
+    }
+    let db: Database | null = null;
+    try {
+      db = new Database(found.path, { readonly: true });
+      db.run("PRAGMA busy_timeout = 100");
+      const row = db.query("SELECT idx, step_type, status, substr(step_payload, 1, 16384) AS payload FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1").get(mark.idx) as { idx?: unknown; step_type?: unknown; status?: unknown; payload?: unknown } | null;
+      if (row === null || typeof row.idx !== "number" || typeof row.step_type !== "number") {
+        return { ok: true, step: null };
+      }
+      const payload = typeof row.payload === "string"
+        ? row.payload
+        : row.payload instanceof Uint8Array
+          ? Buffer.from(row.payload).toString("utf8")
+          : typeof row.payload === "number" || typeof row.payload === "bigint" || typeof row.payload === "boolean"
+            ? String(row.payload)
+            : "";
+      const status = typeof row.status === "number" || typeof row.status === "string" ? row.status : null;
+      return { ok: true, step: { idx: row.idx, step_type: row.step_type, status, payload } };
+    } catch {
+      return { ok: false };
+    } finally {
+      try {
+        db?.close();
+      } catch {}
+    }
+  }
+
+  export function classify_step_error(payload: string, held: string, quota_say: string, meta_quota: string | null, stopped: string): CallEnd {
+    const texts: string[] = [payload];
+    let code: number | null = null;
+    let rpc_status: string | null = null;
+    let reason: string | null = null;
+    let validation_url: string | null = null;
+    let best_msg = "";
+    const pick_msg = (v: unknown) => {
+      if (typeof v === "string" && v.trim() !== "" && best_msg === "") {
+        best_msg = v.trim();
+      }
+    };
+    const walk = (x: unknown, depth: number) => {
+      if (depth > 10 || x === null || x === undefined) {
+        return;
+      }
+      if (typeof x === "string") {
+        if (x !== "" && !texts.includes(x)) {
+          texts.push(x);
+        }
+        const trimmed = x.trim();
+        const jb = trimmed.indexOf("{");
+        const je = trimmed.lastIndexOf("}");
+        if (jb >= 0 && je > jb) {
+          try {
+            walk(JSON.parse(trimmed.slice(jb, je + 1)), depth + 1);
+          } catch {}
+        }
+        return;
+      }
+      if (Array.isArray(x)) {
+        for (const item of x) {
+          walk(item, depth + 1);
+        }
+        return;
+      }
+      if (rec(x)) {
+        const c = x.code ?? x.httpStatus ?? x.statusCode;
+        if (code === null && typeof c === "number" && c >= 400 && c < 600) {
+          code = c;
+        }
+        if (rpc_status === null && typeof x.status === "string" && /^[A-Z][A-Z0-9_]{2,}$/.test(x.status)) {
+          rpc_status = x.status;
+        }
+        if (reason === null && typeof x.reason === "string" && x.reason !== "") {
+          reason = x.reason;
+        }
+        if (validation_url === null && typeof x.validation_url === "string" && /^https?:\/\/\S+$/.test(x.validation_url.trim())) {
+          validation_url = x.validation_url.trim();
+        }
+        pick_msg(x.userErrorMessage);
+        pick_msg(x.shortError);
+        pick_msg(x.message);
+        for (const v of Object.values(x)) {
+          walk(v, depth + 1);
+        }
+      }
+    };
+    const ptrim = payload.trim();
+    if (ptrim.startsWith("{") || ptrim.startsWith("[")) {
+      try {
+        walk(JSON.parse(ptrim), 0);
+      } catch {}
+    } else {
+      const jb = ptrim.indexOf("{");
+      const je = ptrim.lastIndexOf("}");
+      if (jb >= 0 && je > jb) {
+        try {
+          walk(JSON.parse(ptrim.slice(jb, je + 1)), 0);
+        } catch {}
+      }
+    }
+    const all_text = texts.join("\n");
+    if (code === null) {
+      const cm = /\bError\s+([45]\d\d)\b|\(code\s+([45]\d\d)\)|\bHTTP\s+([45]\d\d)\b|\b([45]\d\d)\s+(?:Bad Gateway|Service Unavailable|Gateway Timeout|Internal Server Error|Too Many Requests|Forbidden|Unauthorized|Bad Request|Not Found|Conflict|Request Timeout|Payload Too Large|Unprocessable|Overloaded)\b/i.exec(all_text)
+        ?? /^(?:HTTP\/[\d.]+\s+)?([45]\d\d)\b/m.exec(all_text);
+      const raw_c = cm?.slice(1).find((v) => v !== undefined);
+      if (raw_c !== undefined) {
+        code = Number(raw_c);
+      }
+    }
+    if (rpc_status === null) {
+      const sm = /\bStatus:\s*([A-Z][A-Z0-9_]{2,})|\b([A-Z][A-Z0-9_]{2,})\s*\(code\s+\d{3}\)/.exec(all_text);
+      rpc_status = sm?.[1] ?? sm?.[2] ?? null;
+    }
+    if (reason === null) {
+      const rm = /\breason["']?\s*[:=]\s*["']?([A-Z][A-Z0-9_]+)/.exec(all_text);
+      reason = rm?.[1] ?? null;
+    }
+    if (validation_url === null) {
+      const vm = /validation_url["']?\s*[:=]\s*["']?(https?:\/\/[^\s"'}\],]+)/.exec(all_text);
+      if (vm !== null && /^https?:\/\/\S+$/.test(vm[1])) {
+        validation_url = vm[1];
+      }
+    }
+    const msg = best_msg
+      || payload.trim().split(/\r?\n/).find((l) => l.trim() !== "")?.trim()
+      || held.trim().replace(QUOTA_PREFIX, "")
+      || "Antigravity CLI error";
+
+    const is_quota = stopped === "refusal"
+      || meta_quota !== null
+      || reason === "QUOTA_EXHAUSTED"
+      || code === 429
+      || rpc_status === "RESOURCE_EXHAUSTED"
+      || /\b(?:QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED)\b/.test(all_text)
+      || (code === null && Agy.quota_warning(held) !== null);
+    if (is_quota) {
+      const why = meta_quota ?? msg;
+      const until = Agy.parse_reset([...texts, why, quota_say, held]);
+      return { limit: { until, why } };
+    }
+    if (SIGNED_OUT.test(all_text) || code === 401 || rpc_status === "UNAUTHENTICATED") {
+      Agy.signed(false);
+      return { text: SIGN_IN, why: msg, stop: "down", off: true };
+    }
+    if ((code === 403 || rpc_status === "PERMISSION_DENIED") && (reason === "VALIDATION_REQUIRED" || /\bVALIDATION_REQUIRED\b/.test(all_text))) {
+      const text = validation_url !== null
+        ? "Verify your Google account, then retry: " + validation_url
+        : "Verify your Google account, then retry";
+      return { text, why: msg, stop: "down", off: true };
+    }
+    if (TOO_LONG.test(all_text)) {
+      return { text: Agent.said(msg), why: msg, stop: "down", long: true };
+    }
+    if (
+      (code !== null && code >= 500 && code < 600)
+      || rpc_status === "INTERNAL"
+      || rpc_status === "UNAVAILABLE"
+      || rpc_status === "DEADLINE_EXCEEDED"
+      || TRANSPORT_ERR.test(all_text)
+    ) {
+      return { text: Agent.said(msg) || BUSY, why: msg, stop: "down", off: true };
+    }
+    return { text: Agent.said(msg), why: msg, stop: "down" };
+  }
+
+  export function strip_error_banner(words: string, err_msg: string, payload: string): string {
+    const norm = (s: string) => s.trim().replace(QUOTA_PREFIX, "").replace(/\s+/g, " ").trim().toLowerCase();
+    const n_msg = norm(err_msg);
+    const n_pay = norm(payload);
+    const lines = words.trimEnd().split(/\r\n|[\r\n]/);
+    while (lines.length > 0) {
+      const raw = lines[lines.length - 1].trim();
+      if (raw === "") {
+        lines.pop();
+        continue;
+      }
+      const n_line = norm(raw);
+      const matches_err = NETWORK_BANNER.test(raw)
+        || QUOTA_PREFIX.test(raw)
+        || (n_line.length >= 8 && ((n_pay !== "" && n_pay.includes(n_line)) || (n_msg !== "" && (n_msg.includes(n_line) || (n_msg.length >= 8 && n_line.includes(n_msg))))));
+      if (!matches_err) {
+        break;
+      }
+      lines.pop();
+    }
+    return lines.join("\n");
+  }
+
+  export function discard_words(t: Turn): void {
+    t.words = "";
+    t.line = "";
+    t.fence = null;
+    t.link = link_filter();
+    t.raw_len = 0;
+    t.raw_trim = 0;
+    t.pending_used = null;
+    t.step_streamed = false;
+    t.fresh();
+  }
+
+  // concise DB-absent fallback when conversations/<sessionId>.db is unavailable
   export function quota_warning(text: string): string | null {
     const lines = text.trimEnd().split(/\r\n|[\r\n]/).map((line) => line.trimEnd()).filter(Boolean);
-    const warnings = lines.map(Agy.quota_line);
-    return warnings.includes(null) ? null : warnings.at(-1) ?? null;
+    if (lines.length === 0) {
+      return null;
+    }
+    let hit: string | null = null;
+    for (const line of lines) {
+      if (line.length > QUOTA_HOLD_MAX || !QUOTA_PREFIX.test(line)) {
+        return null;
+      }
+      const body = line.replace(QUOTA_PREFIX, "").trimEnd();
+      if (QUOTA_FALLBACK.test(body)) {
+        hit = body;
+      }
+    }
+    return hit;
   }
 
   export function may_be_quota_tail(tail: string): boolean {
+    if (tail.length > QUOTA_HOLD_MAX) {
+      return false;
+    }
     const lines = tail.split(/\r\n|[\r\n]/);
     const line = lines.pop() ?? "";
     const complete = lines.map((s) => s.trimEnd()).filter(Boolean);
-    if (complete.some((s) => Agy.quota_line(s) === null)) {
+    if (complete.some((s) => !QUOTA_PREFIX.test(s))) {
       return false;
     }
     if (line === "" || (complete.length > 0 && line.trim() === "")) {
       return true;
     }
-    if (!line.startsWith("⚠") || line.length > QUOTA_MAX) {
+    if (!line.startsWith("⚠")) {
       return false;
     }
     let body = line.slice(1);
@@ -2637,7 +3035,7 @@ export namespace Agy {
   }
 
   export function release_held(t: Turn): void {
-    if (t.held !== "" && Agy.quota_warning(t.held) === null) {
+    if (t.held !== "") {
       const held = t.held;
       t.held = "";
       Agy.filter_links(t, held);
