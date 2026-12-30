@@ -73,27 +73,32 @@ export function job_read(text: string): JobReport | null {
   const nl = rest.indexOf("\n");
   const first = (nl < 0 ? rest : rest.slice(0, nl)).trim();
   const body = nl < 0 ? "" : rest.slice(nl + 1).replace(/^\n+/, "").trimEnd();
-  let who = "";
-  let device = "";
-  let detail = first;
-  const fwd = /^(.+?)'s job,\s*([^:\n]+):\s*(.*)$/.exec(first);
-  if (fwd !== null) {
-    who = fwd[1].trim();
-    device = fwd[2].trim();
-    detail = fwd[3].trim();
-  } else {
-    const std = /^([^:\n]+):\s*(.*)$/.exec(first);
-    if (std !== null) {
-      device = std[1].trim();
-      detail = std[2].trim();
+  const owners: string[] = [];
+  let rest_first = first;
+  for (;;) {
+    const fwd = /^([^:\n]+?)'s job,\s*(.*)$/.exec(rest_first);
+    if (fwd === null) {
+      break;
     }
+    const owner = fwd[1].trim();
+    if (owner !== "") {
+      owners.push(owner);
+    }
+    rest_first = fwd[2].trim();
   }
+  const who = owners.join(" → ");
+  const std = /^([^:\n]+):\s*(.*)$/.exec(rest_first);
+  const device = std !== null ? std[1].trim() : "";
+  const detail = std !== null ? std[2].trim() : rest_first;
   const ok_code = /^exit 0\b/i.test(detail) || /^stopped by stop_job\b/i.test(detail);
-  const failed = !ok_code && (/^exit\s+-?\d+\b/i.test(detail) || /^killed by\b/i.test(detail) || /^ended with no exit code\b/i.test(detail));
+  const no_word = /^no word on it\b/i.test(detail);
+  const failed = !ok_code && (no_word || /^exit\s+-?\d+\b/i.test(detail) || /^killed by\b/i.test(detail) || /^ended with no exit code\b/i.test(detail));
   const sm = /^(exit\s+-?\d+|stopped by stop_job|killed by \S+|ended with no exit code)(?:\s*\([^)]*\))?(?:\s+in\s+(\d+)\s*s)?/i.exec(detail);
-  const status = sm !== null
-    ? sm[1].trim() + (sm[2] !== undefined ? " in " + sm[2] + "s" : "")
-    : detail;
+  const status = no_word
+    ? "no word"
+    : sm !== null
+      ? sm[1].trim() + (sm[2] !== undefined ? " in " + sm[2] + "s" : "")
+      : detail;
   const meta = who === "" ? detail : detail === "" ? who + "'s job" : who + "'s job · " + detail;
   return { id, device, who, status, meta, body, failed };
 }

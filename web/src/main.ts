@@ -3410,27 +3410,9 @@ function markup(el: Element, htmls: string[], spares: Element[] | null = null): 
     child.remove();
   }
   const created = kids.filter((k) => !k.isConnected);
-  // a tool row or work block the user opened stays open when made anew (#121, #382)
+  // a tool row or work block the user opened stays open when made anew (#121, #382, #387)
   for (const kid of created) {
-    if (OPENED_WORK.size > 0) {
-      for (const w of [kid, ...kid.querySelectorAll("details.work-fold[data-wk]")]) {
-        if (w instanceof HTMLDetailsElement && w.dataset.wk !== undefined && OPENED_WORK.has(w.dataset.wk)) {
-          w.open = true;
-        }
-      }
-    }
-    if (OPENED.size > 0) {
-      for (const d of [kid, ...kid.querySelectorAll("details.line[data-of]")]) {
-        if (d instanceof HTMLDetailsElement && d.dataset.of !== undefined && OPENED.has(d.dataset.of)) {
-          d.open = true;
-          if (d.dataset.stub !== undefined) {
-            stub_fill(d);
-          } else {
-            lazy_open(d);
-          }
-        }
-      }
-    }
+    restore_opened(kid);
   }
   let at = el.firstElementChild;
   for (let i = 0; i < kids.length; i++) {
@@ -3657,7 +3639,8 @@ function attrs_set(was: Element, now: Element): void {
   const is_mem = was.classList.contains("mem") || now.classList.contains("mem");
   const is_wk = was.classList.contains("work-fold") || now.classList.contains("work-fold");
   const is_more = was.classList.contains("more") || now.classList.contains("more");
-  const keep_open = anim_det !== undefined || (!is_mem && (is_wk ? was_wk === now_wk : was_tool !== null ? was_tool === now_tool : is_more || was_of === now_of || promoted));
+  const reopened = !is_mem && (is_wk ? now_wk !== null && OPENED_WORK.has(now_wk) : now_of !== null && OPENED.has(now_of));
+  const keep_open = anim_det !== undefined || (!is_mem && (is_wk ? was_wk === now_wk : was_tool !== null ? was_tool === now_tool : is_more || was_of === now_of || promoted || reopened));
   const was_lbl = was.getAttribute("data-lbl");
   const now_lbl = now.getAttribute("data-lbl");
   const same_typing = was_lbl !== null && now_lbl !== null && was_lbl.startsWith("typing:") && was_lbl.length > 7 && now_lbl.startsWith("tool:" + was_lbl.slice(7) + ":");
@@ -3674,9 +3657,80 @@ function attrs_set(was: Element, now: Element): void {
     was.classList.toggle("closing", anim_det.kind === "close");
   } else if (was instanceof HTMLDetailsElement && is_mem) {
     was.open = now.hasAttribute("open");
+  } else if (was instanceof HTMLDetailsElement && reopened && !was.open) {
+    was.open = true;
+    if (was.dataset.stub !== undefined) {
+      stub_fill(was);
+    } else {
+      lazy_open(was);
+    }
   }
   if (label_swapped) {
     was.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }], { duration: 200, easing: "ease-out" });
+  }
+}
+
+function restore_opened(el: Element): void {
+  if (OPENED_WORK.size > 0) {
+    for (const w of [el, ...el.querySelectorAll("details.work-fold[data-wk]")]) {
+      if (w instanceof HTMLDetailsElement && w.dataset.wk !== undefined && OPENED_WORK.has(w.dataset.wk)) {
+        w.open = true;
+      }
+    }
+  }
+  if (OPENED.size > 0) {
+    for (const d of [el, ...el.querySelectorAll("details.line[data-of]")]) {
+      if (d instanceof HTMLDetailsElement && d.dataset.of !== undefined && OPENED.has(d.dataset.of)) {
+        d.open = true;
+        if (d.dataset.stub !== undefined) {
+          stub_fill(d);
+        } else {
+          lazy_open(d);
+        }
+      }
+    }
+  }
+}
+
+// migrate an opened queued job key to its committed entry key (and open its
+// enclosing Work fold) when promoted from queue to memory (#387)
+function migrate_opened_jobs(body: View.Row[], tail: View.Row[]): void {
+  if (OPENED.size === 0) {
+    return;
+  }
+  const queued_ofs = new Set<string>();
+  const latest = new Map<string, { of: string; wk: string | null }>();
+  const scan = (rows: View.Row[], wk: string | null) => {
+    for (const r of rows) {
+      if (r.$ === "Work") {
+        scan(r.rows, r.key);
+      } else if (r.$ === "Sum" && r.rows !== null) {
+        scan(r.rows, wk);
+      } else if (r.$ === "Line" && r.job !== undefined) {
+        if (r.id === null) {
+          queued_ofs.add(r.job.of);
+        } else if (r.job.qof !== undefined) {
+          latest.set(r.job.qof, { of: r.job.of, wk });
+        }
+      }
+    }
+  };
+  scan(body, null);
+  scan(tail, null);
+  let changed = false;
+  for (const [qof, hit] of latest) {
+    if (!OPENED.has(qof) || queued_ofs.has(qof)) {
+      continue;
+    }
+    OPENED.delete(qof);
+    OPENED.add(hit.of);
+    if (hit.wk !== null) {
+      OPENED_WORK.add(hit.wk);
+    }
+    changed = true;
+  }
+  if (changed) {
+    opened_keep();
   }
 }
 
@@ -3687,6 +3741,9 @@ function nodes_set(was: Element, now: Element): void {
     const x = olds.at(k);
     if (x === undefined) {
       was.append(y);
+      if (y instanceof Element) {
+        restore_opened(y);
+      }
     } else if (x instanceof Text && y instanceof Text) {
       if (x.data !== y.data) {
         y.data.startsWith(x.data) ? x.appendData(y.data.slice(x.data.length)) : (x.data = y.data);
@@ -3711,6 +3768,9 @@ function nodes_set(was: Element, now: Element): void {
       MARKUP.delete(x);
     } else {
       x.replaceWith(y);
+      if (y instanceof Element) {
+        restore_opened(y);
+      }
     }
   });
   olds.slice(news.length).forEach((x) => x.remove());
@@ -3841,6 +3901,7 @@ function render_log_dom(shown: string, redraw_rows: boolean): { rows_created: El
   let body_sig = HELD.body_sig;
   let rows_created: Element[] = [];
   const snap = View.view_snapshot(v);
+  migrate_opened_jobs(snap.body, snap.tail);
   const body_rows = redraw_rows ? snap.body : null;
   const tail_rows = snap.tail;
   if (body_rows !== null) {

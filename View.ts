@@ -234,7 +234,7 @@ export type Act =
   | { $: "Plug"; name: string }
   | { $: "Talk"; on: boolean }
 
-type JobMeta = { id: string; who: string; status: string; meta: string; cmd?: string; of: string };
+type JobMeta = { meta: string; cmd?: string; of: string; qof?: string };
 
 export type Row =
   | { $: "Sum"; id: number; ref: string; level: number | null; meta: string; text: string; full: string; rows: Row[] | null }
@@ -1416,12 +1416,33 @@ function running_row(r: Extract<Row, { $: "Line" }>): Row {
   return made;
 }
 
-function make_job_line(id: number | null, rep: Call.JobReport, agent: string, cmd: string | undefined, queued: boolean, images: string[] = []): Extract<Row, { $: "Line" }> {
+const JOB_REPORT = new WeakMap<Row, Call.JobReport | null>();
+
+function job_report_of(r: Extract<Row, { $: "Msg" }>): Call.JobReport | null {
+  let rep = JOB_REPORT.get(r);
+  if (rep === undefined) {
+    rep = r.text.startsWith("[Job ") ? Call.job_read(r.text) : null;
+    JOB_REPORT.set(r, rep);
+  }
+  return rep;
+}
+
+function register_shell(shells: Map<string, string>, r: Extract<Row, { $: "Line" }>): void {
+  if (r.call.name === "shell" && r.call.device !== "" && r.call.head.trim() !== "") {
+    const jid = r.bg ?? (r.echo !== null ? moved_job(r.echo) : undefined);
+    if (jid !== undefined) {
+      shells.set(r.call.device + "\0" + jid, r.call.head);
+    }
+  }
+}
+
+function make_job_line(id: number | null, rep: Call.JobReport, agent: string, cmd: string | undefined, queued: boolean, images: string[] = [], parsed_body?: Md.Block[]): Extract<Row, { $: "Line" }> {
   const head = [rep.id, ...(rep.who === "" ? [] : [rep.who + "'s job"]), ...(rep.status === "" ? [] : [rep.status])].join(" · ");
-  const of = id !== null ? "job:" + agent + ":" + id : "job:" + agent + ":q:" + rep.device + ":" + rep.id;
-  const body_blocks = rep.body === "" ? [] : Md.md_parse(rep.body, true);
+  const qof = "job:" + agent + ":q:" + rep.device + ":" + rep.id;
+  const of = id !== null ? "job:" + agent + ":" + id : qof;
+  const body_blocks = parsed_body ?? (rep.body === "" ? [] : Md.md_parse(rep.body, true));
   const body_row: Extract<Row, { $: "Msg" }> = { $: "Msg", id, kind: "work", who: "", text: rep.body, body: body_blocks, call: null, images };
-  const job: JobMeta = { id: rep.id, who: rep.who, status: rep.status, meta: rep.meta, ...(cmd === undefined ? {} : { cmd }), of };
+  const job: JobMeta = { meta: rep.meta, ...(cmd === undefined ? {} : { cmd }), of, ...(id !== null ? { qof } : {}) };
   return {
     $: "Line",
     id,
@@ -1439,7 +1460,7 @@ function job_line_for(r: Extract<Row, { $: "Msg" }>, rep: Call.JobReport, agent:
   if (had !== undefined && had.agent === agent && had.cmd === cmd && had.queued === queued) {
     return had.row;
   }
-  const row = make_job_line(r.id, rep, agent, cmd, queued, r.images);
+  const row = make_job_line(r.id, rep, agent, cmd, queued, r.images, r.body);
   JOB_LINE.set(r, { agent, cmd, queued, row });
   return row;
 }
@@ -1466,12 +1487,7 @@ function view_lines(rows: Row[], agent = "", shells = new Map<string, string>())
       const same = next.length === r.rows.length && next.every((x, i) => x === r.rows?.[i]);
       out.push(same ? r : { ...r, rows: next });
     } else if (r.$ === "Line") {
-      if (r.call.name === "shell" && r.call.device !== "" && r.call.head.trim() !== "") {
-        const jid = r.bg ?? (r.echo !== null ? moved_job(r.echo) : undefined);
-        if (jid !== undefined) {
-          shells.set(r.call.device + "\0" + jid, r.call.head);
-        }
-      }
+      register_shell(shells, r);
       out.push(r);
     } else if (r.$ === "Msg" && r.kind === "tool" && r.call !== null) {
       const list = r.of === undefined ? undefined : echos.get(r.of);
@@ -1480,11 +1496,8 @@ function view_lines(rows: Row[], agent = "", shells = new Map<string, string>())
         paired.add(r.of);
       }
       const made = line_of(r, echo);
-      if (made.$ === "Line" && made.call.name === "shell" && made.call.device !== "" && made.call.head.trim() !== "") {
-        const jid = made.bg ?? (made.echo !== null ? moved_job(made.echo) : undefined);
-        if (jid !== undefined) {
-          shells.set(made.call.device + "\0" + jid, made.call.head);
-        }
+      if (made.$ === "Line") {
+        register_shell(shells, made);
       }
       out.push(made);
     } else if (r.$ === "Msg" && r.kind === "echo" && r.of !== undefined && paired.has(r.of)) {
@@ -1492,10 +1505,11 @@ function view_lines(rows: Row[], agent = "", shells = new Map<string, string>())
     } else if (r.$ === "Msg" && r.kind === "echo") {
       out.push(echo_line(r));
     } else if (r.$ === "Msg" && r.kind === "work" && r.from === undefined) {
-      const rep = Call.job_read(r.text);
+      const rep = job_report_of(r);
       if (rep !== null) {
         const cmd = rep.who === "" && rep.device !== "" ? shells.get(rep.device + "\0" + rep.id) : undefined;
-        out.push(job_line_for(r, rep, agent, cmd, r.queued === true));
+        // committed job reports (id !== null) enter Work immediately even while in v.sent (#387)
+        out.push(job_line_for(r, rep, agent, cmd, r.id === null && r.queued === true));
       } else {
         out.push(r);
       }
@@ -1555,15 +1569,23 @@ function backgrounded(rows: Row[], bg: BgJob[]): Row[] {
 // the rows of the messages that wait in the tail, queued or unsent, made
 // once while they wait, so each is parsed and drawn once, not at each paint
 let WAITS = new Map<string, Row[]>();
+let WAIT_REPS = new Map<string, Call.JobReport | null>();
 
 export function view_snapshot(v: View): { body: Row[]; tail: Row[] } {
   const { raw, shells } = raw_body_rows(v);
   const next_key = work_key_maker(v.agent);
   const state = { last_non_work_id: 0 };
   const was = WAITS;
+  const was_reps = WAIT_REPS;
   WAITS = new Map();
+  WAIT_REPS = new Map();
   const waits = (kind: Kind, text: string, sent: boolean, from?: string) => {
-    const rep = kind === "work" && from === undefined ? Call.job_read(text) : null;
+    let rep: Call.JobReport | null = null;
+    if (kind === "work" && from === undefined && text.startsWith("[Job ")) {
+      const cached = WAIT_REPS.get(text) ?? was_reps.get(text);
+      rep = cached !== undefined ? cached : Call.job_read(text);
+      WAIT_REPS.set(text, rep);
+    }
     const cmd = rep !== null && rep.who === "" && rep.device !== "" ? shells.get(rep.device + "\0" + rep.id) : undefined;
     const key = (rep === null ? "" : v.agent + "\n" + (cmd ?? "") + "\n") + kind + "\n" + String(sent) + "\n" + (from ?? "") + "\n" + text;
     const rows = WAITS.get(key) ?? was.get(key) ?? (
@@ -2396,8 +2418,15 @@ const SENT = new WeakMap<Row, Row>();
 
 function sent_rows(sent: boolean, rows: Row[]): Row[] {
   return sent ? rows.map((row) => {
-    const made = SENT.get(row) ?? (row.$ === "Msg" ? { ...row, queued: true } : row);
-    SENT.set(row, made);
+    let made = SENT.get(row);
+    if (made === undefined) {
+      made = row.$ === "Msg" ? { ...row, queued: true } : row;
+      const rep = JOB_REPORT.get(row);
+      if (rep !== undefined) {
+        JOB_REPORT.set(made, rep);
+      }
+      SENT.set(row, made);
+    }
     return made;
   }) : rows;
 }
@@ -2431,17 +2460,32 @@ function entry_of(entry: Entry, before: Entry | undefined): Of {
 }
 
 function entry_rows(id: number | null, kind: Kind, text: string, images: string[] = [], of: Of = { tool: "", apart: false }, from?: string, pair?: string, media?: string[]): Row[] {
+  const pics = images.filter((name) => !text.includes("/" + name));
+  const urls = media !== undefined && media.length > 0 ? media : undefined;
+  const sent = { ...(from === undefined ? {} : { from }), ...(pair === undefined ? {} : { of: pair }), ...(urls === undefined ? {} : { media: urls }) };
+  if (kind === "work" && from === undefined && text.startsWith("[Job ")) {
+    const rep = Call.job_read(text);
+    if (rep !== null) {
+      const body = rep.body === "" ? [] : Md.md_parse(rep.body, true);
+      const row: Row = { $: "Msg", id, kind, who: "", text, body, call: null, images: pics, ...sent };
+      JOB_REPORT.set(row, rep);
+      return [row];
+    }
+  }
   const call = kind === "tool" ? Call.call_parse(text) : null;
   const report = kind === "work" ? Call.report_read(text) : null;
   const label = of.apart ? "↳ " + (of.tool === "" ? "" : Call.tool_name(of.tool) + " ") + "result" : "result";
   const body = call === null ? entry_body(kind, report?.text ?? text, label, of.tool) : [];
   const named = body.some((b) => b.$ === "File" && b.k.startsWith(label));
   const who = report?.name ?? WHO[kind] ?? (kind === "echo" && of.apart && !named ? label : "");
-  const pics = images.filter((name) => !text.includes("/" + name));
-  const urls = media !== undefined && media.length > 0 ? media : undefined;
-  const sent = { ...(from === undefined ? {} : { from }), ...(pair === undefined ? {} : { of: pair }), ...(urls === undefined ? {} : { media: urls }) };
-  const is_job = kind === "work" && from === undefined && Call.job_read(text) !== null;
-  return !is_job && call === null && body.length === 0 && pics.length === 0 && urls === undefined ? [] : [{ $: "Msg", id, kind, who, text, body, call, images: pics, ...sent }];
+  if (call === null && body.length === 0 && pics.length === 0 && urls === undefined) {
+    return [];
+  }
+  const row: Row = { $: "Msg", id, kind, who, text, body, call, images: pics, ...sent };
+  if (kind === "work" && from === undefined) {
+    JOB_REPORT.set(row, null);
+  }
+  return [row];
 }
 
 function entry_body(kind: Kind, text: string, label: string, tool: string): Md.Block[] {
