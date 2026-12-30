@@ -3667,8 +3667,12 @@ function work_ofs(r: Extract<View.Row, { $: "Work" }>): string[] {
   const out: string[] = [];
   for (const x of r.rows) {
     if (x.$ === "Line") {
-      const c = x.rows[0];
-      if (c.$ === "Msg" && c.of !== undefined) out.push(c.of);
+      if (x.job !== undefined) {
+        out.push(x.job.of);
+      } else {
+        const c = x.rows[0];
+        if (c.$ === "Msg" && c.of !== undefined) out.push(c.of);
+      }
     }
   }
   return out;

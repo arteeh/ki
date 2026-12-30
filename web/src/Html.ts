@@ -30,6 +30,7 @@ const STOP_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" 
 const FILE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h8l4 4v13h-12z"/><path d="M14.5 3.5v4h4M9.5 12.5h5M9.5 16h3.5"/></svg>`;
 const TOOL_SVGS: Record<string, string> = {
   shell         : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg>`,
+  "shell result": `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v9a2 2 0 0 0 2 2h10"/><path d="M15 12l4 4-4 4"/></svg>`,
   view_media    : MEDIA_SVG,
   view_image    : MEDIA_SVG,
   view_video    : MEDIA_SVG,
@@ -328,16 +329,30 @@ function line_html(row: Extract<View.Row, { $: "Line" }>): string {
   const c = row.call;
   const at = row.id === null ? "" : ` data-a="${row.id}"`;
   const call = row.rows[0];
-  const of = call.$ === "Msg" && call.of !== undefined ? ` data-of="${esc(call.of)}"` : "";
+  const of_val = row.job !== undefined ? row.job.of : call.$ === "Msg" ? call.of : undefined;
+  const of = of_val !== undefined ? ` data-of="${esc(of_val)}"` : "";
   const fail = row.failed === true || row.echo?.startsWith("error") === true ? `<span class="bad" title="Failed">✕</span>` : "";
   const arg = c.head.trim().replace(/\s*\n\s*/g, " ");
-  const what = arg === "" ? "" : c.name === "view_media" || c.name === "view_image" ? `<span class="arg path"><bdi>${esc(arg)}</bdi></span>` : `<span class="arg">${esc(arg)}</span>`;
+  let what: string;
+  if (row.job !== undefined) {
+    const cmd_head = row.job.cmd === undefined ? "" : row.job.cmd.trim().replace(/\s*\n\s*/g, " ");
+    const dim = cmd_head === "" ? "" : `<span class="dim"> · ${esc(cmd_head)}</span>`;
+    what = arg === "" && dim === "" ? "" : `<span class="arg">${esc(arg)}${dim}</span>`;
+  } else {
+    what = arg === "" ? "" : c.name === "view_media" || c.name === "view_image" ? `<span class="arg path"><bdi>${esc(arg)}</bdi></span>` : `<span class="arg">${esc(arg)}</span>`;
+  }
   const name = c.name === "" ? "" : `<b>${esc(c.name)}</b>`;
   const where = c.device === "" ? "" : `<span class="on">· ${esc(c.device)}</span>`;
   const head = `<summary><span class="ic">${tool_svg(c.name)}</span>${name}${what}${fail}${where}</summary>`;
-  const phase = row.phase === undefined ? "" : " " + row.phase;
+  const phase = (row.phase === undefined ? "" : " " + row.phase) + (row.queued === true ? " queued" : "");
   if (row.stub_ids !== undefined && row.stub_ids.length > 0) {
     return `<details class="msg tool line${phase}"${at}${of} data-stub="${row.stub_ids.join(",")}">${head}</details>`;
+  }
+  if (row.job !== undefined) {
+    const call_cmd = row.job.cmd !== undefined && row.job.cmd.trim() !== "" ? `<p class="call">${esc(row.job.cmd)}</p>` : "";
+    const meta = row.job.meta === "" ? "" : `<p class="meta">${esc(row.job.meta)}</p>`;
+    const body = row.rows.map((r) => line_part(r, "")).join("");
+    return `<details class="msg tool line${phase}"${at}${of}>${head}<div class="full">${call_cmd}${meta}${body}</div></details>`;
   }
   const label = call.$ === "Msg" && call.call === null ? "" : View.media_name(c.head);
   return `<details class="msg tool line${phase}"${at}${of}>${head}<div class="full">${row.rows.map((r) => line_part(r, label)).join("")}</div></details>`;

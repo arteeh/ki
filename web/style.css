@@ -285,6 +285,7 @@ body.list > :is(header, #log) { display: none; }
 @media (hover: hover) { .msg.tool.line > summary:hover { background: var(--hover); } } @media (hover: none) { .msg.tool.line > summary:active { background: var(--hover); } }
 .msg.tool.line > summary > b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .msg.tool.line .arg { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg.tool.line .arg .dim { color: var(--soft); }
 .msg.tool.line .path { direction: rtl; text-align: left; }
 .msg.tool.line .bad { flex: none; margin-left: auto; color: var(--red); font-weight: 700; }
 .msg.tool.line .on { flex: none; min-width: 0; max-width: 38%; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
@@ -297,6 +298,8 @@ body.list > :is(header, #log) { display: none; }
 .msg.tool.line:not(.mem) > .full p { white-space: pre-wrap; }
 .msg.tool.line:not(.mem) > .full p + p { margin-top: 8px; }
 .msg.tool.line > .full > .call { padding-bottom: 8px; border-bottom: 1px solid var(--hair); margin-bottom: 8px; }
+.msg.tool.line:not(.mem) > .full > .meta { font: 500 12px/18px var(--sans); color: var(--mid); margin: 0 0 8px; }
+.msg.tool.line:not(.mem) > .full > .meta:last-child { margin-bottom: 0; }
 /* a memory fold (#209) holds rows: opened, its metadata, summary and children (#231, #262) */
 .msg.tool.line.mem > .full { display: flex; flex-direction: column; gap: 8px; }
 .msg.tool.line.mem > .full > * { margin: 0; }
@@ -828,6 +831,7 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   max-width: 100%;
   box-sizing: border-box;
 }
+#log .msg.tool.line:not(.agent).queued { border: 1px dotted var(--edge); }
 #log .msg.tool.line:not(.agent) > summary {
   align-items: center;
   gap: 8px;

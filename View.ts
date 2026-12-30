@@ -234,10 +234,12 @@ export type Act =
   | { $: "Plug"; name: string }
   | { $: "Talk"; on: boolean }
 
+type JobMeta = { id: string; who: string; status: string; meta: string; cmd?: string; of: string };
+
 export type Row =
   | { $: "Sum"; id: number; ref: string; level: number | null; meta: string; text: string; full: string; rows: Row[] | null }
   | { $: "Msg"; id: number | null; kind: Kind; who: string; text: string; body: Md.Block[]; call: Call.Call | null; images: string[]; media?: string[]; queued?: boolean; from?: string; of?: string; writing?: true; cmds?: string[]; stub?: Stub }
-  | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase; stub_ids?: number[]; failed?: true; bg?: string }
+  | { $: "Line"; id: number | null; call: Call.Call; echo: string | null; rows: Row[]; phase?: Phase; stub_ids?: number[]; failed?: true; bg?: string; job?: JobMeta; queued?: true }
   | { $: "Work"; key: string; rows: Row[]; live: boolean; active: Extract<Row, { $: "Line" }> | null; tools: number; failed: boolean; secs?: number }
   | { $: "Cap"; text: string }
 
@@ -1206,7 +1208,7 @@ export function view_act(v: View, act: Act): Client[] {
 
 function is_work_row(r: Row): boolean {
   if (r.$ === "Line") {
-    return true;
+    return r.queued !== true;
   }
   if (r.$ === "Msg") {
     if (r.from !== undefined || r.queued === true) {
@@ -1333,10 +1335,11 @@ function group_work_rows(
   return out;
 }
 
-function raw_body_rows(v: View): Row[] {
+function raw_body_rows(v: View): { raw: Row[]; shells: Map<string, string> } {
   const last = v.parts.at(-1);
-  const rows = view_lines([...view_rows(v, v.parts).flat(), ...aside_rows(v, last === undefined ? 0 : last[0] + last[1])]);
-  return backgrounded(v.busy ? running(rows, v.turn) : rows, v.bg);
+  const shells = new Map<string, string>();
+  const rows = view_lines([...view_rows(v, v.parts).flat(), ...aside_rows(v, last === undefined ? 0 : last[0] + last[1])], v.agent, shells);
+  return { raw: backgrounded(v.busy ? running(rows, v.turn) : rows, v.bg), shells };
 }
 
 function split_trailing_idx(rows: Row[]): number {
@@ -1348,7 +1351,7 @@ function split_trailing_idx(rows: Row[]): number {
 }
 
 export function view_body(v: View): Row[] {
-  const raw = raw_body_rows(v);
+  const { raw } = raw_body_rows(v);
   const next_key = work_key_maker(v.agent);
   const state = { last_non_work_id: 0 };
   if (v.busy || v.live.length > 0) {
@@ -1362,6 +1365,7 @@ export function view_body(v: View): Row[] {
 const LINE_SOLO = new WeakMap<Row, Row>();
 const LINE_PAIR = new WeakMap<Row, WeakMap<Row, Row>>();
 const RUNNING   = new WeakMap<Row, Row>();
+const JOB_LINE  = new WeakMap<Row, { agent: string; cmd: string | undefined; queued: boolean; row: Extract<Row, { $: "Line" }> }>();
 
 function line_of(tool: Extract<Row, { $: "Msg" }>, echo: Extract<Row, { $: "Msg" }> | undefined): Row {
   if (echo === undefined) {
@@ -1412,7 +1416,35 @@ function running_row(r: Extract<Row, { $: "Line" }>): Row {
   return made;
 }
 
-function view_lines(rows: Row[]): Row[] {
+function make_job_line(id: number | null, rep: Call.JobReport, agent: string, cmd: string | undefined, queued: boolean, images: string[] = []): Extract<Row, { $: "Line" }> {
+  const head = [rep.id, ...(rep.who === "" ? [] : [rep.who + "'s job"]), ...(rep.status === "" ? [] : [rep.status])].join(" · ");
+  const of = id !== null ? "job:" + agent + ":" + id : "job:" + agent + ":q:" + rep.device + ":" + rep.id;
+  const body_blocks = rep.body === "" ? [] : Md.md_parse(rep.body, true);
+  const body_row: Extract<Row, { $: "Msg" }> = { $: "Msg", id, kind: "work", who: "", text: rep.body, body: body_blocks, call: null, images };
+  const job: JobMeta = { id: rep.id, who: rep.who, status: rep.status, meta: rep.meta, ...(cmd === undefined ? {} : { cmd }), of };
+  return {
+    $: "Line",
+    id,
+    call: { name: "shell result", head, device: rep.device, blocks: [] },
+    echo: "",
+    rows: [body_row],
+    ...(rep.failed ? { failed: true as const } : {}),
+    job,
+    ...(queued ? { queued: true as const } : {}),
+  };
+}
+
+function job_line_for(r: Extract<Row, { $: "Msg" }>, rep: Call.JobReport, agent: string, cmd: string | undefined, queued: boolean): Extract<Row, { $: "Line" }> {
+  const had = JOB_LINE.get(r);
+  if (had !== undefined && had.agent === agent && had.cmd === cmd && had.queued === queued) {
+    return had.row;
+  }
+  const row = make_job_line(r.id, rep, agent, cmd, queued, r.images);
+  JOB_LINE.set(r, { agent, cmd, queued, row });
+  return row;
+}
+
+function view_lines(rows: Row[], agent = "", shells = new Map<string, string>()): Row[] {
   const echos = new Map<string, Array<{ row: Extract<Row, { $: "Msg" }>; idx: number }>>();
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
@@ -1430,7 +1462,7 @@ function view_lines(rows: Row[]): Row[] {
   for (let k = 0; k < rows.length; k++) {
     const r = rows[k];
     if (r.$ === "Sum" && r.rows !== null) {
-      const next = view_lines(r.rows);
+      const next = view_lines(r.rows, agent, shells);
       const same = next.length === r.rows.length && next.every((x, i) => x === r.rows?.[i]);
       out.push(same ? r : { ...r, rows: next });
     } else if (r.$ === "Msg" && r.kind === "tool" && r.call !== null) {
@@ -1439,11 +1471,26 @@ function view_lines(rows: Row[]): Row[] {
       if (echo !== undefined && r.of !== undefined) {
         paired.add(r.of);
       }
-      out.push(line_of(r, echo));
+      const made = line_of(r, echo);
+      if (made.$ === "Line" && made.call.name === "shell" && made.call.device !== "" && made.call.head.trim() !== "") {
+        const jid = made.bg ?? (made.echo !== null ? moved_job(made.echo) : undefined);
+        if (jid !== undefined) {
+          shells.set(made.call.device + "\0" + jid, made.call.head);
+        }
+      }
+      out.push(made);
     } else if (r.$ === "Msg" && r.kind === "echo" && r.of !== undefined && paired.has(r.of)) {
       continue;
     } else if (r.$ === "Msg" && r.kind === "echo") {
       out.push(echo_line(r));
+    } else if (r.$ === "Msg" && r.kind === "work" && r.from === undefined) {
+      const rep = Call.job_read(r.text);
+      if (rep !== null) {
+        const cmd = rep.who === "" && rep.device !== "" ? shells.get(rep.device + "\0" + rep.id) : undefined;
+        out.push(job_line_for(r, rep, agent, cmd, r.queued === true));
+      } else {
+        out.push(r);
+      }
     } else {
       out.push(r);
     }
@@ -1502,14 +1549,20 @@ function backgrounded(rows: Row[], bg: BgJob[]): Row[] {
 let WAITS = new Map<string, Row[]>();
 
 export function view_snapshot(v: View): { body: Row[]; tail: Row[] } {
-  const raw = raw_body_rows(v);
+  const { raw, shells } = raw_body_rows(v);
   const next_key = work_key_maker(v.agent);
   const state = { last_non_work_id: 0 };
   const was = WAITS;
   WAITS = new Map();
   const waits = (kind: Kind, text: string, sent: boolean, from?: string) => {
-    const key = kind + "\n" + String(sent) + "\n" + (from ?? "") + "\n" + text;
-    const rows = WAITS.get(key) ?? was.get(key) ?? sent_rows(sent, entry_rows(null, kind, text, [], undefined, from));
+    const rep = kind === "work" && from === undefined ? Call.job_read(text) : null;
+    const cmd = rep !== null && rep.who === "" && rep.device !== "" ? shells.get(rep.device + "\0" + rep.id) : undefined;
+    const key = (rep === null ? "" : v.agent + "\n" + (cmd ?? "") + "\n") + kind + "\n" + String(sent) + "\n" + (from ?? "") + "\n" + text;
+    const rows = WAITS.get(key) ?? was.get(key) ?? (
+      rep !== null
+        ? [make_job_line(null, rep, v.agent, cmd, sent)]
+        : sent_rows(sent, entry_rows(null, kind, text, [], undefined, from))
+    );
     WAITS.set(key, rows);
     return rows;
   };
@@ -2379,7 +2432,8 @@ function entry_rows(id: number | null, kind: Kind, text: string, images: string[
   const pics = images.filter((name) => !text.includes("/" + name));
   const urls = media !== undefined && media.length > 0 ? media : undefined;
   const sent = { ...(from === undefined ? {} : { from }), ...(pair === undefined ? {} : { of: pair }), ...(urls === undefined ? {} : { media: urls }) };
-  return call === null && body.length === 0 && pics.length === 0 && urls === undefined ? [] : [{ $: "Msg", id, kind, who, text, body, call, images: pics, ...sent }];
+  const is_job = kind === "work" && from === undefined && Call.job_read(text) !== null;
+  return !is_job && call === null && body.length === 0 && pics.length === 0 && urls === undefined ? [] : [{ $: "Msg", id, kind, who, text, body, call, images: pics, ...sent }];
 }
 
 function entry_body(kind: Kind, text: string, label: string, tool: string): Md.Block[] {

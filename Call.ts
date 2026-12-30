@@ -61,6 +61,43 @@ export function report_read(text: string): Report | null {
   return m === null ? null : { name: m[1], text: m[2] };
 }
 
+export type JobReport = { id: string; device: string; who: string; status: string; meta: string; body: string; failed: boolean };
+
+export function job_read(text: string): JobReport | null {
+  const m = /^\[Job\s+([^\]\n]+)\]\s*([\s\S]*)$/.exec(text);
+  if (m === null) {
+    return null;
+  }
+  const id = m[1].trim();
+  const rest = m[2];
+  const nl = rest.indexOf("\n");
+  const first = (nl < 0 ? rest : rest.slice(0, nl)).trim();
+  const body = nl < 0 ? "" : rest.slice(nl + 1).replace(/^\n+/, "").trimEnd();
+  let who = "";
+  let device = "";
+  let detail = first;
+  const fwd = /^(.+?)'s job,\s*([^:\n]+):\s*(.*)$/.exec(first);
+  if (fwd !== null) {
+    who = fwd[1].trim();
+    device = fwd[2].trim();
+    detail = fwd[3].trim();
+  } else {
+    const std = /^([^:\n]+):\s*(.*)$/.exec(first);
+    if (std !== null) {
+      device = std[1].trim();
+      detail = std[2].trim();
+    }
+  }
+  const ok_code = /^exit 0\b/i.test(detail) || /^stopped by stop_job\b/i.test(detail);
+  const failed = !ok_code && (/^exit\s+-?\d+\b/i.test(detail) || /^killed by\b/i.test(detail) || /^ended with no exit code\b/i.test(detail));
+  const sm = /^(exit\s+-?\d+|stopped by stop_job|killed by \S+|ended with no exit code)(?:\s*\([^)]*\))?(?:\s+in\s+(\d+)\s*s)?/i.exec(detail);
+  const status = sm !== null
+    ? sm[1].trim() + (sm[2] !== undefined ? " in " + sm[2] + "s" : "")
+    : detail;
+  const meta = who === "" ? detail : detail === "" ? who + "'s job" : who + "'s job · " + detail;
+  return { id, device, who, status, meta, body, failed };
+}
+
 export function call_parse(text: string): Call {
   const m     = CALL.exec(text);
   const input = m === null ? null : input_parse(m[2]);
