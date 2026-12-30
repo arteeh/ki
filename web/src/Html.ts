@@ -416,7 +416,7 @@ function work_html(row: Extract<View.Row, { $: "Work" }>): string {
     .join("");
   const first_id = row.rows.find((r) => (r.$ === "Msg" || r.$ === "Line") && r.id !== null);
   const from = first_id !== undefined && (first_id.$ === "Msg" || first_id.$ === "Line") && first_id.id !== null ? ` data-from="${first_id.id}"` : "";
-  return `<details class="work-fold${row.live ? " live" : ""}" data-wk="${esc(row.key)}"${from}><summary><span class="wk-label-box"><span class="wk-label" data-lbl="${esc(label_sig)}">${label_html}</span></span>${bad}${CHEV}</summary><div class="wk-clip"><div class="wk-body">${inner}</div></div></details>`;
+  return `<details class="work-fold${row.live ? " live" : ""}" data-wk="${esc(row.key)}"${from}><summary><span class="wk-label-box"><span class="wk-label" data-lbl="${esc(label_sig)}">${label_html}</span></span>${bad}${CHEV}</summary><div class="wk-clip"><div class="wk-body"><button type="button" class="wk-stem" aria-label="Collapse work"></button>${inner}</div></div></details>`;
 }
 
 function call_html(c: Call.Call): string {

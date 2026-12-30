@@ -332,6 +332,7 @@ function fold_run(
   duration: number,
   inside_log: boolean,
   on_finish: () => void,
+  on_cancel?: () => void,
 ): void {
   const origin_agent = v.agent;
   if (inside_log) {
@@ -340,7 +341,7 @@ function fold_run(
   FOLD_BODIES.add(body);
   let alive = true;
   const anim = body.animate(frames, { duration, easing: "cubic-bezier(0.3, 0.1, 0.1, 1)" });
-  const cleanup = () => {
+  const cleanup = (canceled: boolean) => {
     if (!alive) return;
     alive = false;
     if (inside_log) {
@@ -350,13 +351,16 @@ function fold_run(
     ACTIVE_FOLDS.delete(rec);
     FOLD_BODIES.delete(body);
     fold_clear_style(body);
+    if (canceled) {
+      on_cancel?.();
+    }
   };
   const rec: FoldAnim = {
     kind,
     body,
     inside_log,
     cancel : () => {
-      cleanup();
+      cleanup(true);
       anim.cancel();
     },
   };
@@ -364,14 +368,15 @@ function fold_run(
   ACTIVE_FOLDS.add(rec);
   anim.onfinish = () => {
     if (!alive) return;
-    cleanup();
+    cleanup(false);
     if (!details.isConnected || (inside_log && v.agent !== origin_agent)) {
+      on_cancel?.();
       return;
     }
     on_finish();
     fold_settled(inside_log);
   };
-  anim.oncancel = () => cleanup();
+  anim.oncancel = () => cleanup(true);
 }
 
 function fold_animate(
@@ -380,6 +385,7 @@ function fold_animate(
   opening: boolean,
   inside_log: boolean,
   on_done?: () => void,
+  on_cancel?: () => void,
 ): void {
   if (inside_log) {
     glide_stop();
@@ -461,6 +467,7 @@ function fold_animate(
       details.open = false;
       on_done?.();
     },
+    on_cancel,
   );
 }
 
@@ -1484,9 +1491,100 @@ function chat(): void {
   keep.observe($("footer"), { box: "border-box" });
   keep.observe(COMP, { box: "border-box" });
   keep.observe(BOX);
-  // Handle every collapsible <summary> in #log with smooth downward-pinned animations
+  // Handle every collapsible <summary> and .wk-stem in #log with smooth animations
   LOG.addEventListener("click", (ev) => {
-    if (!(ev.target instanceof Element) || ev.target.closest("a, button") !== null) {
+    if (!(ev.target instanceof Element)) {
+      return;
+    }
+    const stem = ev.target.closest<HTMLButtonElement>("button.wk-stem");
+    if (stem !== null) {
+      ev.preventDefault();
+      const details = stem.closest<HTMLDetailsElement>("details.work-fold");
+      if (details === null || !details.open || details.classList.contains("closing")) {
+        return;
+      }
+      const clip = details.querySelector<HTMLElement>(":scope > .wk-clip");
+      const sum = details.querySelector<HTMLElement>(":scope > summary");
+      const wk = details.dataset.wk ?? null;
+      if (wk !== null) {
+        OPENED_WORK.delete(wk);
+      }
+      if (document.activeElement === stem && sum !== null) {
+        sum.focus({ preventScroll: true });
+      }
+      if (clip === null) {
+        glide_stop();
+        details.open = false;
+        fold_settled(true);
+        return;
+      }
+      const logRect = LOG.getBoundingClientRect();
+      const sumRect = sum?.getBoundingClientRect() ?? null;
+      if (sumRect === null || sumRect.top >= logRect.top) {
+        fold_animate(details, clip, false, true);
+        return;
+      }
+      const start_top = LOG.scrollTop;
+      const sum_y = start_top + (sumRect.top - logRect.top);
+      const target_top = Math.max(0, sum_y - 16);
+      const start_h = clip.getBoundingClientRect().height;
+      if (STILL.matches || start_h <= 0) {
+        fold_animate(details, clip, false, true, () => {
+          LOG.scrollTop = target_top;
+          SCROLL.y = LOG.scrollTop;
+        });
+        return;
+      }
+      let raf_id = 0;
+      let interrupted = false;
+      const stop_sync = () => {
+        interrupted = true;
+        if (raf_id !== 0) {
+          cancelAnimationFrame(raf_id);
+          raf_id = 0;
+        }
+        LOG.removeEventListener("wheel", stop_sync);
+        LOG.removeEventListener("touchstart", stop_sync);
+      };
+      LOG.addEventListener("wheel", stop_sync, { passive: true });
+      LOG.addEventListener("touchstart", stop_sync, { passive: true });
+      const need = start_top - target_top;
+      const tick = () => {
+        raf_id = 0;
+        if (interrupted || !details.isConnected || FOLD_ANIMS.get(details)?.kind !== "close") {
+          stop_sync();
+          return;
+        }
+        const cur_h = clip.getBoundingClientRect().height;
+        const shrunk = Math.max(0, start_h - cur_h);
+        const next_top = need <= start_h
+          ? Math.max(target_top, start_top - shrunk)
+          : start_top - (shrunk / start_h) * need;
+        LOG.scrollTop = next_top;
+        SCROLL.y = LOG.scrollTop;
+        raf_id = requestAnimationFrame(tick);
+      };
+      fold_animate(
+        details,
+        clip,
+        false,
+        true,
+        () => {
+          const was_interrupted = interrupted;
+          stop_sync();
+          if (!was_interrupted) {
+            LOG.scrollTop = target_top;
+            SCROLL.y = LOG.scrollTop;
+          }
+        },
+        stop_sync,
+      );
+      if (!interrupted && FOLD_ANIMS.get(details)?.kind === "close") {
+        raf_id = requestAnimationFrame(tick);
+      }
+      return;
+    }
+    if (ev.target.closest("a, button") !== null) {
       return;
     }
     const sum = ev.target.closest<HTMLElement>("details.work-fold > summary, details.line > summary, details.more > summary");

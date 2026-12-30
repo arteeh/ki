@@ -806,15 +806,54 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
 #log.still .work-fold.live > summary .wk-label { animation: none; -webkit-mask-image: none; mask-image: none; }
 .work-fold > .wk-clip { display: flow-root; min-width: 0; max-width: 100%; box-sizing: border-box; }
 .work-fold .wk-body {
-  margin: 4px 0 4px 5px;
-  padding: 4px 0 4px 12px;
-  border-left: 1.5px solid var(--hair);
+  position: relative;
+  margin: 4px 0;
+  padding: 4px 0 4px 18px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  max-width: calc(100% - 5px);
+  max-width: 100%;
   box-sizing: border-box;
+}
+.work-fold .wk-stem {
+  position: absolute;
+  left: -3px;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+.work-fold .wk-stem:focus-visible { outline: none; }
+.work-fold .wk-stem::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  border-radius: 1px;
+  background: var(--hair);
+  transition: background-color .12s, width .12s, left .12s;
+}
+@media (hover: hover) {
+  .work-fold .wk-stem:hover::before { background: var(--soft); width: 2px; left: 7.5px; }
+}
+@media (hover: none) {
+  .work-fold .wk-stem:active::before { background: var(--soft); width: 2px; left: 7.5px; }
+}
+.work-fold .wk-stem:focus-visible::before { background: var(--ink); width: 2px; left: 7.5px; }
+@media (pointer: coarse) {
+  .work-fold .wk-stem { left: -6px; width: 22px; }
+  .work-fold .wk-stem::before { left: 11px; }
+  .work-fold .wk-stem:active::before,
+  .work-fold .wk-stem:focus-visible::before { left: 10.5px; }
+}
+@media (pointer: coarse) and (hover: hover) {
+  .work-fold .wk-stem:hover::before { left: 10.5px; }
 }
 .work-fold .wk-body > .wk-mind,
 .work-fold .wk-body > .msg.tool.line { margin: 0; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
@@ -1326,6 +1365,8 @@ body.account header :is(.who, .brain, .timers, .imping) { display: none !importa
   .work-fold.live > summary .wk-label { animation: none; -webkit-mask-image: none; mask-image: none; }
   header .pic-wrap::after,
   .chev, .mate, .drop-line,
+  #list .stem::before,
+  .work-fold .wk-stem::before,
   .work-fold > summary .wk-chev,
   .composer .bar .attach svg, .composer .ring, #pick .choices,
   .play-btn, .restart-btn, .play-btn svg.prog, .play-btn svg.prog path,
