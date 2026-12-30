@@ -284,10 +284,10 @@ body.list > :is(header, #log) { display: none; }
 .msg.tool.line > summary::-webkit-details-marker { display: none; }
 @media (hover: hover) { .msg.tool.line > summary:hover { background: var(--hover); } } @media (hover: none) { .msg.tool.line > summary:active { background: var(--hover); } }
 .msg.tool.line > summary > b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.msg.tool.line .arg { flex: 1 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg.tool.line .arg { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg.tool.line .path { direction: rtl; text-align: left; }
 .msg.tool.line .bad { flex: none; margin-left: auto; color: var(--red); font-weight: 700; }
-.msg.tool.line .on { flex: 0 2 auto; min-width: 0; max-width: 38%; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+.msg.tool.line .on { flex: none; min-width: 0; max-width: 38%; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
 .msg.tool.line .bad + .on { margin-left: 8px; }
 .msg.tool.line[open]:not(.closing) { border-radius: var(--tool-rad); background: var(--block); }
 .msg.tool.line[open]:not(.closing) > summary { border-radius: var(--tool-rad) var(--tool-rad) 0 0; }
@@ -542,7 +542,7 @@ dialog.sched-dialog::backdrop { background: rgb(0 0 0 / .44); backdrop-filter: b
 .sched-cancel:active { background: color-mix(in srgb, var(--del) 22%, transparent); color: var(--del); }
 .sched-card .msg.tool.line { width: 100%; max-width: 100%; margin: 0; }
 .sched-card .msg.tool.line > .sum { display: flex; align-items: center; gap: 8px; min-height: var(--row); padding: 6px 12px; overflow: hidden; border-radius: var(--tool-rad); background: var(--block); white-space: nowrap; }
-.sched-card .msg.tool.line > .sum > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink); font-weight: 600; }
+.sched-card .msg.tool.line > .sum > b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink); font-weight: 600; }
 .sched-card .msg.tool.line > .full { padding: 8px 12px 10px; border-top: 1px solid var(--hair); }
 .sched-card .msg.tool.line > .full pre { margin: 0; border: 0; font: inherit; white-space: pre-wrap; word-break: break-word; color: var(--ink); background: none; padding: 0; }
 .sched-cond { margin: 0; font: 400 12.5px/1.45 var(--sans); color: var(--mid); }
@@ -777,11 +777,11 @@ header .imping { display: flex; flex-direction: column; justify-content: center;
   .work-fold > summary:active { background: var(--btn-face); color: var(--ink); }
 }
 .work-fold > summary .wk-label-box { position: relative; display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; overflow: hidden; }
-.work-fold > summary .wk-label { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-fold > summary .wk-label { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-fold > summary .wk-label .wk-ic { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; color: var(--soft); }
 .work-fold > summary .wk-label .wk-ic svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; display: block; }
 .work-fold > summary .wk-label .wk-mono { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 560 12.5px/20px var(--mono); color: inherit; }
-.work-fold > summary .wk-label .wk-arg { flex: 0 4 auto; min-width: 0; font: 12.5px/20px var(--mono); color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-fold > summary .wk-label .wk-arg { flex: 1 1 0; min-width: 0; font: 12.5px/20px var(--mono); color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-fold > summary .wk-label .wk-arg.path { direction: rtl; text-align: left; }
 .work-fold > summary .wk-bad { flex: none; color: var(--red); font: 700 12px/20px var(--sans); }
 .work-fold > summary .wk-chev { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; color: var(--soft); transition: transform .16s ease, color .12s; }
