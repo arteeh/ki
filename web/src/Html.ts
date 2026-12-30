@@ -387,7 +387,7 @@ function work_html(row: Extract<View.Row, { $: "Work" }>): string {
       const is_path = c.name === "view_media" || c.name === "view_image";
       const arg_html = arg === "" ? "" : is_path ? `<span class="wk-arg path"><bdi>${esc(arg)}</bdi></span>` : `<span class="wk-arg">${esc(arg)}</span>`;
       label_html = `<span class="wk-ic">${tool_svg(c.name)}</span><span class="wk-mono"><b>${esc(c.name)}</b></span>${arg_html}`;
-      const tool_key = c.name || arg.split(" ", 1)[0];
+      const tool_key = Call.tool_name(c.name || arg.split(" ", 1)[0]);
       label_sig = row.active.phase === "typing" ? "typing:" + tool_key : "tool:" + c.name + ":" + arg;
     } else {
       label_html = `<span>Thinking</span>`;

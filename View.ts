@@ -1465,6 +1465,14 @@ function view_lines(rows: Row[], agent = "", shells = new Map<string, string>())
       const next = view_lines(r.rows, agent, shells);
       const same = next.length === r.rows.length && next.every((x, i) => x === r.rows?.[i]);
       out.push(same ? r : { ...r, rows: next });
+    } else if (r.$ === "Line") {
+      if (r.call.name === "shell" && r.call.device !== "" && r.call.head.trim() !== "") {
+        const jid = r.bg ?? (r.echo !== null ? moved_job(r.echo) : undefined);
+        if (jid !== undefined) {
+          shells.set(r.call.device + "\0" + jid, r.call.head);
+        }
+      }
+      out.push(r);
     } else if (r.$ === "Msg" && r.kind === "tool" && r.call !== null) {
       const list = r.of === undefined ? undefined : echos.get(r.of);
       const echo = list?.find((x) => x.idx > k)?.row;
